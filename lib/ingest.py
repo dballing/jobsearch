@@ -16,6 +16,7 @@ import json
 import re
 import sqlite3
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
@@ -417,6 +418,61 @@ def adopt_legacy(conn: sqlite3.Connection, adopter_id: str | None) -> int:
     return moved
 
 
+# How many times an Apify GET is attempted, and the pauses between attempts. Kept small on
+# purpose: ingest runs from an hourly cron, so a long retry ladder on a real outage would just
+# push the cycle into the next one's slot. Three attempts rescues the single dropped packet —
+# which is the common case — without turning a dead network into a stalled cron.
+_APIFY_RETRY_ATTEMPTS = 3
+_APIFY_RETRY_BACKOFF = (1.0, 3.0)
+# Worth another attempt: rate limiting and the transient server-side faults. Everything else in
+# the 4xx range is a statement about the request itself (401 wrong token, 404 run deleted) and
+# retrying only burns the clock.
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+class ApifyUnavailable(requests.RequestException):
+    """An Apify call that still failed after exhausting its retries.
+
+    Subclasses RequestException so the existing per-task handler keeps catching it — the retry
+    layer changes how often we get here, not what happens when we do.
+    """
+
+
+def apify_get(url: str, api_token: str, *, params: "dict | None" = None,
+              timeout: float = 30, attempts: int = _APIFY_RETRY_ATTEMPTS) -> requests.Response:
+    """GET an Apify endpoint, retrying only the failures a retry could plausibly fix.
+
+    Every Apify read goes through here because a deep catch-up makes an enormous number of
+    calls — the schedule probe alone is one per unseen run, so a backlogged cycle can issue well
+    over a thousand — and at that volume a transient blip stops being unlucky and becomes
+    expected. Before this, one timed-out read aborted the whole task (see the per-task
+    RequestException handler) and the backlog waited for the next cron an hour later.
+
+    Retried: connection errors and timeouts (nothing reached the server, or it never answered)
+    plus _RETRYABLE_STATUS. Raised unchanged: every other HTTP error, because a 401 or a 404
+    will say the same thing on the third attempt as the first.
+    """
+    last: "Exception | None" = None
+    for attempt in range(attempts):
+        try:
+            resp = requests.get(url, headers={"Authorization": f"Bearer {api_token}"},
+                                params=params, timeout=timeout)
+            if resp.status_code in _RETRYABLE_STATUS:
+                raise requests.HTTPError(f"HTTP {resp.status_code} from {url}", response=resp)
+            resp.raise_for_status()
+            return resp
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status not in _RETRYABLE_STATUS:
+                raise
+            last = exc
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            last = exc
+        if attempt + 1 < attempts:
+            time.sleep(_APIFY_RETRY_BACKOFF[min(attempt, len(_APIFY_RETRY_BACKOFF) - 1)])
+    raise ApifyUnavailable(f"{url} failed after {attempts} attempt(s): {last}") from last
+
+
 def fetch_task_runs(username: str, task_name: str, api_token: str) -> list[dict]:
     """Return all SUCCEEDED runs for a task, sorted oldest-first."""
     task_id = f"{username}~{task_name}"
@@ -426,13 +482,8 @@ def fetch_task_runs(username: str, task_name: str, api_token: str) -> list[dict]
     offset = 0
     limit = 100
     while True:
-        resp = requests.get(
-            f"{APIFY_BASE}/actor-tasks/{task_id}/runs",
-            headers=headers,
-            params={"status": "SUCCEEDED", "limit": limit, "offset": offset},
-            timeout=30,
-        )
-        resp.raise_for_status()
+        resp = apify_get(f"{APIFY_BASE}/actor-tasks/{task_id}/runs", api_token,
+                         params={"status": "SUCCEEDED", "limit": limit, "offset": offset})
         batch = resp.json()["data"]["items"]
         if not batch:
             break
@@ -457,13 +508,8 @@ def fetch_schedules(api_token: str) -> list[dict]:
     offset = 0
     limit = 1000
     while True:
-        resp = requests.get(
-            f"{APIFY_BASE}/schedules",
-            headers=headers,
-            params={"limit": limit, "offset": offset},
-            timeout=30,
-        )
-        resp.raise_for_status()
+        resp = apify_get(f"{APIFY_BASE}/schedules", api_token,
+                         params={"limit": limit, "offset": offset})
         batch = resp.json()["data"]["items"]
         if not batch:
             break
@@ -512,16 +558,13 @@ def fetch_run_input(run: dict, api_token: str) -> dict:
     if not store_id:
         return {}
     try:
-        resp = requests.get(
-            f"{APIFY_BASE}/key-value-stores/{store_id}/records/INPUT",
-            headers={"Authorization": f"Bearer {api_token}"},
-            timeout=15,
-        )
-        if resp.status_code == 404:
-            return {}
-        resp.raise_for_status()
+        resp = apify_get(f"{APIFY_BASE}/key-value-stores/{store_id}/records/INPUT",
+                         api_token, timeout=15)
         return resp.json() or {}
     except Exception:
+        # Still soft: a missing INPUT record (404) is normal, and a label we can't read costs a
+        # fallback label rather than a posting. The retry above is what keeps a transient blip
+        # from quietly producing that fallback.
         return {}
 
 
@@ -533,18 +576,14 @@ def fetch_run_schedule_id(run_id: str, api_token: str) -> str | None:
     detail (``/actor-runs/{id}``, whose ``meta`` adds ``scheduleId``/``scheduledAt``). Schedule
     scoping therefore resolves it one run at a time here, so it's called only for the runs a
     scoped task is about to consider (the unseen ones) — not the whole backlog every cycle.
-    Returns None on any failure or a non-schedule (manual/API) run, so the caller treats such a
-    run as 'not this schedule' rather than crashing."""
-    try:
-        resp = requests.get(
-            f"{APIFY_BASE}/actor-runs/{run_id}",
-            headers={"Authorization": f"Bearer {api_token}"},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        return ((resp.json().get("data") or {}).get("meta") or {}).get("scheduleId")
-    except Exception:
-        return None
+    Returns None ONLY for a run Apify confirms was not schedule-triggered (manual/API). A call
+    that fails RAISES instead, and the distinction is load-bearing: the caller reads None as
+    "not this schedule" and marks the run seen, so collapsing a failure into None drops the run
+    from that lens permanently, with no error and no log line. That is reachable from a single
+    dropped packet, because the probe calls this once per unseen run — a thousand-plus times on
+    a deep catch-up. An unresolved run must stay pending, not be silently written off."""
+    resp = apify_get(f"{APIFY_BASE}/actor-runs/{run_id}", api_token, timeout=15)
+    return ((resp.json().get("data") or {}).get("meta") or {}).get("scheduleId")
 
 
 def fetch_dataset_items(dataset_id: str, api_token: str) -> list[dict]:
@@ -554,13 +593,8 @@ def fetch_dataset_items(dataset_id: str, api_token: str) -> list[dict]:
     offset = 0
     limit = 1000
     while True:
-        resp = requests.get(
-            f"{APIFY_BASE}/datasets/{dataset_id}/items",
-            headers=headers,
-            params={"offset": offset, "limit": limit},
-            timeout=30,
-        )
-        resp.raise_for_status()
+        resp = apify_get(f"{APIFY_BASE}/datasets/{dataset_id}/items", api_token,
+                         params={"offset": offset, "limit": limit})
         batch = resp.json()
         if not batch:
             break
@@ -2095,12 +2129,28 @@ def main() -> None:
                     print(f"  NOTE: probing {len(pending)} runs for schedule (one API call each; "
                           f"this can take a while). To start this search from now instead, Ctrl-C "
                           f"and run: ingest.py --seed {search_id}", file=sys.stderr)
+                unresolved: set[str] = set()
                 for run in pending:
                     if run_schedule_id(run) is None:
-                        run.setdefault("meta", {})["scheduleId"] = fetch_run_schedule_id(run["id"], api_token)
+                        try:
+                            run.setdefault("meta", {})["scheduleId"] = fetch_run_schedule_id(
+                                run["id"], api_token)
+                        except requests.RequestException as exc:
+                            # We don't know whose run this is. It must fall through BOTH lists:
+                            # out of `kept` (we can't claim it) and out of `skipped` (marking it
+                            # seen is what would drop it forever). Left pending, it costs one
+                            # probe call next cycle and keeps its chance to be ingested.
+                            unresolved.add(run["id"])
+                            if len(unresolved) == 1:
+                                print(f"  WARN could not resolve a run's schedule ({exc}); "
+                                      f"leaving it pending for the next cycle.", file=sys.stderr)
                 kept = filter_runs_by_schedule(pending, resolved_sched)
                 kept_ids = {r["id"] for r in kept}
-                skipped = [r for r in pending if r["id"] not in kept_ids]
+                skipped = [r for r in pending
+                           if r["id"] not in kept_ids and r["id"] not in unresolved]
+                if unresolved:
+                    print(f"  NOTE: {len(unresolved)} run(s) left pending — schedule unresolved.",
+                          file=sys.stderr)
                 # Show the resolved opaque id(s) once here rather than on every per-run line
                 # below, so a name→id misresolve is obvious without scrolling.
                 print(f"  Scoped to schedule {', '.join(sched_names)} "
@@ -2142,6 +2192,7 @@ def main() -> None:
 
             task_total: Counter = Counter()
             task_cost = 0.0        # Apify charge for this task's runs (this lens's share)
+            run_failures = 0       # runs skipped by a network failure; they retry next cycle
             for run in pending:
                 run_time = run["startedAt"][:16].replace("T", " ")
                 # Resolve the label for this specific run.
@@ -2153,7 +2204,18 @@ def main() -> None:
                               file=sys.stderr)
                 else:
                     label = default_label
-                items = fetch_dataset_items(run["defaultDatasetId"], api_token)
+                try:
+                    items = fetch_dataset_items(run["defaultDatasetId"], api_token)
+                except requests.RequestException as exc:
+                    # Skip just this run rather than the rest of the task. `continue` bypasses
+                    # record_state, so the run stays out of ingest_history and the next cycle
+                    # retries it (runs_to_process asks only "is this run_id in history?" — there
+                    # is no high-water mark to strand it behind). Scoped tightly to the network
+                    # call on purpose: a broader try would also swallow the SQLite errors that
+                    # must propagate, a full disk above all.
+                    print(f"  SKIP run {run_time} [{label}]: {exc}", file=sys.stderr)
+                    run_failures += 1
+                    continue
                 print(f"  Run {run_time} [{label}]: {len(items)} items retrieved")
                 run_item_jobs: list = []
                 result = ingest(
@@ -2187,6 +2249,9 @@ def main() -> None:
                 record_state(conn, skey, run,
                              _new_total(result), result["updated"], result["unchanged"])
 
+            if run_failures:
+                print(f"  {run_failures} run(s) skipped after network failures — "
+                      f"not recorded, so the next cycle retries them.", file=sys.stderr)
             if len(pending) > 1:
                 print(f"  Task total: {summary_compact(task_total, reset_on_change)}")
             # Apify's own charge for what we just ingested — the scraping half of the running
