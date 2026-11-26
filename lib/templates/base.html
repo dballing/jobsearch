@@ -1064,7 +1064,28 @@
         }
 
         bodyEl.innerHTML =
-          '<div class="mb-3">'
+          // Description FIRST: it is what the panel is opened to read. Everything above this
+          // element (the meta bar, the viability factor breakdown, and the stack of override
+          // editors) is a non-shrinking flex sibling, so this scroll region only ever gets the
+          // leftover height — which notes + attachments alone can fill, putting the description
+          // below the fold on a tall meta block. Keep it ahead of them.
+          // The full-text paste-in lives behind a button (it's large and rarely needed); a
+          // note flags an active override or a partial feed.
+          '<div class="d-flex align-items-center justify-content-between mb-1">'
+          + '<label class="form-label small fw-semibold mb-0">Job description</label>'
+          + `<button type="button" id="descOverrideOpen" class="btn btn-sm btn-outline-secondary py-0">${job.has_description_override ? 'Edit pasted text' : 'Paste full text'}</button>`
+          + '</div>'
+          + (job.has_description_override
+              ? '<div class="small text-body-secondary fst-italic mb-2">Description manually overridden — showing pasted text. <a href="#" id="descShowFeed">Show the feed\'s original</a></div>'
+              : (job.description_truncated
+                  ? '<div class="small text-warning mb-2">⚠ Partial feed description — the source delivered only a teaser. Paste the full text from the employer\'s site for accurate scoring.</div>'
+                  : ''))
+          // Prefer the AI-formatted version (server-rendered + sanitized) when present;
+          // otherwise fall back to the client-side heuristic renderer.
+          + '<div class="job-description-text mb-4" id="jobDescriptionText">'
+          + (job.job_description_html || renderDescription(job.job_description))
+          + '</div>'
+          + '<div class="mb-3">'
           + '<label class="form-label small fw-semibold mb-1">Notes <span class="text-muted fw-normal">(shared across the matched group)</span></label>'
           + '<textarea id="jobNotes" class="form-control form-control-sm" rows="3" placeholder="Notes about this role…"></textarea>'
           + '<div class="d-flex align-items-center gap-2 mt-1">'
@@ -1078,23 +1099,7 @@
           + '<input type="file" id="jobAttachFile" class="form-control form-control-sm" style="max-width:240px">'
           + '<button type="button" id="jobAttachUpload" class="btn btn-sm btn-outline-primary">Upload</button>'
           + '<span id="jobAttachFeedback" class="small"></span>'
-          + '</div></div>'
-          // Description header + override control. The full-text paste-in lives behind a button
-          // (it's large and rarely needed); a note flags an active override or a partial feed.
-          + '<div class="d-flex align-items-center justify-content-between mb-1">'
-          + '<label class="form-label small fw-semibold mb-0">Job description</label>'
-          + `<button type="button" id="descOverrideOpen" class="btn btn-sm btn-outline-secondary py-0">${job.has_description_override ? 'Edit pasted text' : 'Paste full text'}</button>`
-          + '</div>'
-          + (job.has_description_override
-              ? '<div class="small text-body-secondary fst-italic mb-2">Description manually overridden — showing pasted text. <a href="#" id="descShowFeed">Show the feed\'s original</a></div>'
-              : (job.description_truncated
-                  ? '<div class="small text-warning mb-2">⚠ Partial feed description — the source delivered only a teaser. Paste the full text from the employer\'s site for accurate scoring.</div>'
-                  : ''))
-          // Prefer the AI-formatted version (server-rendered + sanitized) when present;
-          // otherwise fall back to the client-side heuristic renderer.
-          + '<div class="job-description-text" id="jobDescriptionText">'
-          + (job.job_description_html || renderDescription(job.job_description))
-          + '</div>';
+          + '</div></div>';
 
         // Wire the description-override control: open the paste-in dialog seeded with this job,
         // and (when overridden) let the user peek at the feed's original text in place.
