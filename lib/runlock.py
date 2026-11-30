@@ -17,6 +17,10 @@ when the holding process exits (or its fd closes), so a crashed run can't wedge 
 lock. macOS ships fcntl.flock but NOT the `flock(1)` shell tool, so doing this in
 Python keeps the cron lines portable.
 
+Both halves of the lock's identity — the directory AND the filename — have to be
+environment-independent, or two runs of the same code mutually fail to see each
+other. See lock_path_for; this has now gone wrong once per half.
+
 Usage — keep the returned handle alive for the whole process:
 
     from runlock import acquire_run_lock
@@ -27,11 +31,30 @@ import fcntl
 import hashlib
 import os
 import sys
-import tempfile
+
+
+# Deliberately a fixed, user-scoped path rather than the system temp dir. This used to
+# be tempfile.gettempdir(), and on macOS that answer DEPENDS ON THE ENVIRONMENT: a login
+# shell has TMPDIR set to a per-user /var/folders/…/T sandbox, while cron runs with TMPDIR
+# unset and falls back to /tmp. So a manual ./ingest.sh and the 1am cron ingest computed
+# the same *filename* (same DB, same hash) in two DIFFERENT directories, took two
+# different locks, and ran concurrently — observed live: a hand-started catch-up ingest
+# and the hourly cron ingest writing the same jobs.db at the same time, which is precisely
+# the collision this module exists to prevent. Not XDG_CACHE_HOME either: reading another
+# environment variable would reintroduce exactly this failure. HOME is the one thing both
+# contexts agree on (cron sets it from the passwd entry, and expanduser falls back to that
+# entry if it is somehow unset), so it is the anchor.
+#
+# A function, not a module constant, so it is resolved per call: binding it at import
+# would be an invisible second way for two processes to disagree, and it keeps the tests
+# able to point HOME at a tmpdir and exercise the real expanduser path.
+def lock_dir() -> str:
+    """The directory holding every jobsearch lock file. Fixed; does not read TMPDIR."""
+    return os.path.join(os.path.expanduser("~"), ".cache", "jobsearch")
 
 
 def lock_path_for(db_path: str) -> str:
-    """The lock file that guards writes to ``db_path``.
+    """The lock file that guards writes to ``db_path``. Pure — creates nothing.
 
     Keyed on the *canonical* (symlink-resolved) path so two spellings of the same
     physical DB share one lock, while genuinely different DB files get their own.
@@ -41,10 +64,10 @@ def lock_path_for(db_path: str) -> str:
     DIFFERENT keys, take DIFFERENT locks, and fail to serialize (the exact race that
     produced a jobs.job_id UNIQUE-constraint crash mid-ingest). realpath collapses both
     to the same key. Hashed to keep the filename short and free of path separators;
-    lives in the system temp dir (deliberately NOT next to the DB, which sits in a
-    Dropbox-synced folder we don't want a churning lock file syncing around)."""
+    lives in lock_dir() (deliberately NOT next to the DB, which sits in a Dropbox-synced
+    folder we don't want a churning lock file syncing around)."""
     key = hashlib.sha256(os.path.realpath(db_path).encode()).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), f"jobsearch-{key}.lock")
+    return os.path.join(lock_dir(), f"jobsearch-{key}.lock")
 
 
 def acquire_run_lock(db_path: str, *, label: str = "run"):
@@ -69,6 +92,9 @@ def acquire_run_lock(db_path: str, *, label: str = "run"):
     """
     lock_path = lock_path_for(db_path)
 
+    # lock_dir() is ours and may not exist yet (first run, or a cleared cache). Create it
+    # here rather than in lock_path_for, which callers use to *ask* about the path.
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     fh = open(lock_path, "w")
     try:
         # LOCK_NB → fail immediately instead of blocking if another run holds it.
