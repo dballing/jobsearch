@@ -9,6 +9,14 @@
 <style>
   /* Company URL text is shown only when printing (on screen the name is a live link). */
   .print-only { display: none; }
+  /* The span beside the picker already spells the week out, so the input needs only its
+     calendar button — "06/07/2026" sitting next to "6/7/2026 – 6/13/2026" reads as two
+     competing dates. Scoped to browsers that have the WebKit pseudo-element: everywhere
+     else the field keeps its text at full width, which is just the previous appearance. */
+  @supports selector(::-webkit-datetime-edit) {
+    .week-picker::-webkit-datetime-edit { display: none; }
+    .week-picker { width: 2.6rem; padding-left: .3rem; padding-right: .3rem; }
+  }
   /* Keep the printed page to just the report: drop the app navbar and on-screen controls. */
   @media print {
     .navbar, .screen-only { display: none !important; }
@@ -29,37 +37,85 @@
     <h3 class="mb-0">Weekly Job-Search Contact Report</h3>
     <div class="text-muted">{{ week_label }}</div>
   </div>
-  <div class="screen-only d-flex align-items-center gap-2">
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('report_weekly', week=prev_week) }}"
-       title="Previous week"><i class="bi bi-chevron-left"></i></a>
-    <form method="get" action="{{ url_for('report_weekly') }}" class="d-flex align-items-center gap-1">
-      <input type="date" name="week" value="{{ week_start_iso }}" class="form-control form-control-sm"
-             onchange="this.form.submit()" title="Jump to the week containing this date">
+  {# Every week-navigation link carries `all` so toggling the activity filter survives
+     paging; url_for drops a None, so the param is absent in the default view. #}
+  <div class="screen-only d-flex flex-wrap align-items-center gap-2">
+    {# Both chevrons sit together: the filter checkbox has to be inside the picker's form
+       so each preserves the other, which would otherwise strand "next week" beyond it. #}
+    <div class="btn-group btn-group-sm">
+      <a class="btn btn-outline-secondary"
+         href="{{ url_for('report_weekly', week=prev_week, all=1 if show_all else none) }}"
+         title="Previous week"><i class="bi bi-chevron-left"></i></a>
+      <a class="btn btn-outline-secondary {{ 'disabled' if is_current_week }}"
+         href="{{ url_for('report_weekly', week=next_week, all=1 if show_all else none) }}"
+         title="Next week"><i class="bi bi-chevron-right"></i></a>
+    </div>
+    {# One form for both controls, so changing the week keeps the filter and vice versa. #}
+    <form method="get" action="{{ url_for('report_weekly') }}"
+          class="d-flex flex-wrap align-items-center gap-2 mb-0">
+      {# The range is spelled out beside the picker: the date input can only hold one
+         day, and a lone "11/22/2026" never said whether it was the week's first or last. #}
+      <div class="input-group input-group-sm" style="width:auto">
+        <span class="input-group-text" title="Week covered by this report (Sun–Sat)">{{ week_range_numeric }}</span>
+        <input type="date" name="week" value="{{ week_start_iso }}"
+               class="form-control form-control-sm week-picker"
+               onchange="this.form.submit()" title="Jump to the week containing this date">
+      </div>
+      <div class="form-check mb-0">
+        <input class="form-check-input" type="checkbox" id="showAll" name="all" value="1"
+               {{ 'checked' if show_all }} onchange="this.form.submit()">
+        <label class="form-check-label small text-nowrap" for="showAll"
+               title="Also list interviews, offers, rejections and withdrawals — not just applications">
+          Show <strong>all</strong> activity
+        </label>
+      </div>
     </form>
+    <a class="btn btn-sm btn-outline-secondary {{ 'disabled' if is_default_week }}"
+       href="{{ url_for('report_weekly', all=1 if show_all else none) }}"
+       title="Jump to the prior complete week (the default)">Last week</a>
     <a class="btn btn-sm btn-outline-secondary {{ 'disabled' if is_current_week }}"
-       href="{{ url_for('report_weekly', week=next_week) }}" title="Next week"><i class="bi bi-chevron-right"></i></a>
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('report_weekly') }}"
-       title="Jump to the current week">This week</a>
+       href="{{ url_for('report_weekly', week=this_week, all=1 if show_all else none) }}"
+       title="Jump to the current, still-incomplete week">This week</a>
     <button class="btn btn-sm btn-primary" onclick="window.print()" title="Print or save as PDF">
       <i class="bi bi-printer"></i> Print
     </button>
   </div>
 </div>
 
-{# Lead with the total (always >= employer count) so the breakdown never reads as
-   "fewer applications than employers" — some employers appear only via a follow-up
-   contact whose application was in an earlier week. #}
 <p class="text-muted">
+{% if show_all %}
+  {# Lead with the total (always >= employer count) so the breakdown never reads as
+     "fewer applications than employers" — some employers appear only via a follow-up
+     contact whose application was in an earlier week. #}
   {% set total = n_apps + n_responses %}
   {{ total }} job-search contact{{ '' if total == 1 else 's' }}
   across {{ n_employers }} employer{{ '' if n_employers == 1 else 's' }}:
   {{ n_apps }} application{{ '' if n_apps == 1 else 's' }} submitted,
   {{ n_responses }} follow-up contact{{ '' if n_responses == 1 else 's' }}
   (interviews, offers, rejections, withdrawals).
+{% else %}
+  {{ n_apps }} application{{ '' if n_apps == 1 else 's' }} submitted
+  across {{ n_employers }} employer{{ '' if n_employers == 1 else 's' }}.
+  {# Say what the default is leaving out. The week really did contain these contacts, and
+     this report is unemployment evidence — a silent omission is the one failure mode
+     worth spending a sentence on. Screen-only: it names a checkbox, which means nothing
+     on paper, and the printed copy is deliberately an applications-only document. #}
+  {% if n_hidden_responses %}
+  <span class="screen-only">
+    {{ n_hidden_responses }} follow-up contact{{ '' if n_hidden_responses == 1 else 's' }}
+    (interviews, offers, rejections, withdrawals)
+    {{ 'is' if n_hidden_responses == 1 else 'are' }} not shown —
+    tick <em>Show all activity</em> to include {{ 'it' if n_hidden_responses == 1 else 'them' }}.
+  </span>
+  {% endif %}
+{% endif %}
 </p>
 
 {% if not report %}
-  <div class="alert alert-secondary">No job-search contacts recorded for this week.</div>
+  <div class="alert alert-secondary">
+    {% if show_all %}No job-search contacts recorded for this week.
+    {% else %}No applications submitted in this week.{% endif %}
+  </div>
 {% else %}
   {% for emp in report %}
   <div class="employer-block mb-4">
@@ -72,10 +128,13 @@
     <table class="table table-sm align-top mb-0">
       <thead>
         <tr class="text-muted small">
-          <th style="width:30%">Title</th>
-          <th style="width:24%">Applied</th>
-          <th style="width:34%">Contact(s) this week</th>
-          <th style="width:12%">Application</th>
+          {# Applications-only: every row's single event is the Applied one already
+             shown in the Applied column, so that column is dropped rather than echoed.
+             Widths are redistributed to match. #}
+          <th style="width:{{ '30%' if show_all else '46%' }}">Title</th>
+          <th style="width:{{ '24%' if show_all else '32%' }}">Applied</th>
+          {% if show_all %}<th style="width:34%">Contact(s) this week</th>{% endif %}
+          <th style="width:{{ '12%' if show_all else '22%' }}">Application</th>
         </tr>
       </thead>
         {% for role in emp.roles %}
@@ -88,6 +147,7 @@
           <td class="border-bottom-0">{{ role.title }}<button class="btn btn-sm btn-link p-0 ms-1 text-muted screen-only"
               onclick="showPreview('{{ role.job_id }}')" title="Preview description"><i class="bi bi-card-text"></i></button></td>
           <td class="small border-bottom-0">{{ role.applied_at or '—' }}</td>
+          {% if show_all %}
           <td class="small border-bottom-0">
             {% for ev in role.events %}
             <div>
@@ -98,6 +158,7 @@
             </div>
             {% endfor %}
           </td>
+          {% endif %}
           <td class="small border-bottom-0">
             {% if role.url %}<a href="{{ role.url }}" target="_blank" rel="noopener">Open</a>{% else %}—{% endif %}
           </td>
@@ -106,7 +167,7 @@
            printed copy carries the address (not just a clickable link). #}
         <tr>
           <td class="border-top-0"></td>
-          <td class="small text-muted text-break border-top-0" colspan="3">
+          <td class="small text-muted text-break border-top-0" colspan="{{ 3 if show_all else 2 }}">
             {% if role.url %}URL: {{ role.url }}{% endif %}
           </td>
         </tr>

@@ -219,7 +219,11 @@ A "contact" is an actual exchange with an employer:
 
 `ghosted` is deliberately **excluded** — it's auto-inferred silence (the absence of a response), not a contact event. A role appears if it had any such contact in the week; matched-group duplicates collapse to one entry. Entries are grouped by employer and show the title, application URL, applied date/time, and each in-week contact's date/time.
 
-Navigation: previous/next week, a date picker (jump to the week containing any date), and **This week**. The **Print** button (or your browser's print/Save-as-PDF) hides the app chrome and prints just the report. Weeks are bucketed in the **server's local timezone**, so evening activity isn't misfiled into the next UTC day.
+**Applications only by default.** The report opens listing just the applications you submitted that week — the figure a claim usually turns on. Tick **Show all activity** to add the follow-up contacts (interviews, offers, rejections, withdrawals); doing so can also add *employers*, since a role whose only in-week contact was a follow-up is absent from the default view entirely. The default never hides anything quietly: when there are follow-ups to show, the summary line says how many are being withheld. (That note is on-screen only — it names a checkbox, so it isn't printed.)
+
+**The week it opens on is the prior complete week**, not the current one — "what did I do last week" is the usual question, and the current week is partial by definition, so defaulting to it invites printing a report that's missing days. The bare `/report/weekly` URL means last week; **This week** is a separate button for checking in-progress activity.
+
+Navigation: previous/next week, a date picker, **Last week** (back to the default), and **This week**. The picker shows the whole week as a range (`11/22/2026 – 11/28/2026`) rather than just its first day, which read ambiguously as either end. The **Print** button (or your browser's print/Save-as-PDF) hides the app chrome and prints just the report. Weeks are bucketed in the **server's local timezone**, so evening activity isn't misfiled into the next UTC day.
 
 ---
 

@@ -39,6 +39,27 @@ def _no_fx_network(monkeypatch):
 
 
 @pytest.fixture
+def eastern_tz():
+    """Pin the process to America/New_York so local-time bucketing is deterministic.
+
+    The weekly report buckets contacts into Sun-Sat weeks in the *local* zone, so any
+    test asserting which week a UTC timestamp falls in has to fix the zone or it passes
+    only on the developer's machine."""
+    import time
+    if not hasattr(time, "tzset"):
+        pytest.skip("tzset() unavailable on this platform")
+    prev = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time.tzset()
+    yield
+    if prev is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = prev
+    time.tzset()
+
+
+@pytest.fixture
 def jobs_db():
     """In-memory SQLite with the real jobs schema and Row access, for exercising the
     DB-level helpers (e.g. find_canonical) without any file I/O."""

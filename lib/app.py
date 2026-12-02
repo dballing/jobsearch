@@ -1905,6 +1905,38 @@ def _week_bounds(anchor: datetime) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=7)
 
 
+def _default_report_anchor(now: datetime) -> datetime:
+    """The week the report opens on: the PRIOR complete Sun->Sat week.
+
+    "What did I do last week" is the dominant use — the report evidences a *completed*
+    week of activity — and the current week is partial by definition, so opening on it
+    invites printing a report missing days nobody will come back for. Seven days back
+    lands in the previous week from any weekday, the Sunday included (where now-7d is
+    the prior Sunday, that week's own first day)."""
+    return now - timedelta(days=7)
+
+
+def _week_range_numeric(start: datetime, end: datetime) -> str:
+    """The week as an explicit numeric range, e.g. '11/22/2026 \u2013 11/28/2026'.
+
+    The picker used to show the start date alone, which read as a bare '11/22/2026'
+    with nothing to say whether it was the week's first or last day. `end` is the
+    EXCLUSIVE bound (the next Sunday), so the last day displayed is end minus a day —
+    naming `end` itself would advertise a date the report doesn't cover."""
+    return f"{start:%-m/%-d/%Y} \u2013 {end - timedelta(days=1):%-m/%-d/%Y}"
+
+
+# A GET checkbox simply omits its param when unchecked, so absence IS the default
+# (applications only). The spellings are accepted so a hand-edited or bookmarked URL
+# behaves the way it reads.
+_TRUTHY_PARAMS = ("1", "true", "on", "yes")
+
+
+def _wants_all_activity(raw: str | None) -> bool:
+    """Whether the report includes follow-up contacts, not just submitted applications."""
+    return (raw or "").strip().lower() in _TRUTHY_PARAMS
+
+
 @app.route("/report/weekly")
 def report_weekly():
     """Printable weekly job-hunt-contact report (Sun→Sat, local time).
@@ -1913,18 +1945,23 @@ def report_weekly():
     submitted (applied_at) or a status change I/the employer made (CONTACT_STATUSES) —
     grouped by employer, with the application URL, applied date/time, and each in-week
     contact's date/time. Intended to evidence job-search activity for VA unemployment.
-    `?week=YYYY-MM-DD` selects any day in the target week; default is the current week.
+
+    `?week=YYYY-MM-DD` selects any day in the target week; the default is the prior
+    complete week (see _default_report_anchor). `?all=1` includes follow-up contacts;
+    without it the report lists only applications submitted during the week.
     """
     db = get_db()
 
     # Resolve the requested week from a date param (any day in the week); fall back to
-    # today (local) on absence or a malformed value.
+    # the default week on absence or a malformed value.
     raw_week = request.args.get("week", "").strip()
+    now = datetime.now()
     try:
-        anchor = datetime.fromisoformat(raw_week) if raw_week else datetime.now()
+        anchor = datetime.fromisoformat(raw_week) if raw_week else _default_report_anchor(now)
     except ValueError:
-        anchor = datetime.now()
+        anchor = _default_report_anchor(now)
     start, end = _week_bounds(anchor)
+    show_all = _wants_all_activity(request.args.get("all"))
 
     # Narrow to jobs that could possibly contribute: anything applied-to, or with a
     # status change in its history. The week filter happens in Python (timestamps need
@@ -1946,7 +1983,7 @@ def report_weekly():
         groups.setdefault(r["group_key"], []).append(r)
 
     employers: dict[str, list[dict]] = {}
-    n_apps = n_responses = 0
+    n_apps = n_responses = n_hidden_responses = 0
     for members in groups.values():
         # Representative posting for display: the canonical root if present (status and
         # applied_at fan out identically across members, so any member's timeline works).
@@ -1986,8 +2023,21 @@ def report_weekly():
             continue
 
         events.sort(key=lambda e: e["dt"])
+
+        follow_ups = sum(1 for e in events if e["kind"] != "applied")
+        if show_all:
+            n_responses += follow_ups
+        else:
+            # Applications-only is the default view: drop the follow-up contacts, and
+            # with them any role whose *only* in-week activity was a follow-up. Tally
+            # what's withheld rather than discarding it silently — this report is
+            # unemployment evidence, so a default that omits real contacts has to be
+            # able to say on screen that it did.
+            n_hidden_responses += follow_ups
+            events = [e for e in events if e["kind"] == "applied"]
+            if not events:
+                continue
         n_apps += 1 if applied_in_week else 0
-        n_responses += sum(1 for e in events if e["kind"] != "applied")
 
         company = (rep["company_actual"] or rep["company"] or "—").strip()
         # Application URL: prefer a real apply link from any member, else the listing URL.
@@ -2021,12 +2071,18 @@ def report_weekly():
         "report_weekly.html",
         report=report,
         week_label=f"{start:%a %b %-d} – {end - timedelta(days=1):%a %b %-d, %Y}",
+        week_range_numeric=_week_range_numeric(start, end),
         week_start_iso=f"{start:%Y-%m-%d}",
         prev_week=f"{(start - timedelta(days=1)):%Y-%m-%d}",
         next_week=f"{end:%Y-%m-%d}",
-        is_current_week=(start <= datetime.now() < end),
+        # "This week" needs an explicit date now that the bare URL means last week.
+        this_week=f"{now:%Y-%m-%d}",
+        is_current_week=(start <= now < end),
+        is_default_week=(start == _week_bounds(_default_report_anchor(now))[0]),
+        show_all=show_all,
         n_apps=n_apps,
         n_responses=n_responses,
+        n_hidden_responses=n_hidden_responses,
         n_employers=len(report),
     )
 
