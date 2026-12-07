@@ -223,6 +223,8 @@ A "contact" is an actual exchange with an employer:
 
 **The week it opens on is the prior complete week**, not the current one — "what did I do last week" is the usual question, and the current week is partial by definition, so defaulting to it invites printing a report that's missing days. The bare `/report/weekly` URL means last week; **This week** is a separate button for checking in-progress activity.
 
+**Copy buttons for form-filling.** A clipboard icon sits beside every employer name and job title; clicking it copies that text verbatim, for pasting into an unemployment claim form. The icon turns into a green check for a moment to confirm. Titles get one too — Virginia's form doesn't ask for them, but other states' do. The icons are screen-only (never printed), and are omitted where a posting has no name to copy.
+
 Navigation: previous/next week, a date picker, **Last week** (back to the default), and **This week**. The picker shows the whole week as a range (`11/22/2026 – 11/28/2026`) rather than just its first day, which read ambiguously as either end. The **Print** button (or your browser's print/Save-as-PDF) hides the app chrome and prints just the report. Weeks are bucketed in the **server's local timezone**, so evening activity isn't misfiled into the next UTC day.
 
 ---

@@ -2039,13 +2039,13 @@ def report_weekly():
                 continue
         n_apps += 1 if applied_in_week else 0
 
-        company = (rep["company_actual"] or rep["company"] or "—").strip()
+        company = (rep["company_actual"] or rep["company"] or REPORT_PLACEHOLDER).strip()
         # Application URL: prefer a real apply link from any member, else the listing URL.
         url = next((m["apply_url"] for m in members if (m["apply_url"] or "").strip()), None) \
             or rep["job_url"]
         company_url = next((m["company_url"] for m in members if (m["company_url"] or "").strip()), None)
         employers.setdefault(company, []).append({
-            "title": rep["title_actual"] or rep["title"] or "—",
+            "title": rep["title_actual"] or rep["title"] or REPORT_PLACEHOLDER,
             "job_id": rep["job_id"],  # representative posting, for the description preview panel
             "url": url,
             "company_url": company_url,
@@ -2084,7 +2084,15 @@ def report_weekly():
         n_responses=n_responses,
         n_hidden_responses=n_hidden_responses,
         n_employers=len(report),
+        no_value=REPORT_PLACEHOLDER,
     )
+
+
+# Shown in the weekly report where a posting has no company or title. Named rather than
+# inlined because report_weekly.html compares against it (it hides the copy-to-clipboard
+# icon on a placeholder — there is nothing there worth pasting into a form), and a second
+# copy of the literal in the template would drift out of step without anything noticing.
+REPORT_PLACEHOLDER = "—"
 
 
 def _fmt_local(dt: datetime | None) -> str | None:

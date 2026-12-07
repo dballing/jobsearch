@@ -156,3 +156,34 @@ def test_empty_week_renders_in_both_modes(sample_app_db, eastern_tz, query):
     ctx = fetch(query)
     assert ctx["report"] == []
     assert ctx["n_apps"] == 0 and ctx["n_responses"] == 0
+# --- The unknown-company/title placeholder --------------------------------------------
+
+def _blank_out_identity(company: str) -> None:
+    """Strip every name off one sample employer's postings, so the report has to fall back."""
+    import os
+    import sqlite3
+    con = sqlite3.connect(os.environ["JOBSEARCH_DB"])
+    con.execute(
+        "UPDATE jobs SET company = '', company_actual = NULL, title = '', title_actual = NULL "
+        "WHERE company = ?", (company,))
+    con.commit()
+    con.close()
+
+
+def test_placeholder_is_published_to_the_template(sample_app_db, eastern_tz):
+    """report_weekly.html hides the copy-to-clipboard icons on a placeholder row, which it
+    can only do if the view hands it the same value it substitutes. Pinning the context key
+    keeps the template's test from quietly becoming a comparison that never matches."""
+    assert fetch(f"?week={WEEK_MIXED}")["no_value"] == app.REPORT_PLACEHOLDER
+
+
+def test_a_posting_with_no_names_falls_back_to_the_placeholder(sample_app_db, eastern_tz):
+    """The other half: that the fallback really is REPORT_PLACEHOLDER, for both fields.
+    A nameless employer still belongs in the report — it is evidence of a contact — so it
+    is rendered, just without a name worth copying into a claim form."""
+    _blank_out_identity("Acme Corp")
+    ctx = fetch(f"?week={WEEK_MIXED}")
+
+    placeheld = [e for e in ctx["report"] if e["company"] == app.REPORT_PLACEHOLDER]
+    assert len(placeheld) == 1, "the nameless employer should still be listed, once"
+    assert all(r["title"] == app.REPORT_PLACEHOLDER for r in placeheld[0]["roles"])

@@ -17,6 +17,11 @@
     .week-picker::-webkit-datetime-edit { display: none; }
     .week-picker { width: 2.6rem; padding-left: .3rem; padding-right: .3rem; }
   }
+  /* Copy-to-clipboard icons. Sized in rem rather than inheriting, so the one inside the
+     <h5> employer heading doesn't render at heading size next to the company name. They
+     also carry .screen-only: a printed report is evidence, and a UI affordance on paper is
+     just noise. */
+  .copy-btn { font-size: .8rem; vertical-align: middle; }
   /* Keep the printed page to just the report: drop the app navbar and on-screen controls. */
   @media print {
     .navbar, .screen-only { display: none !important; }
@@ -123,6 +128,10 @@
        plain text (.print-only) so a paper/PDF copy carries the address. #}
     <h5 class="border-bottom pb-1">
       {% if emp.company_url %}<a href="{{ emp.company_url }}" target="_blank" rel="noopener">{{ emp.company }}</a>{% else %}{{ emp.company }}{% endif %}
+      {# Copy the employer name for pasting into an unemployment claim form. Suppressed when
+         the name is app.py's unknown-company placeholder, which is nothing worth pasting. #}
+      {% if emp.company != no_value %}<button type="button" class="btn btn-link p-0 ms-1 text-muted screen-only copy-btn"
+              data-copy="{{ emp.company }}" title="Copy employer name"><i class="bi bi-clipboard"></i></button>{% endif %}
       {% if emp.company_url %}<span class="print-only text-muted fw-normal" style="font-size:.8rem"> — {{ emp.company_url }}</span>{% endif %}
     </h5>
     <table class="table table-sm align-top mb-0">
@@ -144,7 +153,10 @@
         {# Row 1: the role + its in-week contacts. border-bottom-0 pairs it with the URL
            line below so the two rows read as one entry (divider falls under the URL). #}
         <tr>
-          <td class="border-bottom-0">{{ role.title }}<button class="btn btn-sm btn-link p-0 ms-1 text-muted screen-only"
+          <td class="border-bottom-0">{{ role.title }}{#
+            #}{% if role.title != no_value %}<button type="button" class="btn btn-link p-0 ms-1 text-muted screen-only copy-btn"
+              data-copy="{{ role.title }}" title="Copy job title"><i class="bi bi-clipboard"></i></button>{% endif %}{#
+            #}<button class="btn btn-sm btn-link p-0 ms-1 text-muted screen-only"
               onclick="showPreview('{{ role.job_id }}')" title="Preview description"><i class="bi bi-card-text"></i></button></td>
           <td class="small border-bottom-0">{{ role.applied_at or '—' }}</td>
           {% if show_all %}
@@ -177,4 +189,43 @@
   </div>
   {% endfor %}
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // One delegated listener for every copy icon on the page. Two reasons it is delegated and
+  // reads data-copy rather than each button calling an inline handler with its value:
+  //  - A week's report can carry dozens of rows; this is one listener either way.
+  //  - The values are feed data. Interpolated into an onclick attribute, an employer called
+  //    "Moody's" would terminate the JavaScript string literal and break the button —
+  //    Jinja's autoescaping protects the HTML, not a script context nested inside it. As an
+  //    attribute value it is just escaped text, and .dataset hands it back verbatim.
+  document.addEventListener('click', function (e) {
+    const btn = e.target.closest('.copy-btn');
+    if (!btn) return;
+
+    // Brief in-place confirmation: the icon itself becomes a green check. A toast would be
+    // overkill for an action whose whole point is to be repeated quickly down the page.
+    const icon = btn.querySelector('i');
+    const confirm = () => {
+      icon.classList.replace('bi-clipboard', 'bi-check-lg');
+      btn.classList.replace('text-muted', 'text-success');
+      // Restart the timer on a re-click, or the second copy's check would clear on the
+      // first one's schedule and flicker back early.
+      clearTimeout(btn._resetTimer);
+      btn._resetTimer = setTimeout(() => {
+        icon.classList.replace('bi-check-lg', 'bi-clipboard');
+        btn.classList.replace('text-success', 'text-muted');
+      }, 1500);
+    };
+    const failed = () => alert('Copy failed — your browser blocked clipboard access.');
+
+    // navigator.clipboard is undefined outside a secure context, and reading .writeText off
+    // it would throw rather than reject — so the guard has to come before the promise chain.
+    // Served on 127.0.0.1 this is always present; it would not be over plain http to a LAN
+    // address, which is the one way to reach this app from another machine.
+    if (!navigator.clipboard) { failed(); return; }
+    navigator.clipboard.writeText(btn.dataset.copy).then(confirm).catch(failed);
+  });
+</script>
 {% endblock %}
