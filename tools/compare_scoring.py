@@ -38,6 +38,7 @@ Flags:
 
 import argparse
 import importlib.util
+import inspect
 import subprocess
 import sys
 import tempfile
@@ -196,7 +197,8 @@ def load_old_viability(repo_root: Path):
 
 
 def _score_with(module, prompt: str, job: dict, *, model: str, gnote: str | None,
-                effort: str, fit: str | None, manual_poor: "str | None"
+                effort: str, fit: str | None, manual_poor: "str | None",
+                job_boards: "object" = ()
                 ) -> "tuple[str | None, str, list[dict] | None, object]":
     """Score one job with one viability module, applying the (unchanged) geo clamp identically, and
     return (rating, reason, factors, usage). Handles either return shape — the old HEAD module's
@@ -204,8 +206,14 @@ def _score_with(module, prompt: str, job: dict, *, model: str, gnote: str | None
     does. Uses the working-tree clamp for both modules — the clamp isn't what's under test, and
     keeping it identical isolates the difference to the main-scorer prompt. The clamped reason is
     returned so the printed detail matches what the scorer would actually store."""
-    result = module.score_job(_SCORE_CLIENT, prompt, job, model=model,
-                              geo_note=gnote, effort=effort)
+    # job_boards is passed only to a module whose score_job accepts it. HEAD may predate the
+    # parameter, and passing it blind would TypeError — the same signature drift this function
+    # already absorbs for the 3-tuple/4-tuple return. Omitting it on an older HEAD is correct:
+    # that module genuinely had no configured-aggregator behavior to reproduce.
+    kwargs = {"model": model, "geo_note": gnote, "effort": effort}
+    if "job_boards" in inspect.signature(module.score_job).parameters:
+        kwargs["job_boards"] = job_boards
+    result = module.score_job(_SCORE_CLIENT, prompt, job, **kwargs)
     rating, reason = result[0], result[1]
     factors = result[2] if len(result) == 4 else None   # old HEAD (3-tuple) reports no factors
     usage = result[-1]
@@ -287,7 +295,8 @@ def main() -> None:
         # This tool compares ONE lens — the default search. Its id is needed for every query
         # (scoring state is per-lens), and it's printed below because a multi-search config makes
         # it genuinely non-obvious which criteria a sampled job is being judged against.
-        search_obj = load_config(config_path).default_search()
+        app_cfg = load_config(config_path)
+        search_obj = app_cfg.default_search()
         search_id, config = search_obj.id, search_obj.config
     except ConfigError as exc:
         sys.exit(str(exc))
@@ -400,10 +409,12 @@ def main() -> None:
 
             old_rating, old_reason, _old_factors, old_usage = _score_with(
                 old_module, viability_prompt, job, model=old_model, gnote=gnote,
-                effort=effort, fit=fit, manual_poor=manual_poor)
+                effort=effort, fit=fit, manual_poor=manual_poor,
+                job_boards=app_cfg.aggregator_names)
             new_rating, new_reason, new_factors, new_usage = _score_with(
                 new_module, viability_prompt, job, model=new_model, gnote=gnote,
-                effort=effort, fit=fit, manual_poor=manual_poor)
+                effort=effort, fit=fit, manual_poor=manual_poor,
+                job_boards=app_cfg.aggregator_names)
             for usage, tally in ((old_usage, old_tok), (new_usage, new_tok)):
                 for k, attr in (("input", "input_tokens"), ("output", "output_tokens"),
                                 ("cache_write", "cache_creation_input_tokens"),

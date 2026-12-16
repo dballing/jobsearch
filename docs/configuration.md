@@ -527,3 +527,133 @@ display all use one consistent name.
   as-is. (Editing by hand still works; the next web-app add just re-tidies the block.)
 
 See [Features → Company name normalization](features.md#company-name-normalization).
+
+## Aggregators that hide the employer (`[[aggregators]]`)
+
+Some job boards repost other companies' roles under their **own** name: the posting reads
+`Haystack` where the employer is really Human Interest, and the description is rewritten to
+avoid naming them ("a retirement benefits fintech"). Listing an aggregator here does three
+things:
+
+1. Its postings get a **masked employer** badge and a **Masked** filter in the UI.
+2. The scorer stops reading `(posted via <board>)` as a staffing arrangement (see
+   [Viability scoring](#viability-scoring-viability)).
+3. With extraction patterns, the preview panel can read the real employer off a URL you paste.
+
+A **shared global** — it belongs in the canonical config, never in a per-search file, because
+whether a posting is an aggregator repost is a fact about the posting, not a per-search
+judgement.
+
+```toml
+[[aggregators]]
+name = "Haystack"                  # employer-of-record as scraped — the only required key
+
+  [[aggregators.extract]]
+  host = "haystackapp.io"
+  company_actual = [
+    '<a href="/companies/[^"]*"[^>]*>(?P<value>[^<]+)</a>',
+    '<title>[^<]*? at (?P<value>[^<|]+?)\s*\|\s*Haystack</title>',
+  ]
+  title_actual = [                 # aggregators rename roles — see below
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '<title[^>]*>[^<]*?Auto Apply:\s*(?P<value>.+)\s+at\s+[^<|]+\|\s*Haystack</title>',
+  ]
+
+[[aggregators]]
+name = "Jobgether"                 # name-only entries are valid and useful
+```
+
+### Why you paste the URL
+
+Nothing in the feed points at the aggregator's own page: the LinkedIn scraper stopped
+returning apply URLs in June 2026, LinkedIn withholds the offsite apply link from anything
+not signed in, and matching by job title picks the wrong employer (several companies post the
+same title, and a wrong employer is worse than none). You are already on that page when you
+click Apply — so you paste it, and the app does the parsing.
+
+### Keys
+
+| Key | Meaning |
+|-----|---------|
+| `name` | **Required.** The employer-of-record as scraped (what lands in `jobs.company`). |
+| `extract` | Optional, repeatable. One block per host. |
+| `extract.host` | **Required within a block.** The site whose job pages these patterns read. |
+| `extract.<field>` | One regex or a list of them. Each must capture the answer in a group named `value`. |
+
+Fields `extract` may target: `company_actual`, `title_actual`, `description_actual`,
+`work_arrangement_actual`, `salary_min_actual`, `salary_max_actual`, `salary_currency_actual`,
+`geo_fit_actual`. **`company_actual` and `title_actual` can be applied today**; anything else
+is reported in the preview panel as "found, nowhere to put it yet". (The salary and geo
+overrides are per-*lens* — they live in `job_search_state` — so applying one needs an answer
+to "which lens?" that this shared, objective-facts flow doesn't have.) An unrecognized field
+name, an invalid regex, or a pattern missing its `value` group is a **startup error** — a rule
+that could never fire should break loudly, not go quietly missing.
+
+Extracting the **title** is worth doing wherever a board renames roles: a job fed to the app as
+"Creative Project Manager" can be "Senior Creative Project Manager" on the aggregator's own
+page, and the title is one of the things the viability scorer reads. Note the greedy `.+` in
+the title pattern above — it splits on the **last** " at ", so a role whose name contains one
+("Engineer at Scale at Acme") still parses correctly.
+
+Built-in fallbacks run only for a field with no configured pattern, or when none of its
+patterns matched: the employer falls back to schema.org `JobPosting.hiringOrganization` and
+then to a `<title>` of the form `… at <Employer> | <Site>`; the title falls back to
+`JobPosting.title` **only**. The page `<title>` is deliberately not a title fallback — its head
+segment carries whatever chrome the site prepends ("Apply with Auto Apply: …"), and a title
+with a plausible prefix glued on is worse than no suggestion, because you have to notice it to
+reject it.
+
+### Host matching
+
+Subdomain-aware and resolved **most-specific-first**: a block for `haystackapp.io` also covers
+`us.haystackapp.io` unless that host has its own block, in which case the more specific one
+wins. Anchored at a label boundary, so `haystackapp.io` never matches `nothaystackapp.io` —
+the same rule, for the same reason, as `reject_domains`.
+
+### When patterns disagree
+
+Every pattern is run and the results compared — not just the first to match. A list therefore
+does double duty: a **fallback** (a site tweak breaks one selector, another still works) and a
+**cross-check** (two patterns reading the same fact from different parts of the page).
+
+| Outcome | Behavior |
+|---------|----------|
+| One pattern matches | Used. |
+| Several match and agree | Used. |
+| Several match and **disagree** | Nothing is filled in; the UI shows every candidate with the pattern that produced it, and you pick. |
+
+Agreement ignores case and punctuation, so `Human Interest` and `human-interest` agree. A real
+granularity split (`Human Interest` vs `Human Interest, Inc.`) *will* prompt every time — drop
+the pattern you trust less rather than living with it.
+
+Adding or removing an aggregator does **not** re-score anything: this list is deliberately not
+folded into the scoring hash (same reasoning as `reject_companies`), and it can only affect a
+job that already carries a company override — which is already flagged for rescoring.
+
+### When aggregators chain
+
+A posting from one aggregator can apply through another — Haystack → Dice → the employer. The
+extraction rule is chosen by the **host of the URL you paste**, not by the posting's own
+employer, so following the chain needs no special configuration: paste whichever page actually
+names the employer.
+
+Two guards make the chain safe:
+
+- An extracted employer that is **itself a configured aggregator name** is refused (HTTP 409),
+  with a message pointing at the next hop. Storing it wouldn't unmask the posting — it would
+  re-mask it under a different name. Other fields from that same page still apply.
+- A posting whose override names an aggregator **still counts as masked**, so it keeps its
+  badge and stays in the Masked filter rather than looking finished.
+
+Matching uses the same loose equality as agreement, so `Dice`, `dice` and `Dice.com` are all
+recognized as the same middleman.
+
+### What applying an extraction does
+
+Writing the ticked fields, fanning the employer out to the posting's same-aggregator grouped
+siblings, and promoting the posting to its group's canonical all happen in **one transaction**
+— so a half-applied extraction can't leave a group fronted by a row whose data never landed.
+Each write records *where it came from* in History (`extracted from haystackapp.io`); a value
+typed by hand records nothing extra, and that absence is what tells the two apart later.
+
+See [Features → Unmasking an aggregator posting](features.md#unmasking-an-aggregator-posting).

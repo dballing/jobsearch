@@ -14,7 +14,7 @@ import sqlite3
 import pytest
 
 import rescore_viability as rv
-from viability import (REJECT_DENYABLE_STATUSES, _host_from_url, build_reject_domain_set,
+from viability import (REJECT_DENYABLE_STATUSES, host_from_url, build_reject_domain_set,
                        build_reject_set, matched_reject_domain, reject_domain_reason,
                        reject_verdict)
 
@@ -23,7 +23,7 @@ from viability import (REJECT_DENYABLE_STATUSES, _host_from_url, build_reject_do
 NETCOLOGNE = "https://join.com/companies/netcologneitsde/16903776-senior-system-administrator"
 
 
-# ── _host_from_url: one parser for both sides of the match ────────────────────
+# ── host_from_url: one parser for both sides of the match ────────────────────
 @pytest.mark.parametrize("raw, expected", [
     ("join.com",                      "join.com"),   # bare host (the normal config form)
     ("JOIN.COM",                      "join.com"),   # case-folded
@@ -36,24 +36,24 @@ NETCOLOGNE = "https://join.com/companies/netcologneitsde/16903776-senior-system-
     ("https://user:pw@join.com:8443/x", "join.com"),  # userinfo + port stripped
     (NETCOLOGNE,                      "join.com"),
 ])
-def test_host_from_url_normalizes(raw, expected):
-    assert _host_from_url(raw) == expected
+def testhost_from_url_normalizes(raw, expected):
+    assert host_from_url(raw) == expected
 
 
 @pytest.mark.parametrize("raw", [None, "", "   ", ".", "..", 0])
-def test_host_from_url_no_host(raw):
-    assert _host_from_url(raw) is None
+def testhost_from_url_no_host(raw):
+    assert host_from_url(raw) is None
 
 
-def test_host_from_url_tolerates_malformed():
+def testhost_from_url_tolerates_malformed():
     # Broken IPv6 brackets make urlsplit *raise*; a typo'd config entry must not take down a whole
     # scoring run, so it degrades to "no host" instead of propagating.
-    assert _host_from_url("http://[oops/x") is None
+    assert host_from_url("http://[oops/x") is None
     # A junk or out-of-range port does NOT raise (.hostname never parses the port), so these still
     # resolve to the right host — which is the better outcome, and worth pinning so a future
     # "validate the port" refactor doesn't quietly start dropping these entries.
-    assert _host_from_url("http://join.com:notaport/x") == "join.com"
-    assert _host_from_url("join.com:99999/x") == "join.com"
+    assert host_from_url("http://join.com:notaport/x") == "join.com"
+    assert host_from_url("join.com:99999/x") == "join.com"
 
 
 # ── build_reject_domain_set: parsing ─────────────────────────────────────────

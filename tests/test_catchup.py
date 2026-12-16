@@ -77,8 +77,11 @@ def _catchup(**form):
     return app.app.test_client().post("/jobs/catchup", data=form)
 
 
-# The sample fixture's three 'new' postings, and what they score.
-_NEW_HIGH   = ["ln_new_hot", "manual_recruiter"]
+# The sample fixture's 'new' postings, and what they score. ln_masked/ln_masked_dupe are a
+# masked-employer aggregator repost and its grouped duplicate — nothing about that exempts
+# them from catch-up, which is the point: the backlog action is about unread postings, not
+# about whether the employer is known yet.
+_NEW_HIGH   = ["ln_new_hot", "manual_recruiter", "ln_masked", "ln_masked_dupe"]
 _NEW_MEDIUM = ["cs_stale"]
 _ALL_NEW    = _NEW_HIGH + _NEW_MEDIUM
 

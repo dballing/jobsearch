@@ -21,6 +21,7 @@
 {% set rt = return_to or none %}
 {% set cp = comp or none %}
 {% set pp = per_page if per_page != '25' else none %}
+{% set mk = '1' if masked_only else none %}
 
 {# ── Link-to-canonical modal ── #}
 <div class="modal fade" id="linkModal" tabindex="-1" aria-labelledby="linkModalLabel" aria-hidden="true">
@@ -258,7 +259,7 @@
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('{{ job.preview_job_id }}')" title="Preview description"><i class="bi bi-card-text"></i></button>
               {% endif %}
             </td>
-            <td>{{ job.company_display or '—' }}{% if job.has_company_override %}<sup title="One or more postings have a company name override" style="cursor:help">*</sup>{% endif %}{% if job.company_display and job.company_display != group_varied %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ job.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(job.company_url) }}</td>
+            <td>{{ job.company_display or '—' }}{% if job.has_company_override %}<sup title="One or more postings have a company name override" style="cursor:help">*</sup>{% endif %}{% if job.is_masked_employer %}<i class="bi bi-eye-slash text-warning ms-1" style="cursor:help" title="Employer hidden by this aggregator — open the preview and paste the aggregator URL to reveal who is actually hiring"></i>{% endif %}{% if job.company_display and job.company_display != group_varied %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ job.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(job.company_url) }}</td>
             <td class="col-location">
               <button class="btn btn-sm btn-link p-0 me-1 expand-toggle"
                       onclick="toggleGroup({{ gindex }}, this)"
@@ -323,7 +324,7 @@
                 {% if sub.title %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted title-search-btn" title="Find all jobs with this title (possible missed match)" onclick='searchByTitle({{ sub.title | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}
               {% endif %}
             </td>
-            <td class="small">{% if job.is_fuzzy_group %}{{ sub.company_display or '—' }}{% if sub.company_actual %}<sup title="Originally listed as: {{ sub.company }}" style="cursor:help">*</sup>{% endif %}{% if sub.company_display %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ sub.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(sub.company_url) }}{% endif %}</td>
+            <td class="small">{% if job.is_fuzzy_group %}{{ sub.company_display or '—' }}{% if sub.company_actual %}<sup title="Originally listed as: {{ sub.company }}" style="cursor:help">*</sup>{% endif %}{% if sub.is_masked_employer %}<i class="bi bi-eye-slash text-warning ms-1" style="cursor:help" title="Employer hidden by this aggregator — open the preview and paste the aggregator URL to reveal who is actually hiring"></i>{% endif %}{% if sub.company_display %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ sub.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(sub.company_url) }}{% endif %}</td>
             <td class="ps-3 small col-location"{% if sub.locations_all %} title="{{ sub.locations_all }}" style="cursor: help;"{% endif %}>
               {% if sub.job_url %}
                 <a href="{{ sub.job_url }}" target="_blank" rel="noopener">{{ sub.location or '—' }}</a>
@@ -376,7 +377,7 @@
               {% endif %}
               {% if job.title %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted title-search-btn" title="Find all jobs with this title (possible missed match)" onclick='searchByTitle({{ job.title | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}
             </td>
-            <td>{{ job.company_display or '—' }}{% if job.company_actual %}<sup title="Originally listed as: {{ job.company }}" style="cursor:help">*</sup>{% endif %}{% if job.company_display %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ job.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(job.company_url) }}</td>
+            <td>{{ job.company_display or '—' }}{% if job.company_actual %}<sup title="Originally listed as: {{ job.company }}" style="cursor:help">*</sup>{% endif %}{% if job.is_masked_employer %}<i class="bi bi-eye-slash text-warning ms-1" style="cursor:help" title="Employer hidden by this aggregator — open the preview and paste the aggregator URL to reveal who is actually hiring"></i>{% endif %}{% if job.company_display %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted company-search-btn" title="Find all jobs at this employer (possible missed match)" onclick='searchByCompany({{ job.company_display | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}{{ company_link(job.company_url) }}</td>
             <td class="col-location"{% if job.locations_all %} title="{{ job.locations_all }}" style="cursor: help;"{% endif %}>
               {{ job.location_primary if view == 'grouped' else (job.location or '—') }}
               {% if job.locations_count > 1 %}<span class="text-muted" style="text-decoration: underline dotted;">+{{ job.locations_count - 1 }}</span>{% endif %}
@@ -431,6 +432,7 @@
     {% if label %}<input type="hidden" name="label" value="{{ label }}">{% endif %}
     {% if source %}<input type="hidden" name="source" value="{{ source }}">{% endif %}
     {% if viability %}<input type="hidden" name="viability" value="{{ viability }}">{% endif %}
+    {% if masked_only %}<input type="hidden" name="masked" value="1">{% endif %}
     {% if rt %}<input type="hidden" name="return_to" value="{{ rt }}">{% endif %}
     {% if pp %}<input type="hidden" name="per_page" value="{{ pp }}">{% endif %}
     <input type="search" class="form-control form-control-sm" name="q"
@@ -441,17 +443,17 @@
     {% if return_to %}
     <a href="{{ return_to }}" class="btn btn-sm btn-warning" title="Restore your filters and return to where you were">↩ Restore filters</a>
     {% elif q %}
-    <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, per_page=pp, label=label or None, source=source or None, viability=viability or None, status_filter=status_filter) }}" class="btn btn-sm btn-outline-danger" title="Clear search">✕</a>
+    <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, per_page=pp, label=label or None, source=source or None, viability=viability or None, status_filter=status_filter) }}" class="btn btn-sm btn-outline-danger" title="Clear search">✕</a>
     {% endif %}
   </form>
 
   <div class="d-flex align-items-center gap-2">
     <span class="text-muted small">Label:</span>
     <div class="btn-group btn-group-sm" role="group">
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}"
          class="btn btn-{{ 'primary' if not label else 'outline-primary' }}">All</a>
       {% for r in labels %}
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, label=r.value, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, label=r.value, q=q or None, page=1) }}"
          class="btn btn-{{ 'primary' if label == r.value else 'outline-primary' }}">{{ r.label }}</a>
       {% endfor %}
     </div>
@@ -461,10 +463,10 @@
   <div class="d-flex align-items-center gap-2">
     <span class="text-muted small">Source:</span>
     <div class="btn-group btn-group-sm" role="group">
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, viability=viability or None, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, viability=viability or None, q=q or None, page=1) }}"
          class="btn btn-{{ 'info' if not source else 'outline-info' }}">All</a>
       {% for s in sources %}
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, viability=viability or None, source=s.value, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, viability=viability or None, source=s.value, q=q or None, page=1) }}"
          class="btn btn-{{ 'info' if source == s.value else 'outline-info' }}">{{ s.label }}</a>
       {% endfor %}
     </div>
@@ -475,17 +477,31 @@
   <div class="d-flex align-items-center gap-2">
     <span class="text-muted small">Viability:</span>
     <div class="btn-group btn-group-sm" role="group">
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, q=q or None, page=1) }}"
          class="btn btn-{{ 'secondary' if not viability else 'outline-secondary' }}">All</a>
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='high', q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='high', q=q or None, page=1) }}"
          class="btn btn-{{ 'success' if viability == 'high' else 'outline-success' }}">High</a>
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='medium', q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='medium', q=q or None, page=1) }}"
          class="btn btn-{{ 'warning' if viability == 'medium' else 'outline-warning' }}">Medium</a>
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='low', q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='low', q=q or None, page=1) }}"
          class="btn btn-{{ 'danger' if viability == 'low' else 'outline-danger' }}">Low</a>
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='unscored', q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability='unscored', q=q or None, page=1) }}"
          class="btn btn-{{ 'secondary' if viability == 'unscored' else 'outline-secondary' }}">Unscored</a>
     </div>
+  </div>
+  {% endif %}
+
+  {# Masked-employer filter. A toggle rather than an All/one-of group: it answers a single
+     yes/no ("show me only the postings still hiding their employer"), and it exists so the
+     backlog can be worked in one deliberate pass instead of being stumbled across. Hidden
+     entirely when no [[aggregators]] are configured, where it could only ever return nothing. #}
+  {% if has_aggregators %}
+  <div class="d-flex align-items-center gap-2">
+    <a href="{{ url_for('index', masked=none if masked_only else '1', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None, page=1) }}"
+       class="btn btn-sm btn-{{ 'warning' if masked_only else 'outline-warning' }}"
+       title="Postings where an aggregator is still listed as the employer and nobody has looked up who is actually hiring">
+      <i class="bi bi-eye-slash"></i> Masked
+    </a>
   </div>
   {% endif %}
 
@@ -493,7 +509,7 @@
     <span class="text-muted small">Status:</span>
     <div class="btn-group btn-group-sm" role="group">
       {% for key, (sf_label, _) in status_filters.items() %}
-      <a href="{{ url_for('index', sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=key, source=source or None, viability=viability or None, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, label=label or None, status_filter=key, source=source or None, viability=viability or None, q=q or None, page=1) }}"
          class="btn btn-{{ 'success' if status_filter == key else 'outline-success' }}">{{ sf_label }}</a>
       {% endfor %}
     </div>
@@ -502,10 +518,10 @@
   <div class="d-flex align-items-center gap-2">
     <span class="text-muted small">Group&nbsp;by:</span>
     <div class="btn-group btn-group-sm" role="group">
-      <a href="{{ url_for('index', sort=sort, dir=direction, label=label or None, status_filter=status_filter, source=source or None, viability=viability or None, group_match=('0' if group_match else '1'), group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, label=label or None, status_filter=status_filter, source=source or None, viability=viability or None, group_match=('0' if group_match else '1'), group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, q=q or None, page=1) }}"
          class="btn btn-{{ 'secondary' if group_match else 'outline-secondary' }}"
          title="Collapse fuzzy-matched duplicate postings into one row">Matched-Jobs</a>
-      <a href="{{ url_for('index', sort=sort, dir=direction, label=label or None, status_filter=status_filter, source=source or None, viability=viability or None, group_match=gm, group_employer=('0' if group_employer else '1'), emp_dir=ed, return_to=rt, comp=cp, per_page=pp, q=q or None, page=1) }}"
+      <a href="{{ url_for('index', masked=mk, sort=sort, dir=direction, label=label or None, status_filter=status_filter, source=source or None, viability=viability or None, group_match=gm, group_employer=('0' if group_employer else '1'), emp_dir=ed, return_to=rt, comp=cp, per_page=pp, q=q or None, page=1) }}"
          class="btn btn-{{ 'secondary' if group_employer else 'outline-secondary' }}"
          title="Group postings under their employer">Employer</a>
     </div>
@@ -649,15 +665,15 @@
 <nav>
   <ul class="pagination justify-content-center">
     <li class="page-item {% if page <= 1 %}disabled{% endif %}">
-      <a class="page-link" href="{{ url_for('index', page=page-1, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">Previous</a>
+      <a class="page-link" href="{{ url_for('index', masked=mk, page=page-1, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">Previous</a>
     </li>
     {% for p in range([1, page-2]|max, [total_pages+1, page+3]|min) %}
     <li class="page-item {% if p == page %}active{% endif %}">
-      <a class="page-link" href="{{ url_for('index', page=p, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">{{ p }}</a>
+      <a class="page-link" href="{{ url_for('index', masked=mk, page=p, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">{{ p }}</a>
     </li>
     {% endfor %}
     <li class="page-item {% if page >= total_pages %}disabled{% endif %}">
-      <a class="page-link" href="{{ url_for('index', page=page+1, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">Next</a>
+      <a class="page-link" href="{{ url_for('index', masked=mk, page=page+1, sort=sort, dir=direction, label=label or None, group_match=gm, group_employer=ge, emp_dir=ed, return_to=rt, comp=cp, per_page=pp, status_filter=status_filter, source=source or None, viability=viability or None, q=q or None) }}">Next</a>
     </li>
   </ul>
 </nav>

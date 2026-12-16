@@ -959,7 +959,8 @@ def main() -> None:
             gnote = geo_note(fit, match)
 
         rating, reason, factors, usage = score_job(client, viability_prompt, job, model=model,
-                                                    geo_note=gnote, effort=effort)
+                                                    geo_note=gnote, effort=effort,
+                                                    job_boards=app_cfg.aggregator_names)
         # A POOR geographic fit is disqualifying; clamp the (billed) score down to low rather
         # than trust the main model, which discounts the pre-assessed verdict (see the helper).
         # The clamp only rewrites rating/reason; the self-reported factors are left as the model

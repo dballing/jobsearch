@@ -251,6 +251,116 @@ label = "nc"
 # "Sirius XM"       = "SiriusXM"
 # "Sirius XM Radio" = "SiriusXM"
 
+# ── Aggregators that hide the real employer ───────────────────────────────────
+# Some job boards repost other companies' roles under their OWN name: the posting
+# says "Haystack" where the employer is really Human Interest, and the description
+# is rewritten to avoid naming them ("a retirement benefits fintech"). Listing one
+# here does three things: its postings get a "masked employer" badge and a filter in
+# the UI, the scorer stops reading "(posted via <board>)" as a staffing arrangement,
+# and — if it has extraction patterns — the preview panel can read the real employer
+# off a URL you paste.
+#
+# This section ships ACTIVE, unlike the user-specific lists above: whether Haystack
+# is an aggregator is true for everyone, so you get the badge, the filter and the
+# Haystack lookup working out of the box. Trim it if you disagree.
+#
+# Why you paste the URL rather than the app finding it: nothing in the feed points at
+# the aggregator's own page. The LinkedIn scraper stopped returning apply URLs in June
+# 2026, LinkedIn itself withholds the offsite apply link from anything not signed in,
+# and matching by job title picks the wrong employer (several companies post the same
+# title). You are already on that page when you click Apply, so you paste it and the
+# app does the parsing.
+#
+# SHARED global: this lives in the canonical config, never in a per-search file —
+# whether a posting is an aggregator repost is a fact about the posting, not a
+# per-search judgement. `name` (the employer-of-record as scraped) is the only
+# required key; an entry with nothing else is still worth having (see Jobgether).
+
+[[aggregators]]
+name = "Haystack"
+
+  # One block per host; an aggregator may run several country sites needing different
+  # patterns. Host matching is subdomain-aware and most-specific-first, so
+  # "haystackapp.io" also covers "us.haystackapp.io" unless that host has its own
+  # block. Each field takes one regex or a list, and every pattern must capture the
+  # answer in a group named `value`.
+  #
+  # ALL patterns are run and compared, not just the first to match. A list is both a
+  # fallback (a site tweak breaks one selector, the other still works) and a
+  # cross-check: if they disagree the UI shows you both rather than silently picking
+  # one that may have started matching the wrong element. If a pair disagrees every
+  # time, drop the one you trust less instead of living with the prompt.
+  [[aggregators.extract]]
+  host = "haystackapp.io"
+  company_actual = [
+    '<a href="/companies/[^"]*"[^>]*>(?P<value>[^<]+)</a>',
+    '<title>[^<]*? at (?P<value>[^<|]+?)\s*\|\s*Haystack</title>',
+  ]
+  # Worth extracting because Haystack RETITLES roles: a job fed to us as "Creative
+  # Project Manager" is "Senior Creative Project Manager" on its own page, and the
+  # title is one of the things the scorer reads. Note the greedy `.+` before " at ":
+  # it takes the LAST one, so a title that contains " at " ("Engineer at Scale at
+  # Acme") still splits in the right place.
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '<title[^>]*>[^<]*?Auto Apply:\s*(?P<value>.+)\s+at\s+[^<|]+\|\s*Haystack</title>',
+  ]
+
+[[aggregators]]
+name = "Dice"
+
+  # Dice emits a proper schema.org JobPosting, so the BUILT-IN fallbacks would already
+  # read both of these from a name-only entry. They are spelled out anyway to get the
+  # cross-check: each field is read twice, once from the rendered page and once from the
+  # JSON-LD, so a layout change shows up as a disagreement you get asked about instead
+  # of a wrong value you never see. Host is "dice.com", which also covers www.dice.com.
+  [[aggregators.extract]]
+  host = "dice.com"
+  company_actual = [
+    'data-wa-click="djv-job-company-profile-click"[^>]*>\s*(?P<value>[^<]+?)\s*</a>',
+    '"hiringOrganization"\s*:\s*\{[^}]*?"name"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '"@type"\s*:\s*"JobPosting".*?"title"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+
+# Known aggregators with no extraction (yet). Still worth listing: the badge, the
+# filter and the scorer fix all work from the name alone.
+#
+# `name` is a MATCHING KEY, not a display string — it is never shown anywhere. It is
+# compared case-, space- and punctuation-insensitively, so one entry covers every
+# respelling of the same board: "RemoteHunter", "Remote Hunter" and "remotehunter" are
+# all the same key. Don't chase a feed's spelling changes; boards rename themselves
+# without notice (RemoteHunter became "Remote Hunter" in Nov 2026) and the whole point
+# of matching this way is that you don't have to notice when they do.
+
+[[aggregators]]
+name = "Jobgether"        # posts to its OWN Lever board and says only "a partner
+                          # company" — there is nothing on the page to extract.
+
+[[aggregators]]
+name = "Ladders"          # not yet inspected: no apply URL in the data to work from.
+
+[[aggregators]]
+name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — one entry
+                          # matches both, see the note above.)
+
+# Aggregators CHAIN: a Haystack posting's apply link can land on Dice, and only the
+# Dice page names the employer. That works — paste whichever page actually names them,
+# and the rule is chosen by the URL's host, not by the posting's own employer. What is
+# refused is storing one aggregator's name as another's employer: if a lookup comes back
+# holding "Dice" for a Haystack posting, you are told to follow the next hop instead.
+# That is also why a posting whose override names an aggregator still counts as masked.
+
+# Fields `extract` may target: company_actual, title_actual, description_actual,
+# work_arrangement_actual, salary_min_actual, salary_max_actual,
+# salary_currency_actual, geo_fit_actual. company_actual and title_actual can be
+# applied from the preview panel today; the rest are reported there as "found,
+# nowhere to put it yet" (the salary/geo ones are per-LENS overrides, so applying
+# them needs an answer to "which lens?" first). An unrecognized field name is a
+# startup error, so a typo can't become a rule that never fires.
+
 # ── Multiple job searches (optional) ──────────────────────────────────────────
 # Everything above describes ONE search (the default). To run several distinct
 # searches — each with its own [viability] criteria and its own feeds — in one app

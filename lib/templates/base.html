@@ -698,6 +698,7 @@
           const rows = sorted.map(e => {
             const ts   = e.ts ? new Date(e.ts).toLocaleString([], {year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'}) : '?';
             const apx  = e.approx ? ' <span class="text-warning" title="approximate">~</span>' : '';
+            const prov = ev => ev.note ? ` <span class="text-muted fst-italic">(${escHtml(ev.note)})</span>` : '';
             let desc;
             if      (e.event === 'ingested')   desc = `Ingested${e.label ? ' [' + escHtml(e.label) + ']' : ''}`;
             else if (e.event === 'imported')   desc = `Imported${e.stub ? ' (stub)' : ''}`;
@@ -710,8 +711,11 @@
             else if (e.event === 'unlinked')        desc = 'Unlinked from canonical';
             else if (e.event === 'promoted_canonical') desc = 'Promoted to canonical of its matched group';
             else if (e.event === 'canonical_demoted')  desc = 'Replaced as group canonical by another posting';
-            else if (e.event === 'company_actual')  desc = e.to ? `Company override set: <strong>${escHtml(e.to)}</strong>` : 'Company override cleared';
-            else if (e.event === 'title_actual')    desc = e.to ? `Title override set: <strong>${escHtml(e.to)}</strong>` : 'Title override cleared';
+            // How an override was arrived at matters later: a name a human typed carries
+            // their judgement, one read off an aggregator page carries whatever that page
+            // said that day. The server notes the machine-read path; no note means typed.
+            else if (e.event === 'company_actual')  desc = (e.to ? `Company override set: <strong>${escHtml(e.to)}</strong>` : 'Company override cleared') + prov(e);
+            else if (e.event === 'title_actual')    desc = (e.to ? `Title override set: <strong>${escHtml(e.to)}</strong>` : 'Title override cleared') + prov(e);
             else if (e.event === 'geo_fit_actual')  desc = e.to ? `Location viability override: <strong>${escHtml(e.to)}</strong>` : 'Location viability override cleared';
             else if (e.event === 'work_arrangement') desc = e.to ? `Work arrangement override: <strong>${escHtml(e.to)}</strong>` : 'Work arrangement override cleared';
             else if (e.event === 'description_actual') desc = e.action === 'set'
@@ -837,6 +841,210 @@
 
         editorDiv.append(companyLabel, inputEl, saveBtn, clearBtn, feedbackEl, renameWrap);
         metaEl.insertAdjacentElement('afterend', editorDiv);
+
+        // ── Extract row: paste the aggregator URL, we read what the page names ─────────
+        // Shown for any posting whose employer of record is a configured aggregator —
+        // including one already unmasked, because the employer is not the only thing these
+        // pages carry (Haystack retitles roles). The lookup writes NOTHING (see
+        // app.py:unmask_job); the user ticks what to keep and presses Apply, so a wrong
+        // extraction costs a glance rather than a silent bad override.
+        const existingUnmask = document.getElementById('unmaskEditor');
+        if (existingUnmask) existingUnmask.remove();
+        if (job.is_aggregator_posting) {
+          // Which extracted fields we can actually write. Mirrors app.APPLICABLE_FIELDS — a
+          // field the config extracts but that isn't here is REPORTED, not silently dropped,
+          // which is what tells us a new extraction is worth wiring up. (The per-lens
+          // salary/geo overrides are the known gap: they live in job_search_state, so
+          // "which lens?" needs an answer before they can be applied from here.)
+          const APPLY = {
+            company_actual: {label: 'Employer',  now: () => job.company_actual || job.company},
+            title_actual:   {label: 'Job title', now: () => job.title_actual || job.title},
+          };
+
+          const unmaskDiv = document.createElement('div');
+          unmaskDiv.id = 'unmaskEditor';
+          unmaskDiv.className = 'px-3 py-2 border-bottom small';
+          const uRow = document.createElement('div');
+          uRow.className = 'd-flex align-items-center gap-2 flex-wrap';
+          const uLabel = document.createElement('span');
+          uLabel.className = 'text-muted';
+          uLabel.innerHTML = '<i class="bi bi-eye-slash text-warning"></i> Extract info:';
+          const uInput = document.createElement('input');
+          uInput.type = 'url';
+          uInput.className = 'form-control form-control-sm';
+          uInput.placeholder = 'Paste the aggregator URL for this job…';
+          uInput.style.flex = '1 1 240px';
+          const uBtn = document.createElement('button');
+          uBtn.type = 'button'; uBtn.className = 'btn btn-sm btn-outline-primary';
+          uBtn.textContent = 'Look up';
+          const uMsg = document.createElement('span');
+          uMsg.className = 'small';
+          // The posting itself, so the hunt starts from the panel the answer lands in.
+          const uOpen = document.createElement('a');
+          uOpen.className = 'small';
+          uOpen.target = '_blank'; uOpen.rel = 'noopener';
+          uOpen.textContent = 'open posting ↗';
+          if (job.job_url) { uOpen.href = job.job_url; } else { uOpen.classList.add('d-none'); }
+          // Results land here: one row per extracted field, each with its own tick box.
+          const uResults = document.createElement('div');
+          uResults.className = 'mt-2 d-none';
+
+          // One result row: a tick box pre-set only when the value would actually CHANGE
+          // something, so pressing Apply on a page that merely confirms what we have is a
+          // no-op rather than a pile of redundant history entries and rescores.
+          function fieldRow(field, fr) {
+            const spec = APPLY[field];
+            const wrap = document.createElement('div');
+            wrap.className = 'd-flex align-items-start gap-2 py-1';
+            const box = document.createElement('input');
+            box.type = 'checkbox'; box.className = 'form-check-input mt-1 flex-shrink-0';
+            const body = document.createElement('div');
+            const name = document.createElement('span');
+            name.className = 'text-muted me-2'; name.textContent = spec.label + ':';
+            body.append(name);
+
+            // chosen === null means "no single answer yet" (patterns disagreed): Apply must
+            // not act on this row until the user has picked one.
+            let chosen = fr.value;
+            const valEl = document.createElement('span');
+            valEl.className = 'fw-semibold';
+            const current = (spec.now() || '').trim();
+            const note = document.createElement('span');
+            note.className = 'text-muted ms-2';
+
+            const settle = v => {
+              chosen = v;
+              valEl.textContent = v;
+              const same = v.trim().toLowerCase() === current.toLowerCase();
+              note.textContent = same ? '(unchanged)' : `(currently: ${current || '—'})`;
+              box.checked = !same;
+              box.disabled = same;
+            };
+
+            if (fr.chained) {
+              // The page named another aggregator, not the employer (Haystack → Dice →
+              // DivIHN). Storing it would re-mask the job under a different name, so it is
+              // shown as the next step to take rather than offered as an answer. The server
+              // refuses it too — this row is the explanation, not the guard.
+              box.checked = false; box.disabled = true;
+              const hop = document.createElement('span');
+              hop.className = 'text-warning';
+              hop.textContent = `${fr.candidates[0].value} is another aggregator — open its `
+                + `listing and paste the page that names the real employer.`;
+              body.append(hop);
+            } else if (fr.agreed) {
+              body.append(valEl, note);
+              settle(fr.value);
+            } else {
+              // Patterns disagreed, so there is no single answer to offer. Each candidate
+              // becomes a button: the user decides, which beats guessing silently.
+              box.checked = false; box.disabled = true;
+              const warn = document.createElement('span');
+              warn.className = 'text-warning'; warn.textContent = 'patterns disagree — pick one:';
+              body.append(warn);
+              fr.candidates.forEach(c => {
+                const pick = document.createElement('button');
+                pick.type = 'button';
+                pick.className = 'btn btn-sm btn-outline-warning ms-1 py-0';
+                pick.textContent = c.value;
+                pick.title = `from ${c.source}`;
+                pick.addEventListener('click', () => {
+                  body.replaceChildren(name, valEl, note);
+                  box.disabled = false;
+                  settle(c.value);
+                });
+                body.append(pick);
+              });
+            }
+            if (fr.chained) chosen = null;   // nothing here is applicable
+            wrap.append(box, body);
+            return {wrap, field, get checked() { return box.checked; }, get value() { return chosen; }};
+          }
+
+          async function lookUp() {
+            const url = uInput.value.trim();
+            if (!url) { uMsg.className = 'text-danger small'; uMsg.textContent = 'Paste a URL first.'; return; }
+            uBtn.disabled = true;
+            uResults.classList.add('d-none'); uResults.replaceChildren();
+            uMsg.className = 'text-muted small'; uMsg.textContent = 'Fetching…';
+            try {
+              const resp = await fetch(previewUrl(`/job/${encodeURIComponent(job.job_id)}/unmask`),
+                {method: 'POST', body: new URLSearchParams({url})});
+              const data = await resp.json();
+              if (!resp.ok) {
+                uMsg.className = 'text-danger small';
+                uMsg.textContent = data.error || 'Lookup failed.';
+                return;
+              }
+              const fields = data.fields || {};
+              const rows = Object.keys(fields).filter(k => APPLY[k]).map(k => fieldRow(k, fields[k]));
+              if (!rows.length) {
+                uMsg.className = 'text-warning small';
+                uMsg.textContent = `Nothing applicable found on that ${data.host} page.`;
+                return;
+              }
+              uMsg.className = 'text-success small';
+              uMsg.textContent = `Read from ${data.host}. Tick what to keep, then Apply.`;
+              rows.forEach(r => uResults.append(r.wrap));
+
+              const applyBtn = document.createElement('button');
+              applyBtn.type = 'button';
+              applyBtn.className = 'btn btn-sm btn-primary mt-1';
+              applyBtn.textContent = 'Apply selected';
+              applyBtn.addEventListener('click', async () => {
+                const picked = rows.filter(r => r.checked && r.value);
+                if (!picked.length) { uMsg.className = 'text-warning small'; uMsg.textContent = 'Nothing ticked.'; return; }
+                applyBtn.disabled = true;
+                uMsg.className = 'text-muted small'; uMsg.textContent = 'Saving…';
+                // ONE call, not one per field: the server writes them in a single
+                // transaction and promotes this posting to its group's canonical, so a
+                // half-applied extraction can't leave the group fronted by a row whose data
+                // never landed. It also stamps each write with the page it came from.
+                const body = new URLSearchParams({url});
+                picked.forEach(r => body.set(r.field, r.value));
+                const resp = await fetch(previewUrl(`/job/${encodeURIComponent(job.job_id)}/extract/apply`),
+                  {method: 'POST', body});
+                const out = await resp.json().catch(() => ({}));
+                if (!resp.ok) {
+                  uMsg.className = (resp.status === 409 ? 'text-warning small' : 'text-danger small');
+                  uMsg.textContent = out.error || 'Saving failed.';
+                  applyBtn.disabled = false;
+                  return;
+                }
+                uMsg.className = 'text-success small';
+                uMsg.textContent = 'Saved'
+                  + (out.touched > picked.length ? ` (${out.touched} postings)` : '')
+                  + (out.promoted ? ' \u2014 now this group\u2019s canonical listing.' : '.');
+                // The table shows the effective company and title (and may re-section or
+                // re-sort on them), all recomputed server-side — so reload once committed.
+                setTimeout(() => location.reload(), 700);
+              });
+              uResults.append(applyBtn);
+
+              // Extracted but unwritable: named, so a configured field nothing applies yet is
+              // visible instead of silently discarded.
+              const extra = Object.keys(fields).filter(k => !APPLY[k]);
+              if (extra.length) {
+                const n = document.createElement('div');
+                n.className = 'text-muted small mt-1';
+                n.textContent = `Also found, nowhere to put it yet: ${extra.join(', ')}`;
+                uResults.append(n);
+              }
+              uResults.classList.remove('d-none');
+            } catch (err) {
+              uMsg.className = 'text-danger small';
+              uMsg.textContent = 'Lookup failed.';
+            } finally {
+              uBtn.disabled = false;
+            }
+          }
+
+          uBtn.addEventListener('click', lookUp);
+          uInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookUp(); } });
+          uRow.append(uLabel, uInput, uBtn, uOpen, uMsg);
+          unmaskDiv.append(uRow, uResults);
+          editorDiv.insertAdjacentElement('afterend', unmaskDiv);
+        }
 
         // Hotlist toggle for this employer (workspace-wide) — its own row directly below the
         // company override. A new/reviewing job at a hotlisted employer is tinted in the table.

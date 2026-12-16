@@ -23,6 +23,14 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 - **Run `./run_tests.sh` before committing.** The pytest `tests/` suite is hermetic: `conftest.py` points `app` at a throwaway config/db via `JOBSEARCH_CONFIG`/`JOBSEARCH_DB`, so it never touches the real `jobs.db` or `config.toml`. It covers the config.toml alias writer, `find_canonical` dedup, viability message/scoring helpers, rescore selection + promotion, transition-time/viability-day stats, search tokenization, canonical promotion, disk-full/transaction-abort behavior, and the small helpers. `pytest.ini` sets `testpaths`/`pythonpath` so a bare `pytest` from the repo root works too (that's what editor test runners like VS Code's Test Explorer invoke); keep `./run_tests.sh` as the pre-commit gate, since only it can carry `UPDATE_SNAPSHOTS=1`.
   - **One deliberate exception:** `tests/test_pricing_live.py::test_live_pricing_matches_repo` fetches Anthropic's public pricing page (plain unauthenticated HTTP — no API key) and compares all four billed rates (input, 5m cache write, cache read, output) against the **shipped** `model_pricing.json` (via `pricing_check.py`) so a rate change surfaces within a day. Cache rates are compared, not assumed, because they're derived from input by a multiplier that is standard but **not** universal — Fable/Mythos 5.1 bill cache hits at 0.025x, per a page footnote — so those models set `cache_read_mult`. It's network-tolerant by design — the markdown is cached on disk for 24h (system temp), a fetch failure falls back to a stale cache. Behavior: **fails only** on a genuine price mismatch (incl. a column shift that yields wrong numbers); **warns** (visible `UserWarning`, so the guard can't silently go dark) when the page was fetched but no known models parsed (probable table/format change), when the fetch returns an HTTP error like 404, or when a **permanent (301/308) redirect** was followed — all three mean "repoint `PRICING_URL`" and then it skips or uses the stale cache; **warns** (without skipping) when the page prices a non-retired model nothing prices — add it, checking the footnotes for a non-standard cache multiplier, since an unpriced model bills as $0 in the ledger; **warns** about a local override that's redundant or contradicted by the page (advisory only — a deliberate override must never fail the suite, and `suppress_drift_warning` opts out); **quietly** follows temporary redirects and **quietly skips** only on a transient connection failure (offline/DNS/timeout) with nothing cached. All the parsing/cache logic is unit-tested hermetically alongside it, so the suite stays green offline/CI. If this test fails, real pricing drifted — update `model_pricing.json`.
 - **Shared sample data + HTML snapshots.** `tests/fixtures/sample_data.py` builds one deterministic, fully-fabricated dataset (every status, all sources/viability levels, a fuzzy group with overrides, a hotlisted employer, etc.) with *fixed* timestamps so rendered output is byte-stable. Use the `sample_db` (in-memory) or `sample_app_db` (app DB) fixtures for tests wanting realistic rows. `tests/test_snapshots.py` renders the real app against it and compares the jobs-table region (delimited by `<!-- snapshot:jobs-table:… -->` markers in `jobs.html`) to committed goldens in `tests/snapshots/`. A diff means the rendered output changed — decide if it's a bug or intended; if intended, **regenerate with `UPDATE_SNAPSHOTS=1 ./run_tests.sh`** and commit the updated goldens. Only the table region is snapshotted, so unrelated chrome/JS edits don't churn them.
+- **A new aggregator, or a new extraction pattern, goes into `config.toml.example` in the same
+  commit.** That file is the shared record of which job boards mask the employer and how to
+  unmask each one — it ships *active* (unlike the user-specific reject/alias lists) precisely so
+  a new user gets the badge, the filter and the working lookups immediately. Knowledge that
+  lives only in someone's private `config.toml` has to be rediscovered by the next person,
+  usually by re-deriving a regex from a page they have to find first. `test_unmask.py` parses
+  the example through the real loader and runs its shipped Haystack patterns against the saved
+  fixture, so a stale pattern there fails the suite rather than quietly handing out a broken rule.
 - Confirm before committing unless the user has already said to — but "commit" ALWAYS means
   commit-and-push in one step. Never leave a commit sitting local waiting for a separate "push";
   don't ask whether to push.
@@ -72,6 +80,7 @@ Typical cron line chains ingest then rescore:
 | `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
 | `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. |
 | `lib/viability.py` | Shared scoring helpers: `prompt_hash`, `score_job`, `compose_candidate_prompt` (folds a configured resume into the candidate prompt, mandating the `application_competitiveness` factor). |
+| `lib/unmask.py` | Reads the real employer **and anything else the page names** off an aggregator job page the user pastes (`extract_fields`, `rule_for_host`, `fetch_and_extract`). Generic over fields: configured patterns per `[[aggregators.extract]]` block, `_BUILTINS` as the per-field fallback. Pure except the fetch, so parsing is tested against a saved page offline. The module docstring records why the URL cannot be discovered automatically — every route was tried and is closed. |
 | `lib/resume.py` | Extracts a `[viability].resume_file` (`.md`/`.txt`/`.pdf`/`.docx`) to plain text for the scorer; `pypdf`/`python-docx` are lazy imports. `config.load_config` folds the text into the viability prompt (so it's covered by the staleness hash) and registers the file for mtime reload; failures are loud (`ConfigError`), not fail-soft. Letter-spaced PDF headers (`P R O F E S S I O N A L`) are auto-repaired (`_collapse_letterspaced`, conservative/line-wise). Also a CLI (`tools/preview_resume.sh`) that prints the extracted text so remaining PDF/DOCX garble is caught before use. |
 | `lib/rescore_viability.py` | Batch AI viability scoring driver (selection logic, auto-skip, progress output). |
 | `tools/compare_scoring.py` | Read-only validation harness: scores a recent sample along ONE axis — committed (`git HEAD`) prompt vs working-tree prompt, or (`--model`) the configured model vs a candidate — and reports rating drift (confusion matrix + nondeterminism baseline) plus per-side measured cost. Writes nothing. Covers the **default search only**, and samples via `job_search_state` (`build_sample_query` takes a required `search_id`) — it used to read the dormant `jobs.viability`, which silently made it a no-op after the lens migration. |
@@ -120,11 +129,105 @@ One app + one DB can run several distinct job searches, each with its own `[viab
 - **Catch-up is filter-scoped, and that's load-bearing.** `/jobs/catchup` posts the *filters*, not job ids, because the page renders one page and the backlog routinely spans a dozen — the older `/jobs/status` bulk-skip button collects ids in the browser and silently stops at the page boundary. Server and button derive the same set from `catchup_where` (= `build_where` with the status pinned to `new`, never the view's active status filter, so an Active-filtered catch-up can't eat applied/interviewing rows), which is why `parse_comp` is a shared helper rather than inline in `index()`. The `expect` round-trip (409 + the real count) is there because ingest runs on cron: "everything currently new" is a point-in-time claim the confirm dialog made on the user's behalf.
 - **Two reject-lists, and the cheap SQL is NOT the gate.** `[viability].reject_companies` (employer) and `reject_domains` (posting host) both force pre-decision jobs to `low`/`autoskipped` with **no AI call**, through one shared decision point — `viability.reject_verdict`, used by both the batch loop and `app.py`'s single-job rescore, so the button can't drift from cron. They stay deliberately **out of `scoring_hash_for_config`**: hashing either would mark the whole DB stale and bill a full re-score just to add one entry (a test pins this). The trap is in `build_selection`: its reject-OR is a deliberately **loose superset** — a label-boundary host suffix isn't expressible in SQLite `LIKE`, so the domain term is a bare `%host%` substring match that also selects `notjoin.com`. That is fine *only* because `reject_verdict` is authoritative in the loop and prunes the near-misses. Don't "tighten" that SQL believing it decides anything, and don't drop the in-loop check believing the SQL already filtered; `test_sql_prefilter_is_a_superset_that_the_verdict_prunes` pins both halves. Domain matching runs on `job_url` **and** `apply_url`, and the matched entry (not the job's host) goes in the reason, walked most-specific-first so an overlapping pair of entries reads deterministically rather than out of set-hash order.
 - **The posting-plausibility veto is lopsided on purpose — don't "balance" it.** `PLAUSIBILITY_DIMENSION` fires only on a posting that contradicts ITSELF, forcing `low`. Two things look like obvious improvements and are both regressions. (1) **Promoting it into `FACTOR_DIMENSIONS`**: as an *extra* axis its absence is the default verdict, which is what makes "presume genuine" the cheap path instead of a rule the model must actively obey; made mandatory it renders on every job and invites a little doubt everywhere. (2) **Adding a `-1` rung or letting it go positive**: mild suspicion is cheap to emit and would accumulate across ordinary obscure postings — it is `-2` or absent, nothing else. The long "none of this is evidence" list (unknown/small/foreign/non-English employer, generic name, thin or machine-written copy, no salary, aggregator arrival, *unusually good* comp) is the load-bearing half: the model can't look anything up, so recognition-based doubt is unreliable by construction, and a false positive buries a role the user never sees — strictly worse than the miss it fixes. Counterintuitively the veto ALSO needs one check it **must perform** (the cross-border employment/self-description mismatch): with the axis purely optional the scorer never engaged on a posting where everything else fit — measured 0/5 on the known-fabricated listing, 5/5 once required — so absent-by-default had quietly become absent-by-inattention. Re-validate with `tools/compare_scoring.sh` plus a false-positive sweep over legitimately obscure foreign employers if you touch this; the numbers behind the v18 bump are in the `_SCORING_INPUT_VERSION` history.
+- **Applying an extraction is one transaction doing three things, and splitting it breaks one
+  of them.** `app.apply_extracted` (`POST /job/<id>/extract/apply`) writes each ticked field
+  via `APPLICABLE_FIELDS` (→ `apply_company_actual` / `apply_title_actual`, the same helpers
+  the hand-edit routes call), fans the employer out to aggregator siblings, and promotes the
+  posting to its group's canonical — then commits once. Each part is load-bearing:
+  * **The promotion is why this isn't N calls.** Listing queries render the ROOT's effective
+    title/employer (`_root_pref`), so extracting a better title onto a grouped *member*
+    changes nothing visible — the group keeps fronting the row with the worse data. Dropping
+    the promotion doesn't make the feature smaller, it makes it invisible.
+  * **The fan-out (`aggregator_siblings`) is deliberately narrow**: same group, *same scraped
+    aggregator name*, no override of its own. A fuzzy group can also hold the employer's own
+    ATS posting or a different aggregator's repost — distinct postings that merely matched —
+    so copying across those would stake a scorer-visible field on the matcher's accuracy.
+    Two rows both labelled "Haystack" are near-certainly one listing. Clearing fans out the
+    same way but only over siblings holding *exactly* the outgoing value (`holding=`), so an
+    undo can't sweep away an answer that was never this one's.
+  * **Titles do NOT fan out**, and that's not an oversight: group members legitimately carry
+    different titles — which is half the reason the field is worth extracting at all. The
+    extracted title reaches the group through the promotion instead.
+  * **The provenance `note` is the only record of how a value was obtained.** `extracted from
+    <host>` vs. nothing-at-all (= typed by hand) is what tells them apart months later; the
+    host is re-derived server-side from the pasted URL so the note states something the server
+    established, not something a client claimed. Don't drop the note when adding a field.
+  * A no-op apply (everything ticked already matched) returns early and does **not** promote —
+    re-reading a page that merely confirms what we have must not reshuffle a group.
+- **Aggregator names are matched by `normalize_org`, in Python AND in SQL — never by
+  `lower()`.** A board renames itself in the feed and nothing announces it: RemoteHunter
+  started arriving as "Remote Hunter" on 2026-11-24 and kept coming. `viability.is_job_board`
+  already normalized, so the scorer never noticed — but `_masked_company_keys` compared with a
+  plain `.lower()`, so the badge and the Masked filter would have silently stopped marking
+  every new posting from that board. One half of the system still working is what makes this
+  class of bug so hard to see. The SQL side calls the *same* Python function via
+  `app.register_sql_helpers` (`conn.create_function("normalize_org", …)`) rather than
+  reimplementing it as nested `replace()` calls, so the two cannot drift. **Any connection
+  `build_where` output runs against needs those helpers** — `get_db()` registers them, and a
+  raw `sqlite3.connect` in a test must call `register_sql_helpers` or the masked clause raises
+  `no such function` (deliberately loud: a filter that quietly matches nothing is
+  indistinguishable from an empty backlog). `tests/test_unmask.py` pins all of it.
+- **Aggregators chain, and the two guards against it are not optional.** A Haystack posting's
+  apply link lands on Dice; only Dice's page names the employer. Following the chain needs no
+  special case — `rule_for_host` picks the rule from the PASTED URL's host, never from the
+  posting's own employer — but two things would otherwise go wrong silently:
+  * **Writing a middleman's name as the employer re-masks the job.** `apply_extracted` refuses
+    a `company_actual` that `unmask.is_aggregator_name` recognizes (409, with the next hop in
+    the message); `extract_fields` marks such candidates `chained` so the panel explains rather
+    than offers them. The UI is not the guard — the route is. Note `FieldResult.chained` is
+    `all()`, not `any()`: one pattern finding the employer and another the middleman is an
+    ordinary disagreement for the user to resolve, not a dead end.
+  * **`is_masked_employer` must test the EFFECTIVE employer** (`COALESCE(company_actual,
+    company)`), not "has no override". It used to mean the latter, which meant a job overridden
+    to "Dice" lost its badge AND dropped out of the Masked filter — the one view meant to
+    surface exactly that unfinished work. The `build_where` masked clause and the per-row flag
+    both read the effective name now; keep them in step.
+  The provenance note names the hop (`extracted from dice.com (via Haystack)`) only when the
+  posting's own employer IS a configured aggregator and a DIFFERENT one — otherwise there is no
+  chain to describe, just a URL pasted onto an ordinary job.
+- **A new aggregator may need no patterns at all.** Dice emits a schema.org `JobPosting`, so
+  the `_BUILTINS` read both employer and title from a name-only entry (pinned by
+  `test_dice_would_also_work_from_its_builtins_alone`). Patterns are still worth shipping for
+  the *cross-check* — reading each field twice, once from the rendered page and once from the
+  JSON-LD, turns a layout change into a disagreement the user is asked about instead of a wrong
+  value nobody sees. Check the built-ins first when adding a board.
+- **`tests/conftest.py`'s `_AGGREGATORS` is a RAW string** (`r"""`). It is TOML holding regexes,
+  so `\s` must reach the TOML parser literally; as a normal string it is also a `SyntaxWarning`
+  that fires only on the first compile and is then hidden by the cached `.pyc`.
+- **`APPLICABLE_FIELDS` is mirrored in `base.html`'s `APPLY` map** and drift-locked by
+  `test_the_applied_fields_mirror_the_servers_own_list`. A field extractable but not
+  applicable is *reported* in the panel ("found, nowhere to put it yet"), never dropped — that
+  report is what tells you a new extraction is worth wiring up. The known gap is deliberate:
+  `salary_*_actual`/`geo_fit_actual` are per-LENS (`job_search_state`), so applying one needs
+  an answer to "which lens?" that this shared, objective-facts flow doesn't have.
+- **`is_masked_employer` and `is_aggregator_posting` are different flags on purpose.** The
+  first ("employer still hidden") drives the to-do badge and the Masked filter and retires on
+  unmask; the second ("came from a page we can read") drives the Look-up row and must NOT —
+  these pages carry more than the employer, so tying the control to the badge would retire it
+  the moment it was first used.
+- **An `[[aggregators]]` entry must also count as a job board, or unmasking makes scores WORSE.**
+  The two halves live apart: the config list drives the badge/filter and the paste-a-URL lookup,
+  while `viability._KNOWN_JOB_BOARDS` decides whether `build_score_message` appends
+  "(posted via <board>)" to an overridden employer. That note only renders for a job that already
+  has a `company_actual` override — which is exactly what unmasking creates. So adding an
+  aggregator *without* teaching the scorer about it means every posting you unmask starts
+  arriving as "RealCo (posted via NewBoard)", the staffing-arrangement phrasing
+  `_SCORING_INPUT_VERSION` v11 and v15 were both spent removing: measured live, a Netflix role
+  relisted via Ladders scored low for a contract arrangement that didn't exist. `is_job_board`
+  therefore takes the configured names *unioned* with the built-in set, threaded from
+  `AppConfig.aggregator_names` through `score_job`. Keep the helpers pure (the names are passed
+  in, never imported from config inside `viability.py`) — `tools/compare_scoring.py` imports a
+  second copy of the module from `git HEAD`, and a config import there would bind the wrong one.
+  That tool passes `job_boards` only when the loaded module's signature accepts it, for the same
+  reason it tolerates the old 3-tuple return. The list is deliberately **not** in
+  `scoring_hash_for_config`: hashing it would mark all ~39k jobs stale to add one name, and it
+  can only affect jobs already flagged for rescoring (`test_unmask.py` pins this, mirroring the
+  reject-list rule).
 - **Reformat integrity check.** `reformat.py:content_preserved` compares the alphanumeric *character* stream (whitespace-insensitive) so feed whitespace-mangling that the model repairs isn't counted as a content change; genuine add/drop/reword still fails. Threshold 0.97.
 - **Fuzzy dedup** (`ingest.py:find_canonical`) is `SequenceMatcher`-based with a title pre-filter. It matches against *all* postings (roots and already-linked members), then resolves each hit to its canonical root — so an aggregator repost that rewrites the prose (near-0 overlap with the original ATS posting) still links via an identical sibling already in the group. Returning roots keeps the no-chain invariant; merging two matched roots also re-points the loser's members. Before the O(n·m) description compare it runs cheap pre-gates so it scales as the DB grows (~44× faster at 7.7k rows): a length-ratio bound, a word-shingle Jaccard floor (`_JACCARD_GATE`), and `quick_ratio` — all upper bounds or empirically well below the true-match floor, so they only prune non-matches. The autojunk-asymmetry reverse check runs only within `_REVERSE_MARGIN` of the threshold. These are tuned to be behavior-preserving (verified equal to the pre-gate version on real data); if you retune, re-validate rather than trusting the thresholds blindly.
 - **Shared-across-group fields.** Notes, attachments, and salary overrides fan out to every current member of a fuzzy-match group, each keeping its own copy if the group later splits.
 - **Per-schedule run scoping** (`schedule_name` on a `[[tasks]]` entry — a name, or a **list** of them) lets two searches share one Apify task, split by which schedule triggered each run — for one scraper invoked by, say, a US and a Europe schedule with different location inputs. Two gotchas discovered against live Apify: (1) the run-**list** endpoint's `meta` carries only `origin`, **not** `scheduleId` — that field is on the per-run **detail** only, so `fetch_run_schedule_id` fetches it one run at a time, called *after* `runs_to_process` so only unseen runs are probed (never the whole backlog each cycle). (2) Apify stamps runs with the schedule's opaque **id**, but the config field is the human **name**; `fetch_schedules`/`resolve_schedule_id` translate name→id once per run. A run from another schedule is recorded via `mark_run_seen` (ingest_history only, not the `last_run` bookmark) so it isn't re-probed — safe because history is per-search, so the sibling search that owns that schedule still ingests it. **Backlog caveat:** the per-run detail fetch means a *brand-new* scoped search (no history) would probe the whole run backlog one-by-one — slow. `ingest.py --seed <search_id>` marks a search's current runs all-seen (list-only, no detail fetch) so it starts fresh from now; a scoped task also prints a `--seed` hint when it's about to probe more than `_SCHEDULE_PROBE_WARN` runs. **The list form of `schedule_name` is load-bearing, not sugar** (`schedule_names()` normalizes both forms): when ONE search outgrows Apify's per-schedule task cap and splits across sibling schedules, a second `[[tasks]]` entry for the same task is NOT an equivalent — `state_key` has no schedule component and `runs_to_process` filters against the whole search's history, so the entry that runs first `mark_run_seen`s the other's runs and starves it permanently, every cycle, silently. `mark_run_seen`'s safety argument holds only across *searches*. Keep it one entry per (search, task); `test_second_task_entry_for_one_task_would_starve_itself` pins the mechanism.
-- `docs/screenshot.png` (in the README) is captured headless from `tests/snapshots/mock_screenshot.html`, which is **committed, app-generated, and a golden** (`tests/test_snapshots.py::test_snapshot_screenshot_mock`) — the full page rendered against the sample fixture. Unlike the table-region snapshots, this whole-page golden intentionally tracks chrome/JS too, since the screenshot must mirror the real UI. When the UI changes: `UPDATE_SNAPSHOTS=1 ./run_tests.sh` regenerates the mock, then `./tools/make_screenshot.sh` re-captures the PNG (headless Chrome; `CHROME=` overridable). Commit both. Don't hand-edit the mock. `test_snapshot_screenshot_mock` / `test_screenshot_not_clipped` guard it: the latter decodes the PNG (pure stdlib) and fails if content reaches the bottom edge — i.e. the fixture outgrew the capture window and a row was clipped; fix by raising the `--window-size` height in `tools/make_screenshot.sh`.
+- `docs/screenshot.png` (in the README) is captured headless from `tests/snapshots/mock_screenshot.html`, which is rendered against a **reduced** fixture (`screenshot_app_db` = the sample data minus `sample_data.SCREENSHOT_OMIT`) — the sample employers are a running joke and this is the only place that dataset faces outward, so rows carrying a real aggregator's name stay out of it while the table-region snapshots keep them. It is **committed, app-generated, and a golden** (`tests/test_snapshots.py::test_snapshot_screenshot_mock`) — the full page rendered against the sample fixture. Unlike the table-region snapshots, this whole-page golden intentionally tracks chrome/JS too, since the screenshot must mirror the real UI. When the UI changes: `UPDATE_SNAPSHOTS=1 ./run_tests.sh` regenerates the mock, then `./tools/make_screenshot.sh` re-captures the PNG (headless Chrome; `CHROME=` overridable). Commit both. Don't hand-edit the mock. `test_snapshot_screenshot_mock` / `test_screenshot_not_clipped` guard it: the latter decodes the PNG (pure stdlib) and fails if content reaches the bottom edge — i.e. the fixture outgrew the capture window and a row was clipped; fix by raising the `--window-size` height in `tools/make_screenshot.sh`.
 
 ## Open tech debt
 

@@ -125,14 +125,19 @@ def test_snapshot_all_grouped():
         _table_region("/?status_filter=all&group_match=1&sort=first_seen&dir=desc&per_page=200"))
 
 
-@pytest.mark.usefixtures("sample_app_db")
+@pytest.mark.usefixtures("screenshot_app_db")
 def test_snapshot_screenshot_mock():
     """The FULL page rendered against the fixture IS the committed snapshots/mock_screenshot.html
     — the standalone HTML the README screenshot (docs/screenshot.png) is captured from headless
     (see tools/make_screenshot.sh). An unexpected diff is a regression to fix; an intended one means
     regenerating the mock with UPDATE_SNAPSHOTS=1 ./run_tests.sh AND re-running tools/make_screenshot.sh
     to refresh the PNG. Unlike the table-region snapshots, this whole-page golden intentionally
-    DOES track chrome/JS changes, since the screenshot must reflect the real current UI."""
+    DOES track chrome/JS changes, since the screenshot must reflect the real current UI.
+
+    It is also the one snapshot rendered against a REDUCED fixture (screenshot_app_db): the
+    sample employers are a running joke and this is the only place that dataset faces
+    outward, so rows carrying a real aggregator's name are left out. See
+    fixtures.sample_data.SCREENSHOT_OMIT."""
     html = app.app.test_client().get(_SCREENSHOT_URL).get_data(as_text=True)
     path = _SNAP_DIR / "mock_screenshot.html"
     if _UPDATE:

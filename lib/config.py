@@ -82,6 +82,127 @@ class Search:
     adopts_legacy: bool = False
 
 
+# Override columns an [[aggregators.extract]] block may target. Deliberately the full set
+# rather than just the one the UI currently applies: an unknown key is almost always a typo,
+# and catching it at load beats a rule that silently never fires. Adding extraction for a new
+# field is then a config line plus wiring the UI, not a schema change here.
+#
+# NOTE the split these names hide: company/title/description/work_arrangement overrides live
+# on `jobs` (shared across lenses — the real employer is an objective fact about the posting),
+# while salary_*/geo_fit live per-lens on `job_search_state`. Anything beyond company_actual
+# has to answer "which lens?" before it can be *written*; extraction itself is lens-agnostic.
+EXTRACTABLE_FIELDS = frozenset({
+    "company_actual", "title_actual", "description_actual", "work_arrangement_actual",
+    "salary_min_actual", "salary_max_actual", "salary_currency_actual", "geo_fit_actual",
+})
+
+# Every extraction pattern must capture the value in a group with this name, so the engine
+# stays generic: run the regex, take `value`, done. No per-field extraction code.
+EXTRACT_GROUP = "value"
+
+
+@dataclass(frozen=True)
+class ExtractRule:
+    """How to pull override fields out of one aggregator *host's* job page.
+
+    ``patterns`` maps an override column name to the compiled patterns configured for it.
+    A field may carry several: they are ALL run and their results compared (see
+    unmask.extract_fields), because a list serves double duty — a fallback for when the site
+    changes out from under one pattern, and a cross-check when two read the same fact from
+    different parts of the page."""
+    host: str
+    patterns: dict[str, tuple[re.Pattern, ...]]
+
+
+@dataclass(frozen=True)
+class Aggregator:
+    """A job board that reposts under its own name, hiding the real employer.
+
+    ``name`` is the employer-of-record as scraped (what lands in ``jobs.company``) and is the
+    only required key: a name-only entry still earns its place by driving the "masked
+    employer" badge/filter and by counting as a job board for the scorer's "(posted via …)"
+    note. ``extracts`` is empty for an aggregator we can't unmask (Jobgether names only
+    itself) or haven't inspected yet."""
+    name: str
+    extracts: tuple[ExtractRule, ...] = ()
+
+
+def _parse_patterns(raw: object, *, field_name: str, where: str) -> tuple[re.Pattern, ...]:
+    """Compile one extract field's pattern(s). Accepts a single string or a list of them.
+
+    Compiling here, at load, is the point: a typo'd regex or a pattern missing the
+    ``(?P<value>…)`` group becomes a startup error naming the field, instead of a mystery
+    "couldn't find an employer" weeks later when someone finally pastes a URL."""
+    raw_list = [raw] if isinstance(raw, str) else raw
+    if not isinstance(raw_list, list) or not raw_list:
+        raise ConfigError(
+            f"{where}: {field_name} must be a regex string or a non-empty list of them.")
+    out = []
+    for pat in raw_list:
+        if not isinstance(pat, str):
+            raise ConfigError(f"{where}: {field_name} patterns must be strings, got {pat!r}.")
+        try:
+            rx = re.compile(pat, re.S | re.I)
+        except re.error as exc:
+            raise ConfigError(f"{where}: {field_name} has an invalid regex ({exc}): {pat}") from exc
+        if EXTRACT_GROUP not in (rx.groupindex or {}):
+            raise ConfigError(
+                f"{where}: {field_name} pattern is missing the (?P<{EXTRACT_GROUP}>…) capture "
+                f"group that says which part to keep: {pat}")
+        out.append(rx)
+    return tuple(out)
+
+
+def parse_aggregators(raw: object, where: str) -> tuple[Aggregator, ...]:
+    """Build the ``[[aggregators]]`` list from the shared globals. Pure, so it unit-tests
+    without a config file. Absent/empty is fine — the feature simply does nothing."""
+    if raw in (None, []):
+        return ()
+    if not isinstance(raw, list):
+        raise ConfigError(f"{where}: [[aggregators]] must be an array of tables.")
+    aggs, seen = [], set()
+    for i, entry in enumerate(raw):
+        label = f"{where}: [[aggregators]] entry #{i + 1}"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{label} must be a table.")
+        name = str(entry.get("name", "")).strip()
+        if not name:
+            raise ConfigError(f"{label} is missing a non-empty name.")
+        if name.casefold() in seen:
+            raise ConfigError(f"{where}: duplicate aggregator name {name!r}.")
+        seen.add(name.casefold())
+
+        blocks = entry.get("extract") or []
+        if isinstance(blocks, dict):          # a lone [aggregators.extract] table
+            blocks = [blocks]
+        if not isinstance(blocks, list):
+            raise ConfigError(f"{label}: extract must be a table or an array of tables.")
+        rules, hosts = [], set()
+        for block in blocks:
+            if not isinstance(block, dict):
+                raise ConfigError(f"{label}: each extract block must be a table.")
+            host = str(block.get("host", "")).strip().lower().rstrip(".")
+            if not host:
+                raise ConfigError(
+                    f"{label}: an extract block is missing a non-empty host "
+                    "(the site whose job pages these patterns read).")
+            if host in hosts:
+                raise ConfigError(f"{label}: duplicate extract host {host!r}.")
+            hosts.add(host)
+            patterns = {}
+            for key, val in block.items():
+                if key == "host":
+                    continue
+                if key not in EXTRACTABLE_FIELDS:
+                    raise ConfigError(
+                        f"{label}: unknown extract field {key!r} for host {host!r}. "
+                        f"Known fields: {', '.join(sorted(EXTRACTABLE_FIELDS))}.")
+                patterns[key] = _parse_patterns(val, field_name=key, where=f"{label} ({host})")
+            rules.append(ExtractRule(host=host, patterns=patterns))
+        aggs.append(Aggregator(name=name, extracts=tuple(rules)))
+    return tuple(aggs)
+
+
 @dataclass
 class AppConfig:
     """The loaded configuration for the whole app: every :class:`Search`, the shared
@@ -92,6 +213,7 @@ class AppConfig:
     source_files: list[Path]     # canonical + every per-search file, for mtime watching
     aliases_path: Path           # always the canonical config (where [company_aliases] lives)
     label_names: dict[str, str]
+    aggregators: tuple = ()      # [[aggregators]]: job boards that mask the employer
 
     @property
     def db_path(self) -> str:
@@ -108,6 +230,16 @@ class AppConfig:
     @property
     def username(self) -> str | None:
         return self.shared.get("username")
+
+    @property
+    def aggregator_names(self) -> frozenset:
+        """Configured [[aggregators]] names, for ``viability.is_job_board``.
+
+        Keeps the scorer's "(posted via …)" suppression in step with this list: an aggregator
+        the user adds here must also count as a job board, or unmasking it would render
+        "RealCo (posted via NewBoard)" and score the job down for a staffing arrangement that
+        does not exist."""
+        return frozenset(a.name for a in self.aggregators)
 
     def get_search(self, search_id: str) -> Search | None:
         return next((s for s in self.searches if s.id == search_id), None)
@@ -291,8 +423,14 @@ def load_config(path) -> AppConfig:
             raise ConfigError(
                 f"{path}: at most one search may set adopts_legacy=true (got {adopters}).")
 
+    # Aggregators are a shared global (whether a posting is an aggregator repost is an
+    # objective fact about it, not a per-lens judgement), so they are parsed once from the
+    # canonical config and are identical for every lens.
+    aggregators = parse_aggregators(shared.get("aggregators"), str(path))
+
     return AppConfig(searches=searches, shared=shared, source_files=source_files,
-                     aliases_path=path, label_names=_build_label_names(searches))
+                     aliases_path=path, label_names=_build_label_names(searches),
+                     aggregators=aggregators)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────

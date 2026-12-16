@@ -506,7 +506,7 @@ def build_reject_domain_set(config: dict) -> "frozenset[str]":
     """The set of reject-listed hostnames (bare, lowercased) from ``[viability].reject_domains`` —
     posting CHANNELS whose jobs are forced to low/autoskipped WITHOUT an AI call.
 
-    Entries are normalized through the same parser as the job's own URL (``_host_from_url``), so a
+    Entries are normalized through the same parser as the job's own URL (``host_from_url``), so a
     bare host ("join.com"), a pasted URL ("https://join.com/companies/x") and a leading-dot form
     (".join.com") all collapse to the same entry — the config shouldn't care which the user had on
     their clipboard. Matching is host-suffix at a LABEL boundary (see ``matched_reject_domain``).
@@ -521,10 +521,10 @@ def build_reject_domain_set(config: dict) -> "frozenset[str]":
     raw = vcfg.get("reject_domains") or []
     if not isinstance(raw, list):
         return frozenset()
-    return frozenset(h for h in (_host_from_url(e) for e in raw) if h)
+    return frozenset(h for h in (host_from_url(e) for e in raw) if h)
 
 
-def _host_from_url(url: object) -> "str | None":
+def host_from_url(url: object) -> "str | None":
     """The bare lowercase hostname of ``url``, or None when there isn't one.
 
     Used for BOTH sides of the domain match — the config entry and the job's URL — so the two are
@@ -568,7 +568,7 @@ def matched_reject_domain(url: object, domain_set: "frozenset[str]") -> "str | N
     reason unreproducible."""
     if not domain_set:
         return None
-    host = _host_from_url(url)
+    host = host_from_url(url)
     if not host:
         return None
     labels = host.split(".")
@@ -692,14 +692,14 @@ def _location_line(job: dict) -> str:
 # arrangement, and surfacing it to the scorer made it wrongly infer a contract/staffing role (a
 # Netflix posting relisted "via Ladders" scored low as if it were a staffing gig). Deliberately
 # excludes staffing firms (Jobot, Robert Half, …), whose "via" genuinely IS a recruiter signal
-# worth keeping. Stored normalized (see _normalize_org); match is on the normalized scraped name.
+# worth keeping. Stored normalized (see normalize_org); match is on the normalized scraped name.
 _KNOWN_JOB_BOARDS = frozenset({
     "ladders", "linkedin", "indeed", "ziprecruiter", "glassdoor", "monster", "dice", "builtin",
     "jobgether", "remotehunter", "weworkremotely", "wellfound", "angellist", "simplyhired",
 })
 
 
-def _normalize_org(name: str) -> str:
+def normalize_org(name: str) -> str:
     """Collapse an org name to a bare comparison key: lowercase, drop a leading 'the', strip a
     trailing TLD-ish suffix (.com/.io/…), and remove all non-alphanumerics — so 'The Ladders',
     'Ladders.com', and 'ladders' all become 'ladders' (and 'We Work Remotely' -> 'weworkremotely')."""
@@ -710,11 +710,19 @@ def _normalize_org(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s)
 
 
-def is_job_board(name: str) -> bool:
+def is_job_board(name: str, extra: "object" = ()) -> bool:
     """True when `name` is a recognized job board / aggregator (pure distribution) rather than a
     recruiter/staffing firm — used to decide whether a 'posted via <name>' note is meaningful
-    context for the scorer or misleading noise. Pure, so it's unit-testable without the DB."""
-    return _normalize_org(name) in _KNOWN_JOB_BOARDS
+    context for the scorer or misleading noise.
+
+    ``extra`` is the caller's configured [[aggregators]] names, unioned with the built-in list
+    above. That union is the point: an aggregator the user adds to config must count here too,
+    or unmasking it would make its postings score WORSE — the override would start rendering
+    "RealCo (posted via NewBoard)", the exact staffing-signal phrasing that _SCORING_INPUT_VERSION
+    v11/v15 removed. Passed in rather than read from config so this stays pure and
+    unit-testable without a config file; see AppConfig.aggregator_names."""
+    key = normalize_org(name)
+    return key in _KNOWN_JOB_BOARDS or key in {normalize_org(n) for n in (extra or ())}
 
 
 def effective_description(job: dict) -> str:
@@ -770,7 +778,7 @@ def currency_symbol(code: object) -> str:
     return CURRENCY_SYMBOLS.get(c, f"{c} ")
 
 
-def build_score_message(job: dict, geo_note: str | None = None) -> str:
+def build_score_message(job: dict, geo_note: str | None = None, job_boards: "object" = ()) -> str:
     """Build the per-job user message the scorer sends (title/company/location/salary +
     description). Pure and self-contained so it can be unit-tested without an API call.
 
@@ -798,7 +806,7 @@ def build_score_message(job: dict, geo_note: str | None = None) -> str:
     # structure; surfacing it made the model wrongly infer a contract/staffing role, so drop it
     # and show the employer alone. See is_job_board.
     if company_actual and company_actual != company_raw:
-        company = (company_actual if is_job_board(company_raw)
+        company = (company_actual if is_job_board(company_raw, job_boards)
                    else f"{company_actual} (posted via {company_raw})")
     else:
         company = company_raw
@@ -1221,6 +1229,7 @@ def score_job(
     model: str = DEFAULT_MODEL,
     geo_note: str | None = None,
     effort: str = DEFAULT_EFFORT,
+    job_boards: "object" = (),
 ) -> "tuple[str, str, list[dict] | None, object] | tuple[None, None, None, None]":
     """Score a job posting for viability against the candidate description.
 
@@ -1258,7 +1267,7 @@ def score_job(
             }],
             messages=[{
                 "role": "user",
-                "content": build_score_message(job, geo_note=geo_note),
+                "content": build_score_message(job, geo_note=geo_note, job_boards=job_boards),
             }],
             model=model,
             **cfg,

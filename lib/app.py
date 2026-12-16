@@ -27,6 +27,7 @@ from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
 from werkzeug.utils import secure_filename
 import spend
 import fx_rates
+import unmask
 from config import AppConfig, ConfigError, DEFAULT_SEARCH_ID, load_config
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -35,7 +36,7 @@ from viability import (
     MANUAL_GEO_FIT_CHOICES,
     assess_location_fit, clamp_viability_for_geo, CURRENCY_SYMBOLS, currency_symbol,
     description_is_truncated, effective_description, geo_note, has_description_override,
-    manual_geo_verdict, parse_factors, PLAUSIBILITY_DIMENSION,
+    manual_geo_verdict, normalize_org, parse_factors, PLAUSIBILITY_DIMENSION,
     RESUME_COMPETITIVENESS_DIMENSION, score_job,
     scoring_hash_for_config,
 )
@@ -179,6 +180,79 @@ def _current_viability_hash(search_id: str | None = None) -> str | None:
 # tracks live config edits.
 def _label_names() -> dict[str, str]:
     return current_config().label_names
+
+
+# Configured [[aggregators]] — job boards that repost under their own name and hide the real
+# employer. Functions, not globals, for the same reason as _label_names: config is hot-reloaded.
+# A GET checkbox simply omits its param when unchecked, so absence IS the default. The
+# spellings are accepted so a hand-edited or bookmarked URL behaves the way it reads. Defined
+# up here with the other constants because several checkbox filters below read it.
+_TRUTHY_PARAMS = ("1", "true", "on", "yes")
+
+
+def _is_truthy(raw: "str | None") -> bool:
+    """Whether a GET checkbox param reads as checked."""
+    return (raw or "").strip().lower() in _TRUTHY_PARAMS
+
+
+def _aggregators() -> tuple:
+    return current_config().aggregators
+
+
+def _masked_company_keys() -> frozenset:
+    """Aggregator names as comparison keys, for "is this posting's employer masked?" checks.
+
+    Normalized (`normalize_org`) rather than merely lowercased, so the badge and
+    the Masked filter recognize a board that respells itself — "Remote Hunter" is the same
+    middleman as "RemoteHunter". The scorer already compared this way; an exact match here
+    meant a rename silently un-badged every new posting from that board while the scoring
+    side carried on working, which is the hardest kind of mismatch to notice."""
+    return frozenset(k for a in _aggregators() if (k := normalize_org(a.name)))
+
+
+def aggregator_siblings(db: sqlite3.Connection, job_id: str, holding: "str | None" = None,
+                        masked_names: "frozenset | None" = None) -> list[str]:
+    """Group members that are the SAME aggregator's listing of this job and still masked.
+
+    One job routinely arrives several times through one aggregator (a re-list, a second feed
+    carrying the same repost), and every copy hides the same employer behind the same name.
+    So once the user has done the work of finding out who is really hiring, every sibling
+    labelled with that same aggregator learns it too, instead of each one needing its own
+    paste of its own URL.
+
+    Three deliberate narrowings, because a fuzzy group is a guess and this writes an override:
+
+    * **Same scraped company only.** A group may also hold the employer's own ATS posting, or
+      a DIFFERENT aggregator's repost. Those are genuinely distinct postings that merely
+      matched; copying across them would stake the fuzzy matcher's accuracy on a field the
+      scorer reads. Two rows both labelled "Haystack" are near-certainly one Haystack listing.
+    * **Aggregators only.** The scraped name has to be a configured aggregator — i.e. not a
+      real employer at all. Fanning a correction out across same-employer rows would be a
+      different (and much broader) feature.
+    * **Un-overridden only** (``holding=None``, the default). An existing company_actual is
+      somebody's deliberate answer and is never clobbered. Passing a value instead selects
+      the siblings currently carrying exactly it — which is how clearing an override takes it
+      back off the rows that got it from this fan-out, and only those.
+    """
+    keys = _masked_company_keys() if masked_names is None else masked_names
+    row = db.execute("SELECT company FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if not row:
+        return []
+    name = str(row["company"] or "").strip()
+    if name.lower() not in keys:
+        return []
+    others = [j for j in group_member_ids(db, job_id) if j != job_id]
+    if not others:
+        return []
+    holes = ",".join("?" * len(others))
+    # `holding` is NULL for the set case (only un-overridden siblings are eligible) and the
+    # outgoing value for the clear case (only siblings still carrying it are taken back).
+    # `IS` rather than `=` so the NULL case compares the way SQL's NULL semantics don't.
+    return [r["job_id"] for r in db.execute(
+        f"SELECT job_id FROM jobs WHERE job_id IN ({holes}) "
+        f"AND company_actual IS ? AND lower(trim(company)) = ?",
+        (*others, holding, name.lower()),
+    ).fetchall()]
 
 SORTABLE_COLS = {
     "title", "company", "location", "salary_min",
@@ -732,6 +806,23 @@ def _init_db() -> None:
         conn.close()
 
 
+def register_sql_helpers(conn: sqlite3.Connection) -> sqlite3.Connection:
+    """Expose `normalize_org` to SQL, so name matching is identical in Python and in a query.
+
+    The masked-employer filter has to compare an employer against the configured aggregator
+    names the SAME way `viability.is_job_board` does, and that comparison is deliberately
+    loose (case, spacing and punctuation ignored). Reimplementing it as nested SQL `replace()`
+    calls would drift the moment either side changed — and the drift is invisible, because
+    both halves still "work", just on different inputs. A board that renames itself in the
+    feed is exactly when that bites: RemoteHunter became "Remote Hunter" in November 2026 and
+    the scorer kept recognizing it while an exact-match badge would silently stop.
+
+    Any connection `build_where` output runs against needs this (tests included).
+    """
+    conn.create_function("normalize_org", 1, normalize_org, deterministic=True)
+    return conn
+
+
 def get_db() -> sqlite3.Connection:
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
@@ -741,6 +832,7 @@ def get_db() -> sqlite3.Connection:
         # (_init_db), so opening a connection here never takes a write lock.
         g.db.execute("PRAGMA journal_mode=WAL")
         g.db.execute("PRAGMA busy_timeout=5000")
+        register_sql_helpers(g.db)
     return g.db
 
 
@@ -847,7 +939,9 @@ def search_token_where(q: str, columns: list[str]) -> tuple[str, list]:
 
 def build_where(label: str, status_filter: str, q: str = "", source: str = "",
                 viability: str = "", comp_active: bool = False,
-                comp_min: int | None = None, comp_max: int | None = None) -> tuple[str, list]:
+                comp_min: int | None = None, comp_max: int | None = None,
+                *, masked: bool = False,
+                masked_names: "frozenset" = frozenset()) -> tuple[str, list]:
     """Build the shared ``WHERE`` clause + bound-params for the listing queries.
 
     Combines all active filters (label, status, free-text search, source, viability,
@@ -884,6 +978,23 @@ def build_where(label: str, status_filter: str, q: str = "", source: str = "",
         if q_clause:
             conditions.append(q_clause)
             params.extend(q_params)
+    if masked:
+        # Postings still showing an aggregator as the employer. company_actual lives on `jobs`
+        # (the real employer is a shared fact, not a per-lens judgement), so this needs no lens
+        # join. With no aggregators configured the filter must match NOTHING — an empty IN ()
+        # is invalid SQL, and silently dropping the condition would show the whole table under
+        # a filter the user believes is narrowing it.
+        #
+        # Tested against the EFFECTIVE employer, not the scraped one, because aggregators chain:
+        # a Haystack posting whose apply link lands on Dice can end up overridden to "Dice",
+        # which is still masked. Checking only `company_actual IS NULL` would drop that job out
+        # of the one filter meant to surface it.
+        if masked_names:
+            holes = ",".join("?" * len(masked_names))
+            conditions.append(f"normalize_org({EMPLOYER_EXPR}) IN ({holes})")
+            params.extend(sorted(masked_names))
+        else:
+            conditions.append("1 = 0")
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     return where, params
 
@@ -1097,7 +1208,8 @@ def _viability_factors(raw: object) -> "list[dict] | None":
 
 
 def process_job_row(row: sqlite3.Row | dict, hotlist: "set[str] | frozenset" = frozenset(),
-                    fx: "dict[str, float] | None" = None) -> dict:
+                    fx: "dict[str, float] | None" = None,
+                    masked_names: "frozenset" = frozenset()) -> dict:
     """Decorate a raw jobs row with everything the templates need for display.
 
     Adds decoded labels, effective + feed salary (with display strings and an override
@@ -1119,6 +1231,12 @@ def process_job_row(row: sqlite3.Row | dict, hotlist: "set[str] | frozenset" = f
     j["title"]               = j.get("title_actual") or j.get("title")
     j["company_actual"]   = j.get("company_actual")
     j["company_display"]  = j.get("company_actual") or j.get("company") or ""
+    # Masked employer: a configured aggregator is still the EFFECTIVE employer, because nobody
+    # has looked up who is actually hiring. Drops away once a real employer is set — the badge
+    # is a to-do marker, not a permanent label on the posting. It deliberately reads the
+    # effective name rather than just "has no override": aggregators chain (a Haystack posting
+    # can apply through Dice), and an override naming another aggregator is still masked.
+    j["is_masked_employer"] = normalize_org(j["company_display"]) in masked_names
     j["status_color"]     = STATUS_COLORS.get(j.get("status", "new"), "secondary")
     # Hot = actionable (new/reviewing) job at a hotlisted employer → row tint.
     j["is_hot"] = (j.get("status") in HOT_STATUSES
@@ -1261,7 +1379,8 @@ def group_member_ids(db: sqlite3.Connection, job_id: str) -> list[str]:
 def fetch_sub_rows(db: sqlite3.Connection, group_key: str,
                    where: str, params: list,
                    hotlist: "set[str] | frozenset" = frozenset(),
-                   fx: "dict[str, float] | None" = None) -> list[dict]:
+                   fx: "dict[str, float] | None" = None,
+                   masked_names: "frozenset" = frozenset()) -> list[dict]:
     """Fetch all jobs belonging to a canonical group.
 
     A group contains:
@@ -1275,12 +1394,13 @@ def fetch_sub_rows(db: sqlite3.Connection, group_key: str,
         "(canonical_id = ? OR (canonical_id IS NULL AND jobs.job_id = ?)) ORDER BY location",
         params + [group_key, group_key],
     ).fetchall()
-    return [process_job_row(r, hotlist, fx) for r in rows]
+    return [process_job_row(r, hotlist, fx, masked_names) for r in rows]
 
 
 def build_grouped_jobs(db: sqlite3.Connection, headers: list, where: str, params: list,
                        hotlist: "set[str] | frozenset" = frozenset(),
-                       fx: "dict[str, float] | None" = None) -> list[dict]:
+                       fx: "dict[str, float] | None" = None,
+                       masked_names: "frozenset" = frozenset()) -> list[dict]:
     """Build one display row per grouped header, dropping any group left with no visible members.
 
     The headers and their sub-rows come from two separate queries with no transaction between
@@ -1296,7 +1416,7 @@ def build_grouped_jobs(db: sqlite3.Connection, headers: list, where: str, params
     """
     jobs = []
     for h in headers:
-        sub_rows = fetch_sub_rows(db, h["group_key"], where, params, hotlist, fx)
+        sub_rows = fetch_sub_rows(db, h["group_key"], where, params, hotlist, fx, masked_names)
         if not sub_rows:
             continue
         jobs.append(build_grouped_job(h, sub_rows))
@@ -1392,6 +1512,9 @@ def build_grouped_job(header: sqlite3.Row, sub_rows: list[dict]) -> dict:
         "group_sources":    group_sources,
         "sub_job_ids":      [s["job_id"] for s in sub_rows if s.get("job_id")],
         "has_company_override":    any(s.get("company_actual") for s in sub_rows),
+        # Masked if ANY member is still showing an aggregator as the employer — the badge
+        # is a to-do marker, and a group with one un-unmasked member still has work left.
+        "is_masked_employer":      any(s.get("is_masked_employer") for s in sub_rows),
         "has_title_override":      any(s.get("has_title_override") for s in sub_rows),
         "has_salary_override":     any(s.get("has_salary_override") for s in sub_rows),
         "group_viability":   group_viability,
@@ -1604,8 +1727,14 @@ def index():
     if view == "grouped" and sort == "location":
         sort = DEFAULT_SORT
 
+    # "Masked employer" filter: postings whose employer of record is a configured aggregator
+    # and that nobody has unmasked yet. Resolved once per request — config is hot-reloaded, so
+    # reading it per row would be both wasteful and inconsistent within one page.
+    masked_names = _masked_company_keys()
+    masked_only = _is_truthy(request.args.get("masked"))
     where, params = build_where(label, status_filter, q, source, viability,
-                                comp_active, comp_min, comp_max)
+                                comp_active, comp_min, comp_max,
+                                masked=masked_only, masked_names=masked_names)
     # Per-lens state join for this request's lens. ALL_SEARCHES unfilters the join → one row per
     # (job, search) tuple; a concrete id scopes to that single lens.
     join = _jss_join(view_id)
@@ -1688,13 +1817,13 @@ def index():
                 headers = db.execute(
                     GROUPED_HEADERS_EMP.format(join=join, where=where, having=having, order=order),
                     params + hparams + [-1, 0]).fetchall()
-                emp_jobs = build_grouped_jobs(db, headers, where, params, hotlist, fx)
+                emp_jobs = build_grouped_jobs(db, headers, where, params, hotlist, fx, masked_names)
                 job_count = sum(j["location_count"] for j in emp_jobs)
             else:
                 ewhere, eparams = employer_where(where, params, employer)
                 rows = db.execute(FLAT_SELECT.format(join=join, where=ewhere, order=order),
                                   eparams + [-1, 0]).fetchall()
-                emp_jobs = [process_job_row(r, hotlist, fx) for r in rows]
+                emp_jobs = [process_job_row(r, hotlist, fx, masked_names) for r in rows]
                 job_count = len(emp_jobs)
             employer_groups.append({
                 "employer_name": employer or "(no company)",
@@ -1705,12 +1834,12 @@ def index():
         total   = db.execute(GROUPED_COUNT.format(join=join, where=where), params).fetchone()[0]
         headers = db.execute(GROUPED_HEADERS.format(join=join, where=where, order=order),
                              params + [limit, offset]).fetchall()
-        jobs = build_grouped_jobs(db, headers, where, params, hotlist, fx)
+        jobs = build_grouped_jobs(db, headers, where, params, hotlist, fx, masked_names)
     else:
         total = db.execute(FLAT_COUNT.format(join=join, where=where), params).fetchone()[0]
         rows  = db.execute(FLAT_SELECT.format(join=join, where=where, order=order),
                            params + [limit, offset]).fetchall()
-        jobs  = [process_job_row(r, hotlist, fx) for r in rows]
+        jobs  = [process_job_row(r, hotlist, fx, masked_names) for r in rows]
 
     total_pages          = 1 if per_page == "all" else max(1, math.ceil(total / limit))
     lens_new_counts      = new_counts_by_lens(db)
@@ -1770,6 +1899,10 @@ def index():
         source=source,
         viability=viability,
         show_viability_filter=show_viability_filter,
+        masked_only=masked_only,
+        # Only offer the masked-employer filter when there are aggregators to filter by;
+        # with none configured it would be a control that can only ever return nothing.
+        has_aggregators=bool(masked_names),
         group_varied=GROUP_VARIED,
         col_urls=col_urls,
         # Multi-search lens selector: the configured searches and the active one. A single
@@ -1926,15 +2059,9 @@ def _week_range_numeric(start: datetime, end: datetime) -> str:
     return f"{start:%-m/%-d/%Y} \u2013 {end - timedelta(days=1):%-m/%-d/%Y}"
 
 
-# A GET checkbox simply omits its param when unchecked, so absence IS the default
-# (applications only). The spellings are accepted so a hand-edited or bookmarked URL
-# behaves the way it reads.
-_TRUTHY_PARAMS = ("1", "true", "on", "yes")
-
-
 def _wants_all_activity(raw: str | None) -> bool:
     """Whether the report includes follow-up contacts, not just submitted applications."""
-    return (raw or "").strip().lower() in _TRUTHY_PARAMS
+    return _is_truthy(raw)
 
 
 @app.route("/report/weekly")
@@ -2343,6 +2470,19 @@ def get_job(job_id: str):
         "company_actual":   job.get("company_actual"),
         "company_url":      job.get("company_url"),
         "company_hotlisted": _company_key(job.get("company_actual"), job.get("company")) in get_hotlist(db),
+        # Two related-but-distinct aggregator flags, and the split is deliberate:
+        #   is_masked_employer — the employer is STILL hidden. Drives the to-do badge and the
+        #     Masked filter, so it goes away the moment someone sets the real employer.
+        #   is_aggregator_posting — this posting came from a page we know how to read, full
+        #     stop. Drives the "Look up" row, which must OUTLIVE the unmask: the employer is
+        #     not the only thing these pages carry (Haystack retitles roles — a posting fed as
+        #     "Creative Project Manager" is "Senior Creative Project Manager" on its own page),
+        #     and tying the control to the badge would retire it the moment it was first used.
+        "is_masked_employer": (normalize_org(
+                                   str(job.get("company_actual") or job.get("company") or ""))
+                               in _masked_company_keys()),
+        "is_aggregator_posting": (normalize_org(str(job.get("company") or ""))
+                                  in _masked_company_keys()),
         "work_arrangement_actual":  job.get("work_arrangement_actual"),
         # What the feed says (glossed), shown as a hint next to the override control.
         "work_arrangement_feed":    _work_arrangement({**job, "work_arrangement_actual": None}),
@@ -2547,23 +2687,222 @@ def update_status(job_id: str):
     return "", 204
 
 
+def _ts() -> str:
+    """One UTC timestamp format, used for every history event."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def apply_company_actual(db: sqlite3.Connection, job_id: str, value: "str | None",
+                         ts: str, search_id: str, note: "str | None" = None) -> list[str]:
+    """Write the real-employer override, fanning out to aggregator siblings. No commit.
+
+    Returns the job_ids actually changed (this job first), so a caller can report how far the
+    write reached. Split out of the route because the extract flow applies several fields in
+    ONE transaction — see apply_extracted.
+
+    `note` records HOW the value was arrived at. It is what separates a value read off an
+    aggregator page from one somebody typed, months later when the only question that matters
+    is how much to trust it — a hand-typed name carries a human's judgement, a machine-read
+    one carries whatever the page said that day. No note means typed by hand.
+    """
+    # Setting: siblings that are still masked. Clearing: siblings still carrying exactly the
+    # value being removed. Collected BEFORE the write, since this job's own row is about to
+    # stop matching either query.
+    row = db.execute("SELECT company_actual FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    current = row["company_actual"] if row else None
+    siblings = aggregator_siblings(db, job_id, holding=None if value else current)
+    touched = []
+    for jid in (job_id, *siblings):
+        prior = db.execute("SELECT company_actual FROM jobs WHERE job_id = ?", (jid,)).fetchone()
+        old = prior["company_actual"] if prior else None
+        if old == value:
+            continue
+        # Company is a shared posting fact; it feeds every lens's scorer, so the override lives
+        # on jobs but dirties ALL of that job's per-lens state rows for rescoring.
+        db.execute("UPDATE jobs SET company_actual = ? WHERE job_id = ?", (value, jid))
+        db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (jid,))
+        event = {"ts": ts, "event": "company_actual", "from": old, "to": value}
+        if jid != job_id:
+            # Say where it came from: a value that appeared without the user touching that row
+            # should be explainable from its own history, including how it was obtained.
+            whence = f"copied from {job_id} (same aggregator in this group"
+            event["note"] = f"{whence}; {note})" if note else f"{whence})"
+        elif note:
+            event["note"] = note
+        append_history(db, jid, event, search_id)
+        touched.append(jid)
+    return touched
+
+
+def apply_title_actual(db: sqlite3.Connection, job_id: str, value: "str | None",
+                       ts: str, search_id: str, note: "str | None" = None) -> list[str]:
+    """Write the title override for ONE posting. No commit, no fan-out.
+
+    Unlike the employer, a title legitimately differs across a group's members — that is
+    half the reason this field is worth extracting at all (an aggregator's own page routinely
+    names the role differently from the feed it sent us). So this stays per-job, and the
+    extracted title reaches the group by making this posting the canonical one instead.
+    """
+    row = db.execute("SELECT title_actual FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    old = row["title_actual"] if row else None
+    if old == value:
+        return []
+    # Shared posting fact → dirty every lens's state row for rescoring.
+    db.execute("UPDATE jobs SET title_actual = ? WHERE job_id = ?", (value, job_id))
+    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
+    event = {"ts": ts, "event": "title_actual", "from": old, "to": value}
+    if note:
+        event["note"] = note        # see apply_company_actual: no note means typed by hand
+    append_history(db, job_id, event, search_id)
+    return [job_id]
+
+
+# Extracted fields we can write, and the helper that owns each. A field the config extracts
+# but that isn't here is REPORTED to the user, never silently dropped — that is what tells us
+# a new extraction is worth wiring up. The known gap is deliberate: salary_*_actual and
+# geo_fit_actual are PER-LENS (job_search_state), so applying them needs an answer to "which
+# lens?" that this shared, objective-facts flow doesn't have.
+APPLICABLE_FIELDS = {
+    "company_actual": apply_company_actual,
+    "title_actual":   apply_title_actual,
+}
+
+
 @app.route("/job/<job_id>/company_actual", methods=["POST"])
 def set_company_actual(job_id: str):
-    value = request.form.get("company_actual", "").strip() or None
+    """Set (or clear, with an empty value) the real employer behind a posting.
+
+    Fans out to the job's *aggregator siblings* — group members carrying the same aggregator
+    as their employer and no override of their own (see aggregator_siblings for why only
+    those). Who is really hiring is one fact about one job, so learning it once should not
+    leave the duplicate copies of that same repost still masked and still needing their own
+    URL pasted. Clearing fans out the same way, so an answer discovered to be wrong can be
+    taken back off every row it was stamped onto.
+    """
     db = get_db()
-    row = db.execute("SELECT company_actual FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-    if not row:
+    if not db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone():
         return "Not found", 404
-    old = row["company_actual"]
-    # Company is a shared posting fact; it feeds every lens's scorer, so the override lives on
-    # jobs but dirties ALL of the job's per-lens state rows for rescoring.
-    db.execute("UPDATE jobs SET company_actual = ? WHERE job_id = ?", (value, job_id))
-    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    append_history(db, job_id, {"ts": ts, "event": "company_actual", "from": old, "to": value},
-                   _current_search_id())
+    apply_company_actual(db, job_id, request.form.get("company_actual", "").strip() or None,
+                         _ts(), _current_search_id())
     db.commit()
     return "", 204
+
+
+@app.route("/job/<job_id>/unmask", methods=["POST"])
+def unmask_job(job_id: str):
+    """Read the real employer off an aggregator job page the user pasted.
+
+    Deliberately READ-ONLY: it reports what the page says and nothing more. Saving stays with
+    /job/<id>/company_actual, which already records history and flags every lens for rescoring
+    — so the user confirms a value before it lands, and a wrong extraction costs a glance
+    rather than a silent bad override. See unmask.py for why the URL has to come from a human.
+
+    The fetch runs server-side because the browser can't read another origin (CORS), and is
+    restricted to configured aggregator hosts so this never becomes a general "make the server
+    fetch any URL" button.
+    """
+    db = get_db()
+    if not db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone():
+        return jsonify(error="Job not found."), 404
+    try:
+        found = unmask.fetch_and_extract(request.form.get("url", ""), _aggregators())
+    except unmask.UnmaskError as exc:
+        # 400 with the message verbatim: every UnmaskError is written for the user and says
+        # what to do next, so the UI just shows it.
+        return jsonify(error=str(exc)), 400
+
+    # Flatten FieldResult for the client. `value` is null when candidates disagree — the UI
+    # must then show them rather than pick one (see FieldResult.value).
+    fields = {
+        name: {
+            "value": fr.value,
+            "agreed": fr.agreed,
+            # True when the page only named ANOTHER aggregator — a hop, not an answer.
+            "chained": fr.chained,
+            "candidates": [{"value": c.value, "source": c.source, "chained": c.chained}
+                           for c in fr.candidates],
+        }
+        for name, fr in found["fields"].items()
+    }
+    if not fields:
+        return jsonify(error=f"Nothing recognizable found on that {found['host']} page. The "
+                             "page layout may have changed, or the employer may not be named."), 422
+    return jsonify(aggregator=found["aggregator"], host=found["host"], fields=fields)
+
+
+@app.route("/job/<job_id>/extract/apply", methods=["POST"])
+def apply_extracted(job_id: str):
+    """Write the fields the user ticked after a lookup — in ONE transaction.
+
+    Three things happen together here, and together is the point:
+
+    1. **Each ticked field is written** through the same helper its hand-edit route uses, so
+       history, needs_rescored and the employer fan-out behave identically either way.
+    2. **Each write is stamped with where it came from** (`extracted from <host>`). An
+       override read off a page and one a human typed are worth different amounts of trust
+       later, and nothing else in the row records the difference.
+    3. **This posting becomes its group's canonical** — the reason the whole thing isn't N
+       separate calls. The jobs list shows the ROOT's effective title and employer, so
+       extracting a better title onto a grouped member would otherwise change nothing
+       visible: the group would keep fronting the row with the worse data. Promotion is what
+       makes the extraction count, and it is reversible from the same panel.
+
+    One transaction so a half-applied extraction can't leave the group promoted around data
+    that didn't land (or vice versa). The host is re-derived from the pasted URL rather than
+    taken from the client, so the provenance note states something the server established.
+    """
+    db = get_db()
+    if not db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone():
+        return jsonify(error="Job not found."), 404
+    url = request.form.get("url", "").strip()
+    agg, rule = unmask.rule_for_host(url, _aggregators())
+    if rule is None:
+        return jsonify(error="That URL isn't a configured aggregator page."), 400
+
+    # Refuse to store one middleman's name as another's employer. Aggregators chain — a
+    # Haystack posting's apply link lands on Dice, and only Dice's page names the employer —
+    # so an extraction can legitimately come back holding "Dice". Writing that would not
+    # unmask the job: it would re-mask it under a different name AND (before the effective-
+    # employer fix) clear the very badge that marks it as unfinished. The UI blocks this too;
+    # this is the guard that actually holds, since the UI is not a security boundary.
+    company = request.form.get("company_actual", "").strip()
+    if company and unmask.is_aggregator_name(company, [a.name for a in _aggregators()]):
+        # 409 Conflict, not 400: the request is well-formed and the extraction worked — the
+        # page simply pointed at the next hop rather than the destination.
+        return jsonify(error=f"{company} is another aggregator, not the employer. Follow its "
+                             f"link to the page that names who is actually hiring, and paste "
+                             f"that URL instead."), 409
+
+    # Name the hop when the page came from a DIFFERENT aggregator than the posting's own, so
+    # the history reads "extracted from dice.com (via Haystack)" instead of leaving someone to
+    # wonder why a Haystack posting cites a Dice URL. Both halves of the condition matter: the
+    # posting's own employer has to BE an aggregator (otherwise there is no chain to describe,
+    # just a URL pasted onto an ordinary job), and it has to be a different one.
+    names = [a.name for a in _aggregators()]
+    scraped = db.execute("SELECT company FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    own = str((scraped["company"] if scraped else "") or "").strip()
+    hop = (unmask.is_aggregator_name(own, names)
+           and not unmask.is_aggregator_name(own, [agg.name]))
+    note = f"extracted from {rule.host} (via {own})" if hop else f"extracted from {rule.host}"
+
+    ts, sid = _ts(), _current_search_id()
+    applied, touched = [], set()
+    for field, write in APPLICABLE_FIELDS.items():
+        value = request.form.get(field, "").strip()
+        if not value:
+            continue                   # absent or blank = the user didn't tick it
+        changed = write(db, job_id, value, ts, sid, note=note)
+        if changed:
+            applied.append(field)
+            touched.update(changed)
+    if not applied:
+        # Nothing to do (everything ticked already matched). Say so rather than promoting a
+        # group around a no-op.
+        return jsonify(applied=[], touched=0, promoted=False), 200
+
+    promoted, _ = promote_to_canonical(db, job_id, ts, sid)
+    db.commit()
+    return jsonify(applied=applied, touched=len(touched), promoted=bool(promoted)), 200
 
 
 @app.route("/job/<job_id>/title_actual", methods=["POST"])
@@ -2572,18 +2911,11 @@ def set_title_actual(job_id: str):
     title). Empty clears it. Per-job (not fanned out across a matched group — postings in a
     group legitimately carry different titles). The title feeds the viability prompt, so flag
     for rescoring on change."""
-    value = request.form.get("title_actual", "").strip() or None
     db = get_db()
-    row = db.execute("SELECT title_actual FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-    if not row:
+    if not db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone():
         return "Not found", 404
-    old = row["title_actual"]
-    # Shared posting fact → dirty every lens's state row for rescoring.
-    db.execute("UPDATE jobs SET title_actual = ? WHERE job_id = ?", (value, job_id))
-    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    append_history(db, job_id, {"ts": ts, "event": "title_actual", "from": old, "to": value},
-                   _current_search_id())
+    apply_title_actual(db, job_id, request.form.get("title_actual", "").strip() or None,
+                       _ts(), _current_search_id())
     db.commit()
     return "", 204
 
@@ -2880,7 +3212,10 @@ def _score_one_job(db: sqlite3.Connection, job_id: str) -> tuple[bool, str]:
     # Read config fresh so a prompt/key edit is honored without restarting the app.
     sid = _current_search_id()
     try:
-        cfg = load_config(_config_path).get_search(sid).config
+        # Keep the AppConfig, not just this search's flat dict: the [[aggregators]] list is a
+        # shared global and has to reach the scorer (see job_boards below).
+        app_cfg = load_config(_config_path)
+        cfg = app_cfg.get_search(sid).config
     except (ConfigError, AttributeError):
         return False, "could not read config.toml"
     vcfg = cfg.get("viability", {})
@@ -2972,7 +3307,8 @@ def _score_one_job(db: sqlite3.Connection, job_id: str) -> tuple[bool, str]:
             spend.record_usage(db, feature="location", model=geo_model, usage=gusage,
                                   search_id=sid, job_id=job_id)
         rating, reason, factors, usage = score_job(client, prompt, dict(row), model=model,
-                                                   geo_note=gnote, effort=effort)
+                                                   geo_note=gnote, effort=effort,
+                                                   job_boards=app_cfg.aggregator_names)
         spend.record_usage(db, feature="viability", model=model, usage=usage,
                               search_id=sid, job_id=job_id)
         # Commit the ledger rows now: the failure return below skips the success-path commit,

@@ -112,6 +112,23 @@ _JOBS = [
          status="new", viability="high", salary_min=220000, salary_max=270000,
          work_arrangement_actual="Hybrid", labels='["dc"]', posted_date="2026-06-14",
          first_seen=_SEEN.format(15, 8), notes="Referred by a former colleague."),
+    # ── Masked employer: an aggregator repost nobody has looked up yet, so the real employer
+    #    is still unknown. Earns the "masked" badge; the Ladders row above does NOT, because it
+    #    already carries a company_actual override. ──
+    dict(job_id="ln_masked", title="Staff Technical Program Manager", company="Haystack",
+         location="Remote", source="linkedin", status="new", viability="high",
+         viability_reason="Strong scope match; employer not yet identified.",
+         salary_min=200000, salary_max=220000, labels='["remote"]',
+         posted_date="2026-06-12", first_seen=_SEEN.format(15, 7)),
+    # A SECOND copy of that same Haystack repost, grouped under it. This is what makes
+    # unmasking fan out: one paste of one URL should clear the whole group's masked rows,
+    # not leave the duplicates needing their own lookups. Deliberately grouped (not a root)
+    # so it stays out of the snapshot's row list while still exercising the fan-out.
+    dict(job_id="ln_masked_dupe", title="Staff Technical Program Manager (Remote)",
+         company="Haystack", location="Remote", source="linkedin", status="new",
+         viability="high", viability_reason="Duplicate of the masked repost.",
+         canonical_id="ln_masked", salary_min=200000, salary_max=220000,
+         labels='["remote"]', posted_date="2026-06-12", first_seen=_SEEN.format(15, 6)),
     dict(job_id="cs_stale", title="Baker's Assistant - Cakes", company="Aperture Science",
          location="Remote", source="careersite", status="new", viability="medium",
          viability_reason="Solid fit; re-score pending.", salary_min=160000, salary_max=200000,
@@ -141,7 +158,17 @@ def _table_exists(conn, name: str) -> bool:
     ).fetchone() is not None
 
 
-def build_sample_db(conn) -> None:
+# Rows that exist for behavior tests but are kept OUT of the README screenshot. The sample
+# employers are a running joke (Aperture Science, Tyrell, Wonka, Cyberdyne, Soylent…), and the
+# screenshot is the one place that dataset faces outward — a real aggregator's name sitting in
+# the middle of it reads as an actual job the user is tracking, and breaks the gag besides.
+# The masked-employer badge is still covered by the table-region snapshots, which keep them.
+# Keep this set GROUP-CLOSED: omitting a canonical root while keeping a member would leave a
+# dangling canonical_id (build_sample_db asserts this rather than rendering a broken group).
+SCREENSHOT_OMIT = frozenset({"ln_masked", "ln_masked_dupe"})
+
+
+def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
     """Populate `conn` with the deterministic sample dataset (see module docstring).
 
     Ensures the base schema exists (ingest.SCHEMA is idempotent), inserts the jobs plus a
@@ -149,11 +176,18 @@ def build_sample_db(conn) -> None:
     insert is guarded on the table existing, since that table is created by app._migrate
     rather than ingest.SCHEMA — so this builder works against either a bare ingest DB or the
     fully-migrated app DB.
+
+    `omit` drops rows by job_id — see SCREENSHOT_OMIT, the one caller that uses it.
     """
     conn.executescript(ingest.SCHEMA)
     cols = ", ".join(_COLUMNS)
     placeholders = ", ".join(f":{c}" for c in _COLUMNS)
-    for over in _JOBS:
+    kept = [o for o in _JOBS if o["job_id"] not in omit]
+    orphans = {o["job_id"] for o in kept if o.get("canonical_id") in omit}
+    assert not orphans, (
+        f"omitting {sorted(omit)} would orphan {sorted(orphans)} — their canonical root is "
+        f"gone. Omit whole groups, not parts of them.")
+    for over in kept:
         row = {**_DEFAULTS, **over}
         conn.execute(f"INSERT INTO jobs ({cols}) VALUES ({placeholders})", row)
     # Per-lens state: mirror each job's status/viability/overrides/history into its __default__
