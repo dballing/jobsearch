@@ -565,6 +565,19 @@ name = "Haystack"                  # employer-of-record as scraped — the only 
 name = "Jobgether"                 # name-only entries are valid and useful
 ```
 
+**List a board even when nothing can be extracted from it.** Points 1 and 2 above need only
+the name, and point 2 is the one that bites: `(posted via <board>)` is appended to an
+overridden employer precisely when the scraped name is *not* a known board — and an override
+is what unmasking or a hand edit creates. So an unlisted board makes every posting you unmask
+arrive at the scorer as "RealCo (posted via Board)", read as a staffing arrangement and marked
+down. Three of the shipped entries are name-only for verified reasons worth not re-deriving:
+
+| Board | Why no patterns |
+|-------|-----------------|
+| Jobgether | Posts to its own Lever board; `hiringOrganization` is literally "Jobgether" and every description says "on behalf of a partner company". |
+| Ladders / Remote Hunter | Nothing in the feed points at a page of theirs to derive a rule from; Remote Hunter's postings are anonymized besides. |
+| TalentHop | Its apply page is a Next.js shell that server-renders **no** job content — no `<title>`, no JSON-LD, no `og:` tags, and the streamed RSC payload carries no employer. The data is fetched client-side, so a server-side GET of the pasted URL (all a pattern ever sees) can't reach it. |
+
 ### Why you paste the URL
 
 Nothing in the feed points at the aggregator's own page: the LinkedIn scraper stopped

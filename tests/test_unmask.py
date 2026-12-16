@@ -1120,7 +1120,7 @@ def test_shipped_example_lists_every_board_we_know_about():
     that is by construction a no-op."""
     names = {a.name for a in _shipped()}
     keys = {viability.normalize_org(n) for n in names}
-    assert {"haystack", "dice", "jobgether", "ladders", "remotehunter"} <= keys
+    assert {"haystack", "dice", "jobgether", "ladders", "remotehunter", "talenthop"} <= keys
     assert viability.is_job_board("Dice", names) is True
     # Both spellings of the renamed board resolve against whichever one the example ships.
     for spelling in ("RemoteHunter", "Remote Hunter"):
@@ -1201,3 +1201,30 @@ def test_a_connection_without_the_helpers_fails_loudly(sample_app_db):
             bare.execute(f"SELECT job_id FROM jobs {where}", params).fetchall()
     finally:
         bare.close()
+
+
+def test_a_name_only_board_still_spares_the_scorer_the_staffing_phrasing():
+    """Why a name-only entry is worth shipping even when nothing can be extracted.
+
+    build_score_message appends "(posted via <board>)" to an overridden employer ONLY when
+    the scraped name is NOT a known board -- and an override is exactly what unmasking (or a
+    hand edit) creates. So an unconfigured board makes every posting you unmask arrive as
+    "RealCo (posted via Board)", the staffing-arrangement phrasing _SCORING_INPUT_VERSION
+    v11 and v15 were both spent removing. Measured on the live DB when TalentHop was added:
+    169 already-hand-unmasked postings were being scored that way.
+    """
+    job = {"title": "Technical Program Manager", "company": "TalentHop",
+           "company_actual": "Cape", "location": "Remote", "job_description": "x"}
+    assert "(posted via TalentHop)" in viability.build_score_message(job), \
+        "unconfigured: the bad phrasing"
+    configured = viability.build_score_message(job, job_boards=("TalentHop",))
+    assert "Cape" in configured
+    assert "posted via" not in configured, "configured: the employer alone"
+
+
+def test_every_shipped_board_counts_as_a_job_board_to_the_scorer():
+    """The coupling that makes the above a standing rule rather than a one-off: any name in
+    the example must reach is_job_board, or shipping it actively makes scores worse."""
+    names = {a.name for a in _shipped()}
+    for name in names:
+        assert viability.is_job_board(name, names) is True, name

@@ -364,6 +364,39 @@ name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — o
 # BOTH spellings — ["Remote Hunter", "RemoteHunter"] — or the entry silently misses every row
 # that arrived under the other one.
 
+[[aggregators]]
+name = "TalentHop"        # Name-only ON PURPOSE: its page needs a JavaScript renderer, which
+                          # the unmask fetch deliberately isn't. Findings, so nobody re-derives
+                          # them (all verified Dec 2026):
+                          #
+                          #  * The apply page (talenthop.com/apply-with-ai/<uuid>) is a Next.js
+                          #    shell that server-renders ZERO job content — no <title>, no
+                          #    JSON-LD, no og: tags, no visible text, and the streamed RSC
+                          #    payload carries no employer. This is NOT user-agent sniffing: a
+                          #    real Chrome UA and Googlebot both get the identical empty shell,
+                          #    so no header makes the content appear.
+                          #  * The data route the page's own JS calls is
+                          #    www.talenthop.com/api/jobs/<uuid> (NOT api.talenthop.com, whose
+                          #    /api/jobs/<uuid> 404s; only its .../logo sub-route exists). Asked
+                          #    directly it answers 403 {"message":"Direct API access not
+                          #    allowed"} — the server declining non-browser access. Don't try to
+                          #    forge a Referer past that: it defeats a stated access control,
+                          #    and it breaks silently the day they tighten the check.
+                          #  * Headless Chrome DOES render everything (employer, title, salary,
+                          #    work arrangement). So extraction here is possible, but only with
+                          #    a real renderer — which would make Chrome a RUNTIME dependency of
+                          #    the web app and turn a ~1s lookup into ~5-15s. Not built.
+                          #
+                          # If that ever gets built, these patterns work against the rendered
+                          # DOM (there is no JSON-LD or <title> even after rendering, so the
+                          # built-in fallbacks cannot help and patterns are mandatory):
+                          #   company_actual = '<img alt="(?P<value>[^"]+)"[^>]*api\.talenthop\.com/api/jobs/[^"]*/logo'
+                          #   title_actual   = '<h1[^>]*>(?P<value>[^<]+)</h1>'
+                          #
+                          # Listing the name alone is still worth it — see the note above: it
+                          # is what stops the scorer reading "RealCo (posted via TalentHop)" as
+                          # a staffing arrangement on every posting you unmask by hand.
+
 # Aggregators CHAIN: a Haystack posting's apply link can land on Dice, and only the
 # Dice page names the employer. That works — paste whichever page actually names them,
 # and the rule is chosen by the URL's host, not by the posting's own employer. What is
