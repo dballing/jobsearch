@@ -1,0 +1,113 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Example PER-SEARCH ("lens") config file.
+#
+# You only need this if you run SEVERAL job searches in one app and one database —
+# that is, if `config.toml` carries a [[searches]] manifest (Path B). With a single
+# search (Path A) the stanzas below live directly in `config.toml` instead, and this
+# file is irrelevant; see the commented blocks in `config.toml.example`.
+#
+#   cp search.toml.example searches/tpm.toml
+#
+# and point a [[searches]] entry at it:
+#
+#   [[searches]]
+#   search_id          = "tpm"
+#   search_name        = "TPM / Program Mgmt"
+#   search_config_file = "searches/tpm.toml"
+#
+# `searches/` is gitignored, because a real lens file is as personal as config.toml —
+# it holds your criteria, your reject lists, and a path to your resume. That is why
+# this example sits in the repo root rather than in `searches/`.
+#
+# WHAT GOES IN HERE vs. config.toml. In practice a lens file holds the three
+# per-search stanzas below: [viability], [[tasks]], [labels]. The shared globals
+# ([basics], [company_aliases], and usually [ai], [descriptions], [[aggregators]])
+# stay in the canonical config, declared exactly once.
+#
+# Two rules are actually ENFORCED, both as hard startup errors rather than a silent
+# merge: [[searches]] and [basics] may never appear in a lens file, and a lens file
+# may not redeclare any stanza the canonical config already declares (the error names
+# the clash). So the split is checked against YOUR config, not a fixed allowlist —
+# which is why a setting like [ai] can be either shared or per-lens, as long as it is
+# declared in only one of the two places.
+#
+# Every key below is documented in full in `config.toml.example` (which shows them in
+# their single-search position) and in `docs/configuration.md`. This file is kept
+# deliberately thin so there is one place to read about each key, not two that drift.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── What this lens is looking for ────────────────────────────────────────────
+[viability]
+enabled = true
+model   = "claude-sonnet-5"   # recommended: [ai]'s default is cheap Haiku, which is right for
+                              # high-volume reformatting but under-judges a real hiring decision
+                              # (and it sets the geo sub-call's model, where Haiku false-POORs
+                              # remote jobs). The candidate profile is prompt-cached, so the
+                              # cost delta is small.
+
+# Optional: fold your resume into the candidate profile the scorer sees. Accepts .md/.txt/
+# .pdf/.docx. NOTE THE PATH — in a per-search file this is resolved relative to THIS FILE'S
+# OWN directory (so `searches/resume.pdf`, or `../resume.pdf` for one in the repo root), not
+# the repo root. Each lens can point at a resume tailored to that kind of role. Run
+# `./tools/preview_resume.sh <file>` first to see exactly what the scorer will read — PDF
+# extraction garbles more often than you'd expect.
+# resume_file = "../resume.pdf"
+
+# The candidate profile. This is the main thing that makes one lens differ from another.
+prompt = """
+I am a technical program manager with 15 years of experience shipping infrastructure
+and developer-platform work at scale. I am looking for TPM or program-management roles
+at a senior or staff level.
+
+Rate a job HIGH if it is a senior/staff TPM role on infrastructure, platform, or
+developer tooling. Rate it MEDIUM if the level or domain is a partial fit. Rate it LOW
+if it is primarily people-management, an individual-contributor engineering role, or
+requires a clearance I do not hold.
+"""
+
+# Geography is scored by a separate sub-call, so describe it here rather than in `prompt`.
+location_prompt = """
+I presently live in Alexandria, Virginia, United States.
+My geographic preferences, in tiers:
+- PREFERRED: DC Metro / Northern Virginia. "Washington, District of Columbia" means
+  Washington DC and is preferred — not "Washington" state.
+- GOOD: fully remote within the United States.
+- UNACCEPTABLE: roles requiring relocation outside the US, or onsite elsewhere.
+"""
+
+# Employers you will NEVER work for: forced to viability=low + status=autoskipped with NO AI
+# call. Matching is exact and case-insensitive on the WHOLE company field — NOT a substring,
+# and NOT normalized the way [[aggregators]] names are. So a board that renamed itself needs
+# BOTH spellings listed, or the entry silently misses every row that arrived under the other.
+# Per-lens: a name you want rejected everywhere goes in every search file.
+reject_companies = [
+    "Initech",
+    "Globex",
+]
+
+# Posting CHANNELS you no longer trust (the host of a job's URL), same no-AI-call treatment.
+# Matched on label boundaries, so "join.com" does not catch "notjoin.com".
+reject_domains = ["join.com"]
+
+# ── This lens's feeds ────────────────────────────────────────────────────────
+# One entry per Apify task. `label` is the short key stored in the DB and shown in the UI
+# filter bar. Keep it to ONE [[tasks]] entry per (search, task): a second entry for the same
+# task shares one history scope with the first, and whichever runs first marks the other's
+# runs seen, starving it silently on every cycle. To spread one search across sibling
+# schedules, give `schedule_name` a LIST instead.
+[[tasks]]
+name  = "my-tpm-search"
+label = "dc"
+# actor         = "linkedin"       # "linkedin" (default) or "careersite"
+# schedule_name = "dc-schedule"    # ingest only runs this Apify schedule triggered;
+                                   # a list works too: ["dc-schedule", "dc-schedule-2"]
+
+[[tasks]]
+name  = "my-tpm-search-career-sites"
+label = "dc"                       # same label — career-site results join the same filter group
+actor = "careersite"
+
+# ── Display names for this lens's labels ─────────────────────────────────────
+# A label with no entry here is shown uppercased.
+[labels]
+dc = "DC/DMV"

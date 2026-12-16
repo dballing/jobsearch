@@ -39,7 +39,7 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 
 All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they work from cron with an absolute path. Python 3.11+ required (`tomllib`).
 
-**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.example`, `model_pricing.json`) and `pytest.ini`.
+**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.example`, `search.toml.example`, `model_pricing.json`) and `pytest.ini`.
 
 - **Don't move `ingest.sh` or `rescore_viability.sh`** — the user's crontab calls them by absolute path, so a move breaks ingestion silently at 1am with no symptom but missing jobs.
 - **Modules are imported flat everywhere** (`import config`, not `from lib import config`), so a module has ONE identity no matter which entry point loaded it. What makes that work: a script *inside* `lib/` gets `lib/` on `sys.path` for free, because Python puts the script's own directory there — so `ingest.sh` just runs `python3 lib/ingest.py`. An entry point *outside* `lib/` doesn't, so `run_app.sh` (where the `flask` CLI is the entry point) and the `tools/` wrappers export `PYTHONPATH=<repo>/lib`. `pytest.ini` lists `. lib tools` for the same reason. Don't "fix" this into `from lib import …` without rewriting every import and both `__file__`-relative paths below.
@@ -105,6 +105,18 @@ Typical cron line chains ingest then rescore:
 - **Per-lens state lives in `job_search_state(job_id, search_id, …)`** — status, viability (+reason/factors/hash/needs_rescored), the `salary_min_actual`/`salary_max_actual`/`salary_currency_actual`/`geo_fit_actual` overrides, `applied_at`, and per-lens `history`. A row's existence IS the job's membership in that search. Most override columns have a **dormant** twin on `jobs` (kept for rollback, migrated once to `__default__`); nothing reads them (a poison test guards this). `salary_currency_actual` is the exception — it's a newer field with **no** `jobs` counterpart (a plain nullable column, NULL ⇒ use the feed's shared `jobs.salary_currency`), so don't look for a dormant `jobs.salary_currency_actual`. Shared, objective posting facts stay on `jobs`: notes, attachments, `salary_currency` (the feed currency), `description_actual`, `company_actual`, `title_actual`, `work_arrangement_actual`.
 - **Spend ledger — every billed AI call must go through `spend.record_usage`** (feature, model, usage, `search_id`, `job_id`), and every ingested Apify run through `spend.record_apify_run`. They're what the stats "All lenses" tab and the cost-per-application figures read; spend that skips them is silently uncounted. Record AI usage even when the reply is unusable (`score_job`/`assess_location_fit`/`reformat_description` return it on those paths because the call was billed); don't record cache hits. Neither commits — the caller's existing commit covers it. The table is created by `ensure_spend_ledger` in all three migration paths (it also migrates the pre-Apify `ai_usage` table by copy-then-drop, since a live app may already have made the new one) and is part of `ingest.SCHEMA`. `compare_scoring.py` is deliberately not recorded. **Never backfill historical Apify runs**: those jobs have no AI cost recorded, so loading them with scraping cost would skew every cost-per-job figure.
 - `config.toml` is gitignored; `config.toml.example` is the tracked template. `docs/configuration.md` documents every key.
+- **Two tracked templates, because there are two config shapes.** `config.toml.example` shows
+  Path A (everything in one file, per-search stanzas commented inline) and the `[[searches]]`
+  manifest; `search.toml.example` is a working Path B **lens** file ([viability], [[tasks]],
+  [labels]). The lens example sits in the **repo root, not `searches/`**, because `.gitignore`
+  blanket-ignores that directory — a real lens file is as personal as `config.toml` (criteria,
+  reject lists, a resume path). Don't "fix" that with a `!searches/*.example` negation; the
+  blanket is what keeps the user's lens files out of git, same argument as the `*.toml` glob.
+  Keep `search.toml.example` **thin** — every key is explained in `config.toml.example` and
+  `docs/configuration.md`, and a third copy of that prose is a third thing to drift.
+  `tests/test_search_example.py` loads it through the real loader paired with a globals-only
+  canonical (a Path B canonical no longer declares the per-search stanzas), so a renamed key
+  fails the suite instead of someone's first run.
 
 ## Multi-search ("lenses")
 
@@ -223,6 +235,59 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   `scoring_hash_for_config`: hashing it would mark all ~39k jobs stale to add one name, and it
   can only affect jobs already flagged for rescoring (`test_unmask.py` pins this, mirroring the
   reject-list rule).
+- **The canonical root is a claim about the job, and name inheritance flows FROM it.** Whichever
+  copy of a posting arrives first wins the root, and `ingest.py`'s join path then stamps every
+  later arrival with the root's effective employer — so an aggregator that reposts faster than
+  the employer's own feed renames the real posting after itself. Measured: a genuine OpenAI
+  listing joining a Remote-Hunter-rooted group came out with `company_actual='Remote Hunter'`,
+  which under the effective-employer rule also made it read as *masked*, and `app.py`'s weekly
+  contact report (used for unemployment filing) would have named the middleman. `viability.canonical_rank`
+  orders the tiers — **manual > real employer > aggregator > reject-listed** — and
+  `ingest.should_take_over_canonical` re-roots on a *strictly* better rank, so ties keep
+  first-seen and an ordinary cycle never churns. Four things are load-bearing:
+  * **The automatic promotion must NOT write the `promoted_canonical` event.** That name means
+    *a human chose this*, which `was_manually_promoted` reads back as the top tier; claiming it
+    would freeze the group against any later correction. It writes `canonical_auto_promoted`,
+    and `promote_to_canonical`'s `event=` default is why the manual routes still get the real one.
+  * **Re-rooting and the reverse name inheritance are one operation** (`take_over_canonical`,
+    called from both join paths). Re-rooting alone leaves the demoted middleman still showing
+    its own name; inheriting alone leaves the listing fronting the worse row. Splitting them is
+    how the bug reads as "fixed" while staying visible.
+  * **History is matched with `json_each`, not `LIKE`.** `append_history` writes through
+    `json_insert`, which re-serializes compactly (`"event":"x"`), so a pattern written against
+    Python's `json.dumps` spacing (`"event": "x"`) matches nothing — and an exact comparison is
+    what keeps `canonical_auto_promoted` from reading as the manual event.
+  * **The two join sites differ.** The insert path already stored `canonical_id`, so it can
+    promote directly; the relink path (an existing unlinked job newly matched) still has NULL
+    there, and `promote_to_canonical` refuses a job that is already a root — it must write the
+    link first, then clear the local variable so the later UPDATE doesn't restore it.
+  * **The rank reads the SCRAPED `company`, not the effective `COALESCE(company_actual,
+    company)`** — deliberately, and it is the opposite of the rule `is_masked_employer`
+    follows, so the asymmetry looks like a bug. An override doesn't lift a repost out of the
+    aggregator tier: a posting that arrived from a middleman stays one however it now
+    displays, and the employer's own posting remains the better record of the job. (A
+    seemingly-"real" ATS posting may itself be an unrecognized middleman, so a scraped name is
+    not a trust signal either way; what an unmask establishes is the *display* name, which is
+    a different question from which row should head the group.) Measured on the live DB: 7 of
+    the 14 mis-ranked groups are already-unmasked aggregator roots, so switching to the
+    effective name would quietly drop half the cases.
+  The ranking is deliberately **not** in `scoring_hash_for_config` and reorders only *within* a
+  group fuzzy matching already formed; it never changes what matches what. A board nobody has
+  configured ranks as a real employer, which is the practical reason to add one to
+  `[[aggregators]]` even with no extraction patterns. Existing mis-rooted groups are **not**
+  retroactively fixed (re-rooting fires only on a join) — a deliberate let-sleeping-dogs-lie
+  call, since those groups already display correctly via hand-unmasking.
+- **A job is never its own canonical, and `find_canonical` is where that is enforced.** The
+  candidate query excludes `job_id`, but a matched **member** resolves to
+  `candidate["canonical_id"]` — which for a member of the querying job's own group is the
+  querying job. Members match their root by construction, so re-ingesting any root with members
+  stored `canonical_id = job_id`: the job is a member of itself, so it is neither a root
+  (`canonical_id IS NULL`) nor pointing at one. It stayed invisible because the listing groups on
+  `COALESCE(canonical_id, job_id)` and lands back on the same row — **1307 such rows had
+  accumulated in the live DB**, plus 5 genuine two-hop chains — but it breaks
+  `promote_to_canonical`'s one-hop invariant, which is how the re-rooting work above surfaced
+  it. Those rows were repaired in place (self-loops → NULL, chains → their terminal root);
+  the guard stops new ones.
 - **Reformat integrity check.** `reformat.py:content_preserved` compares the alphanumeric *character* stream (whitespace-insensitive) so feed whitespace-mangling that the model repairs isn't counted as a content change; genuine add/drop/reword still fails. Threshold 0.97.
 - **Fuzzy dedup** (`ingest.py:find_canonical`) is `SequenceMatcher`-based with a title pre-filter. It matches against *all* postings (roots and already-linked members), then resolves each hit to its canonical root — so an aggregator repost that rewrites the prose (near-0 overlap with the original ATS posting) still links via an identical sibling already in the group. Returning roots keeps the no-chain invariant; merging two matched roots also re-points the loser's members. Before the O(n·m) description compare it runs cheap pre-gates so it scales as the DB grows (~44× faster at 7.7k rows): a length-ratio bound, a word-shingle Jaccard floor (`_JACCARD_GATE`), and `quick_ratio` — all upper bounds or empirically well below the true-match floor, so they only prune non-matches. The autojunk-asymmetry reverse check runs only within `_REVERSE_MARGIN` of the threshold. These are tuned to be behavior-preserving (verified equal to the pre-gate version on real data); if you retune, re-validate rather than trusting the thresholds blindly.
 - **Shared-across-group fields.** Notes, attachments, and salary overrides fan out to every current member of a fuzzy-match group, each keeping its own copy if the group later splits.

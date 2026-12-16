@@ -20,6 +20,8 @@ uploads_dir = "uploads"                        # dir for job file attachments (d
 
 By default `config.toml` describes **one** search. To run several distinct searches — each with its own `[viability]` criteria and its own feeds — in one app and one database, add a `[[searches]]` manifest and move the **per-search** stanzas (`[viability]`, `[[tasks]]`, `[labels]`) into per-search files. The **shared** stanzas (`[basics]`, `[company_aliases]`, and optionally `[ai]`/`[descriptions]`) stay in the canonical `config.toml`; each per-search file inherits them and may not redeclare a global stanza.
 
+**`search.toml.example`** in the repo root is a complete, working lens file — copy it to `searches/<id>.toml` and edit. It sits in the root rather than in `searches/` because that directory is gitignored: a real lens file is as personal as `config.toml` (your criteria, your reject lists, a path to your resume).
+
 ```toml
 # config.toml — shared globals + the search manifest
 [basics]

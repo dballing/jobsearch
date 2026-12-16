@@ -25,6 +25,7 @@ from pathlib import Path
 
 import requests
 
+from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
 from config import ConfigError, load_config, migrate_config_to_basics
 
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
@@ -945,6 +946,123 @@ def _word_shingles(text: str, k: int = _SHINGLE_K) -> set | None:
     return {tuple(words[i:i + k]) for i in range(len(words) - k + 1)}
 
 
+def was_manually_promoted(conn: sqlite3.Connection, job_id: str) -> bool:
+    """True if a human ever promoted this posting to canonical, in ANY lens.
+
+    History is per-lens, but `canonical_id` is one shared column, so a promotion made while
+    looking at one search still governs what every search sees.
+
+    Parsed with `json_each` rather than a `LIKE` over the raw text, for two reasons. The event
+    name is matched exactly, so `canonical_auto_promoted` -- this feature's own event -- can
+    never read as a human's `promoted_canonical`, which is the whole distinction the top tier
+    rests on. And a `LIKE` would have to guess the serializer's spacing: `append_history`
+    writes through `json_insert`, which re-serializes compactly (`"event":"x"`), so a pattern
+    written against Python's `json.dumps` spacing (`"event": "x"`) silently matches nothing.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM job_search_state, json_each(job_search_state.history) ev "
+        "WHERE job_id = ? AND json_extract(ev.value, '$.event') = 'promoted_canonical' LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    return bool(row)
+
+
+def should_take_over_canonical(conn: sqlite3.Connection, joining: dict, root: dict,
+                               *, aggregator_names=(), reject_set=frozenset(),
+                               domain_set=frozenset()) -> bool:
+    """True when the posting joining a group represents it better than the current root.
+
+    Strictly better only, so an ordinary cycle re-ingesting the same postings never churns
+    the root (and ties keep first-seen, which is the historical behaviour).
+
+    This exists because the root is not just a label: the jobs table and the weekly contact
+    report both read the ROOT's employer, and the join path below stamps a joining posting
+    with the root's name. An aggregator that reposts faster than the employer's own feed
+    therefore wins the race and then renames the real posting after itself -- the real job,
+    displayed and *reported* under a middleman's name.
+    """
+    kw = dict(aggregator_names=aggregator_names, reject_set=reject_set, domain_set=domain_set)
+    root_rank = canonical_rank(
+        root, manually_promoted=was_manually_promoted(conn, root["job_id"]), **kw)
+    # The joining posting is new to this group, so it cannot already have been promoted here.
+    return canonical_rank(joining, **kw) < root_rank
+
+
+def take_over_canonical(conn: sqlite3.Connection, job_id: str, company: str | None,
+                        demoted_company: str | None, counters: dict,
+                        search_id: str = DEFAULT_SEARCH_ID) -> bool:
+    """Re-root a group onto `job_id` and unmask the posting it demotes.
+
+    Both of ingest's join paths need the identical three steps, and splitting them was how
+    the original bug read as "working": re-rooting without the reverse name inheritance
+    leaves the demoted middleman still displaying its own name, and inheriting without
+    re-rooting leaves the listing fronting the worse row.
+
+    Requires `job_id`'s stored canonical_id to already point at the root it is displacing --
+    `promote_to_canonical` refuses a job that is already a root, so the relink path must
+    write the link before calling this.
+    """
+    # NOT "promoted_canonical": that event means a human chose this posting, and claiming it
+    # here would give this automatic promotion the top rank, freezing the group against any
+    # later correction (see promote_to_canonical and was_manually_promoted).
+    ok, demoted = promote_to_canonical(
+        conn, job_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        search_id, event="canonical_auto_promoted")
+    if not ok:
+        return False
+    counters["canonical_takeovers"] += 1
+    print(f"  NOTE: {job_id} ({company}) represents this group better than "
+          f"{demoted} ({demoted_company}) — re-rooted")
+    # Now the name inheritance runs in the RIGHT direction: the demoted middleman and its
+    # members adopt the real employer's name, which is the unmask the user would otherwise
+    # do by hand. Never overwrite an existing override -- that is someone's deliberate
+    # answer -- and never write a no-op override onto a row already naming this employer.
+    if company:
+        conn.execute(
+            "UPDATE jobs SET company_actual = ? "
+            "WHERE (job_id = ? OR canonical_id = ?) AND company_actual IS NULL "
+            "AND company IS NOT ?",
+            (company, demoted, job_id, company),
+        )
+    return True
+
+
+def promote_to_canonical(db: sqlite3.Connection, job_id: str, ts: str,
+                         search_id: str = DEFAULT_SEARCH_ID,
+                         event: str = "promoted_canonical") -> tuple[bool, str]:
+    """Make `job_id` the canonical (root) of its fuzzy-match group.
+
+    Re-points the former root AND every other member at this job, then clears this job's
+    own canonical_id so it becomes the root — preserving the one-hop / no-chain invariant
+    (roots have canonical_id IS NULL; members point straight at a root). Pure DB logic (no
+    request/response) so it's unit-testable; the route wraps it and commits.
+
+    Returns (True, old_root) on success, or (False, error_message) if the job doesn't exist
+    or is already a root/standalone (canonical_id IS NULL) and thus has nothing to promote.
+
+    `event` names the history entry, and the default is load-bearing: "promoted_canonical"
+    means *a human chose this posting*, which `was_manually_promoted` reads back as the top
+    tier of `viability.canonical_rank`. An automatic promotion MUST pass a different name, or
+    it would grant itself that rank and freeze the group against later correction.
+    """
+    row = db.execute("SELECT job_id, canonical_id FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if not row:
+        return False, "Job not found."
+    old_root = row["canonical_id"]
+    if not old_root:
+        return False, "This job is already the canonical of its group."
+    # Point the old root and all its other members at us. The `AND job_id != ?` guard keeps
+    # us from setting our own canonical_id to ourselves in this sweep; we NULL it next.
+    db.execute(
+        "UPDATE jobs SET canonical_id = ? WHERE (job_id = ? OR canonical_id = ?) AND job_id != ?",
+        (job_id, old_root, old_root, job_id),
+    )
+    db.execute("UPDATE jobs SET canonical_id = NULL WHERE job_id = ?", (job_id,))
+    append_history(db, job_id, {"ts": ts, "event": event, "from_canonical": old_root}, search_id)
+    append_history(db, old_root, {"ts": ts, "event": "canonical_demoted", "to_canonical": job_id}, search_id)
+    return True, old_root
+
+
 def find_canonical(
     conn: sqlite3.Connection,
     job_id: str,
@@ -1092,6 +1210,16 @@ def find_canonical(
             continue
         # Resolve a matched member to its canonical root so we return roots, not members.
         root_id = candidate["canonical_id"] or candidate["job_id"]
+        # ...but never return the querying job as its own root. The candidate query excludes
+        # job_id, yet a MEMBER of this job's own group resolves right back to it -- and
+        # members match their root by construction, that being why they were grouped. The
+        # caller then stores canonical_id = job_id, a self-loop: the job is a member of
+        # itself, so it is neither a root (canonical_id IS NULL) nor pointing at one.
+        # Mostly invisible, since the listing groups on COALESCE(canonical_id, job_id) and
+        # lands back on the same row -- which is how 1307 of them accumulated unnoticed --
+        # but it breaks promote_to_canonical's one-hop invariant outright.
+        if root_id == job_id:
+            continue
         if root_id not in roots:
             # The root row is normally in this run's candidate set; fall back to a lookup if a
             # member's root wasn't itself a candidate. With search restriction that happens for
@@ -1428,6 +1556,9 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
            fuzzy_title_id_gate: bool = True,
            inherit_canonical_status: bool = True,
            company_aliases: "dict | None" = None,
+           aggregator_names: "tuple | frozenset" = (),
+           reject_set: "frozenset" = frozenset(),
+           reject_domain_set: "frozenset" = frozenset(),
            formatter: "DescriptionFormatter | None" = None,
            search_id: str = DEFAULT_SEARCH_ID,
            item_job_ids: "list | None" = None) -> Counter:
@@ -1435,6 +1566,8 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
         inserted_clean / inserted_grouped / inserted_expired  — new postings, by kind
         updated / unchanged / skipped_ats                     — existing / skipped
         relinked / orphan_merges / reset_new / auto_closed    — side-ops on existing rows
+        canonical_takeovers                                   — groups re-rooted onto a
+                                                                better-representing posting
 
     Per-lens: the shared posting fields go on `jobs` (one physical row per external id), while
     status/applied_at/history live in this ``search_id``'s ``job_search_state`` row (created on
@@ -1498,6 +1631,7 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
             initial_status = default_status
             initial_applied_at = None
             initial_company_actual = None
+            takeover = False
             if fuzzy_dedup and not expired:
                 matches = find_canonical(
                     conn, fields["job_id"], fields["title"], fields["company"],
@@ -1507,8 +1641,17 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
                 if matches:
                     canonical = matches[0]
                     canonical_id = canonical["job_id"]
-                    # Show the repost under the canonical's *effective* employer name
-                    # (e.g. "Cribl" behind an aggregator like RemoteHunter/Jobgether) so
+                    # Does this posting represent the group BETTER than the current root?
+                    # If so the inheritance below must not run: it would stamp the real
+                    # employer's posting with the aggregator's name (measured: a genuine
+                    # OpenAI listing joining a Remote-Hunter-rooted group came out with
+                    # company_actual='Remote Hunter', which also made it read as masked).
+                    takeover = should_take_over_canonical(
+                        conn, dict(fields), dict(canonical),
+                        aggregator_names=aggregator_names, reject_set=reject_set,
+                        domain_set=reject_domain_set)
+                    # Otherwise show the repost under the canonical's *effective* employer
+                    # name (e.g. "Cribl" behind an aggregator like RemoteHunter/Jobgether) so
                     # it doesn't need a manual re-override every time. The override lives
                     # on the aggregator member, but the name to adopt is the root's
                     # effective one (its own company, or its override if it has one) —
@@ -1517,7 +1660,8 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
                     # Unconditional w.r.t. the status-inheritance toggle: naming is a
                     # display concern, not application status.
                     canonical_company = canonical["company_actual"] or canonical["company"]
-                    if canonical_company and canonical_company != fields["company"]:
+                    if (not takeover and canonical_company
+                            and canonical_company != fields["company"]):
                         initial_company_actual = canonical_company
                     if inherit_canonical_status:
                         # Inherit the canonical's applied date alongside its status,
@@ -1578,6 +1722,11 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
                 "(job_id, search_id, status, applied_at) VALUES (?, ?, ?, ?)",
                 (fields["job_id"], search_id, initial_status, initial_applied_at),
             )
+            if canonical_id and takeover:
+                # Safe here without writing the link first: the INSERT above already stored
+                # this row with canonical_id = the root it is about to displace.
+                take_over_canonical(conn, fields["job_id"], fields["company"],
+                                    canonical["company"], c, search_id)
             if initial_status == "closed":
                 c["inserted_expired"] += 1
             elif canonical_id:
@@ -1676,6 +1825,25 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
                             f"→ canonical {canonical_id}"
                         )
                         c["orphan_merges"] += 1
+                    # Same re-rooting question as the insert path: a posting that only NOW
+                    # matches an aggregator-rooted group would otherwise leave the middleman
+                    # fronting the listing and the weekly report. This path has no name
+                    # inheritance to suppress -- it never had one -- so the takeover is
+                    # purely additive here.
+                    if should_take_over_canonical(
+                            conn, dict(fields), dict(canonical),
+                            aggregator_names=aggregator_names, reject_set=reject_set,
+                            domain_set=reject_domain_set):
+                        # promote_to_canonical refuses a job that is still a root, and this
+                        # row's stored canonical_id is NULL until the UPDATE further down.
+                        # Write the link now so the promotion has something to flip; the
+                        # local canonical_id follows it to None so that later UPDATE doesn't
+                        # restore the value we just cleared.
+                        conn.execute("UPDATE jobs SET canonical_id = ? WHERE job_id = ?",
+                                     (canonical_id, fields["job_id"]))
+                        if take_over_canonical(conn, fields["job_id"], fields["company"],
+                                               canonical["company"], c, search_id):
+                            canonical_id = None
 
             something_changed = (
                 new_labels != existing_labels
@@ -1787,6 +1955,7 @@ def _seen_total(c: Counter) -> int:
 def _sideops(c: Counter, ghosted: int = 0) -> str:
     parts = []
     for key, lbl in (("relinked", "re-linked"), ("orphan_merges", "orphan merges"),
+                     ("canonical_takeovers", "re-rooted"),
                      ("reset_new", "reset→new"), ("auto_closed", "auto-closed")):
         if c[key]:
             parts.append(f"{c[key]} {lbl}")
@@ -2013,6 +2182,15 @@ def main() -> None:
     inherit_canonical_status: bool = shared.get("inherit_canonical_status", True)
     # Case-insensitive variant→canonical company-name map (empty if [company_aliases] unset).
     company_alias_map = build_company_alias_map(shared.get("company_aliases"))
+    # Inputs to viability.canonical_rank, resolved once per run. The aggregator list is
+    # shared; the reject lists are per-SEARCH but canonical_id is one shared column, so the
+    # union is used -- a posting any lens has rejected is a poor face for a job every lens
+    # can see, and a union keeps the root from depending on which search ingested first.
+    aggregator_names = tuple(app_cfg.aggregator_names)
+    reject_set = frozenset().union(
+        *(build_reject_set(s.config) for s in app_cfg.searches)) if app_cfg.searches else frozenset()
+    reject_domain_set = frozenset().union(
+        *(build_reject_domain_set(s.config) for s in app_cfg.searches)) if app_cfg.searches else frozenset()
     if company_alias_map:
         print(f"Company-name normalization: {len(company_alias_map)} alias(es) configured.")
 
@@ -2223,6 +2401,8 @@ def main() -> None:
                     fuzzy_dedup, fuzzy_desc_threshold, fuzzy_title_threshold,
                     fuzzy_title_word_threshold, fuzzy_title_id_gate, inherit_canonical_status,
                     company_aliases=company_alias_map,
+                    aggregator_names=aggregator_names, reject_set=reject_set,
+                    reject_domain_set=reject_domain_set,
                     formatter=formatter, search_id=search_id, item_job_ids=run_item_jobs,
                 )
                 print(f"    {summary_compact(result, reset_on_change)}")

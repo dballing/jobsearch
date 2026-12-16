@@ -350,10 +350,30 @@ When `inherit_canonical_status = true` (default), a newly linked duplicate start
 
 A newly linked duplicate also adopts its canonical's **effective employer name** as a `company_actual` override when its own scraped company differs — so a repost surfaced under an aggregator name (e.g. "RemoteHunter", "Jobgether") shows the real employer ("Cribl") without a manual re-override on every repost. A genuine copy that already names the employer gets no override. This is independent of `inherit_canonical_status` (naming is a display concern, not application status). A **manual** link offers the same thing as an opt-in checkbox — see [Manual linking](#manual-linking).
 
+### Automatic re-rooting
+
+Name inheritance runs *from* the group's root, so whichever copy of a job arrives first decides what the whole group is called — and aggregators frequently repost faster than the employer's own feed does. Left alone, that means the genuine posting joins an aggregator-rooted group and is stamped with the **middleman's** name: the jobs table, and the [weekly contact report](#weekly-contact-report), both name the aggregator instead of the employer you actually applied to.
+
+So a posting that joins a group is ranked against the current root, and takes the root over when it represents the group **strictly better**. The order is:
+
+1. **A posting you promoted by hand** — a human's choice is never overridden automatically.
+2. **A real employer.**
+3. **An aggregator** — any configured [`[[aggregators]]`](configuration.md#aggregators-that-hide-the-employer-aggregators) name, unioned with the boards the scorer knows about built-in.
+4. **A posting you've rejected** — its employer is in `reject_companies`, or its URL's host is in `reject_domains`. A copy you've said you don't want should never be the face of a job you might still take another way.
+
+When a takeover happens the name inheritance simply runs the other way: the demoted aggregator and its siblings adopt the real employer's name, which is the unmasking you'd otherwise do by hand. An existing override is never overwritten — that's someone's deliberate answer. Ties don't promote, so an ordinary re-ingest never churns the root, and re-rooting is counted as **re-rooted** in the [run summary](#run-summary) side-ops.
+
+Ranking reads the employer the feed **scraped**, not any override you've since applied — so a board posting you already unmasked to the real employer still ranks as an aggregator and still yields the root to the employer's own posting. An override settles what a posting *displays*, which is a separate question from which copy should represent the group; the employer's own listing stays the better record of the job either way.
+
+Groups that are already mis-rooted are **not** fixed retroactively — re-rooting only fires when a posting joins. In practice those groups display correctly anyway, because the root was unmasked by hand.
+
+This only reorders *within* a group that fuzzy matching already formed; it never changes what matches what. An aggregator nobody has named is indistinguishable from an employer, so it can still win the root — which is the practical reason to add a board to `[[aggregators]]` even with no extraction patterns.
+
 ### Notes
 
 - Match candidates include both canonical roots **and** already-linked members; every hit is resolved to its canonical root before linking, so reposts that rewrite the prose still link via an identical sibling, and no chains form.
 - Existing jobs before `fuzzy_dedup` was enabled are not retroactively linked — only new/re-ingested jobs are checked.
+- A job is never its own canonical. Resolving a matched *member* to its root can land back on the querying job itself (members match their own root by construction), which would store a self-referential `canonical_id`; that case is discarded, so roots stay roots.
 
 ### Manual linking
 

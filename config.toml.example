@@ -345,6 +345,24 @@ name = "Ladders"          # not yet inspected: no apply URL in the data to work 
 [[aggregators]]
 name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — one entry
                           # matches both, see the note above.)
+# Worth knowing before you work this one's backlog: it is technically an aggregator, but its
+# signal-to-noise ratio is effectively zero. Every posting is anonymized ("About Our Client:
+# This organization operates within…"), carries no apply URL, and LinkedIn shows all of them
+# as "No longer accepting applications" — so there is nothing to extract and nothing to apply
+# to. Consider putting it in `reject_companies` instead — that key lives under [viability],
+# which is a PER-SEARCH stanza: in the commented block near the top of this file if you run a
+# single search, or in each per-search file (one copy per lens) if you use [[searches]].
+#
+# Doing that is safe, and specifically does NOT hide the underlying jobs: a reject is decided
+# per POSTING, not per job. A role you'd actually want still arrives from the employer's own
+# ATS or another board as a separate row, and if the two are fuzzy-matched into one group the
+# listing simply fronts a surviving member — you see the job under the real employer's name,
+# just not this board's copy of it.
+#
+# One asymmetry to get right: `name` above is matched loosely (one entry covers every
+# respelling), but `reject_companies` is matched EXACTLY, whole-field. So a reject list needs
+# BOTH spellings — ["Remote Hunter", "RemoteHunter"] — or the entry silently misses every row
+# that arrived under the other one.
 
 # Aggregators CHAIN: a Haystack posting's apply link can land on Dice, and only the
 # Dice page names the employer. That works — paste whichever page actually names them,
@@ -369,6 +387,10 @@ name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — o
 # SHARED globals ([basics], [company_aliases], and optionally [ai]/[descriptions])
 # stay HERE, in the canonical config. Each per-search file inherits them; a
 # per-search file may not redeclare a global stanza.
+#
+# `search.toml.example` in the repo root is a complete, working example of such a
+# file — copy it to searches/<id>.toml and edit. (It lives in the root because
+# searches/ is gitignored: a real lens file is as personal as this one.)
 #
 # [[searches]]
 # search_id          = "tpm"                 # stable key stored in the DB (don't rename lightly)

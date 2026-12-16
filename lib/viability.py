@@ -614,6 +614,53 @@ def reject_verdict(job: dict, reject_set: "frozenset[str]",
     return None
 
 
+# ── Which posting should represent a matched group ───────────────────────────────────
+# Best (lowest) first. A fuzzy-match group collects several copies of one job, and exactly
+# one of them -- the canonical root -- speaks for the group: the jobs table renders ITS
+# effective title and employer, the weekly contact report names ITS company, employer
+# grouping files the group under ITS name, and a later repost INHERITS its name (see
+# ingest.py's join path). So whichever copy wins the first-seen race ends up defining the
+# job, which is wrong whenever the aggregator reposts faster than the employer's own feed.
+CANON_MANUAL     = 0   # a human chose this one -- outranks every automatic judgement
+CANON_REAL       = 1   # an ordinary posting: names a real employer
+CANON_AGGREGATOR = 2   # a middleman's repost: real job, wrong name on it
+CANON_BLOCKED    = 3   # reject-listed: the copy you have actively said you don't want
+
+
+def canonical_rank(job: dict, *, aggregator_names=(), reject_set=frozenset(),
+                   domain_set=frozenset(), manually_promoted: bool = False) -> int:
+    """How well `job` can represent its matched group -- lower is better.
+
+    Pure (every list is passed in, never imported from config here) so it stays testable and
+    so tools/compare_scoring.py can load a second copy of this module from git HEAD.
+
+    The tiers, and why they are in this order:
+
+    * **MANUAL** beats everything. If someone promoted a posting by hand they were looking at
+      the group and made a call; an automatic rule that silently undoes that is worse than
+      one that never fires, because the user has no way to see why their choice keeps
+      reverting.
+    * **REAL beats AGGREGATOR.** An aggregator repost is the same job wearing the wrong
+      employer's name. Letting it front the group misnames the role everywhere the root is
+      read -- most visibly on the weekly contact report, which is filed with a real agency.
+    * **AGGREGATOR beats BLOCKED.** Both are poor representatives, but a reject-listed copy
+      is one the user has explicitly said they don't want; it should never be the face of a
+      job they might still take through another route. Note a posting can be both (a
+      reject-listed aggregator) -- blocked is checked first, so it lands in the worse tier,
+      which is the intent.
+
+    Ties do NOT promote (callers compare strictly), so first-seen keeps the root and an
+    ordinary ingest cycle causes no churn.
+    """
+    if manually_promoted:
+        return CANON_MANUAL
+    if reject_verdict(job, reject_set, domain_set):
+        return CANON_BLOCKED
+    if is_job_board(job.get("company"), aggregator_names):
+        return CANON_AGGREGATOR
+    return CANON_REAL
+
+
 def _job_locations(job: dict) -> list[str]:
     """All locations for a job. The feed lists every site under raw.locations_derived, but
     the `location` column keeps only the first — which made a multi-site job (e.g. one

@@ -30,6 +30,7 @@ import fx_rates
 import unmask
 from config import AppConfig, ConfigError, DEFAULT_SEARCH_ID, load_config
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
+                    promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
 from viability import (
     _work_arrangement, FACTOR_DIMENSIONS, GEO_BAD_FEED_LOCATION, GEO_UNSUPPORTED_ARRANGEMENT,
@@ -3790,36 +3791,6 @@ def link_job(job_id: str):
     merged = _merge_group_into(db, job_id, resolved_root, ts, _current_search_id(), adopt_company)
     db.commit()
     return {"canonical_id": resolved_root, "merged": merged}, 200
-
-
-def promote_to_canonical(db: sqlite3.Connection, job_id: str, ts: str,
-                         search_id: str = DEFAULT_SEARCH_ID) -> tuple[bool, str]:
-    """Make `job_id` the canonical (root) of its fuzzy-match group.
-
-    Re-points the former root AND every other member at this job, then clears this job's
-    own canonical_id so it becomes the root — preserving the one-hop / no-chain invariant
-    (roots have canonical_id IS NULL; members point straight at a root). Pure DB logic (no
-    request/response) so it's unit-testable; the route wraps it and commits.
-
-    Returns (True, old_root) on success, or (False, error_message) if the job doesn't exist
-    or is already a root/standalone (canonical_id IS NULL) and thus has nothing to promote.
-    """
-    row = db.execute("SELECT job_id, canonical_id FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-    if not row:
-        return False, "Job not found."
-    old_root = row["canonical_id"]
-    if not old_root:
-        return False, "This job is already the canonical of its group."
-    # Point the old root and all its other members at us. The `AND job_id != ?` guard keeps
-    # us from setting our own canonical_id to ourselves in this sweep; we NULL it next.
-    db.execute(
-        "UPDATE jobs SET canonical_id = ? WHERE (job_id = ? OR canonical_id = ?) AND job_id != ?",
-        (job_id, old_root, old_root, job_id),
-    )
-    db.execute("UPDATE jobs SET canonical_id = NULL WHERE job_id = ?", (job_id,))
-    append_history(db, job_id, {"ts": ts, "event": "promoted_canonical", "from_canonical": old_root}, search_id)
-    append_history(db, old_root, {"ts": ts, "event": "canonical_demoted", "to_canonical": job_id}, search_id)
-    return True, old_root
 
 
 @app.route("/job/<job_id>/promote_canonical", methods=["POST"])
