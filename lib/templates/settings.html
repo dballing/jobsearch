@@ -87,8 +87,12 @@
    is per-section rather than page-wide so an advanced knob stays next to the plain settings
    it modifies instead of in a distant pile. #}
 {% macro field_section(sec, resolved, lens_id='') %}
-{% set plain = resolved | rejectattr('field.advanced') | list %}
-{% set deep  = resolved | selectattr('field.advanced') | list %}
+{# An already-advanced SECTION is behind a disclosure of its own, so splitting its fields
+   again nests "Advanced — 11 more settings" inside "Show 11 settings" — two clicks to reach
+   a list that was never going to be shortened, since such a section's fields are advanced to
+   a one. Flatten there; the split only earns its keep in a card that shows something first. #}
+{% set plain = resolved | list if sec.advanced else resolved | rejectattr('field.advanced') | list %}
+{% set deep  = [] if sec.advanced else resolved | selectattr('field.advanced') | list %}
 {% for r in plain %}{{ field_row(r, lens_id) }}{% endfor %}
 {% if deep %}
 <details class="mb-2">

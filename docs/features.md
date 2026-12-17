@@ -327,8 +327,15 @@ What it covers:
 - **Employer name corrections**, in the `config.toml` tab — which feed spelling maps to which
   stored name. This one is plain data you own: the app adds to it every time you rename an
   employer in the jobs list.
-- **Advanced**, collapsed — AI description reformatting, storage paths, auto-ghosting, the
-  near-duplicate thresholds, and the list of
+- **Tidying up job descriptions** — the on/off switch for AI reformatting, with its model,
+  effort and per-feature key folded away beneath it. Whether postings get cleaned up is an
+  ordinary choice; which model does it isn't.
+- **When an application goes quiet** — auto-ghosting: how long an `applied` job waits for a
+  reply before the app stops treating it as live. Its own card because it's the one setting
+  here that rewrites your data on its own, rather than describing how something is displayed.
+- **Advanced**, collapsed — **Where your data lives** (the database and attachment paths,
+  the two that need a restart), **Tweaks** (near-duplicate matching and what happens when a
+  posting you've already seen changes), and the list of
   [aggregator sites](#unmasking-an-aggregator-posting). Each board says whether the real
   employer can be read automatically and, folded away per site, the extraction patterns it
   runs — worth being able to read without opening the file, since those are what break when a

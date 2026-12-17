@@ -177,7 +177,7 @@ FIELDS: tuple[Field, ...] = (
           "When on, each new posting's description is reformatted into clean, readable text "
           "as it arrives. Wording is never changed — only the formatting — and the result is "
           "checked against the original before it's kept.",
-          "bool", advanced=True, doc_anchor="ai-description-reformatting-descriptions"),
+          "bool", doc_anchor="ai-description-reformatting-descriptions"),
     Field(("descriptions", "model"), GLOBAL, "Model used for tidying",
           "Overrides the default model for reformatting. This is high-volume, low-judgement "
           "work, so the cheapest model is the right choice.",
@@ -204,10 +204,10 @@ FIELDS: tuple[Field, ...] = (
     Field(("basics", "auto_ghost"), GLOBAL, "Give up on silent applications",
           "When on, an application with no reply after the number of days below is moved to "
           "\"ghosted\" on its own. Only applications are affected — never an interview.",
-          "bool", advanced=True, doc_anchor="global-keys"),
+          "bool", doc_anchor="global-keys"),
     Field(("basics", "auto_ghost_days"), GLOBAL, "Days before giving up",
           "How long to wait for a reply before marking an application ghosted.",
-          "number", advanced=True, doc_anchor="global-keys"),
+          "number", doc_anchor="global-keys"),
     Field(("basics", "reset_on_change"), GLOBAL, "Re-surface edited postings",
           "When an employer edits a posting you'd already set aside, put it back in the new "
           "pile so you look again.",
@@ -267,6 +267,10 @@ _ACCOUNT_BASICS = ("api_token", "username")
 # behave. Grouping them under "Your accounts" filed two real decisions — which model judges
 # your jobs, and how hard it thinks — under a heading that reads like paperwork, so nobody
 # would look there to change them.
+# ...and `[basics]` splits further still: ghosting is its own card (a real decision that
+# rewrites statuses), storage is its own (restart-pinned paths), and what remains is tuning.
+_GHOSTING = ("auto_ghost", "auto_ghost_days")
+_STORAGE = ("db_path", "uploads_dir")
 _AI_CREDENTIAL = ("api_key",)
 _AI_DEFAULTS = ("model", "effort")
 
@@ -282,13 +286,31 @@ SECTIONS: tuple[Section, ...] = (
     Section("viability", "What you're looking for",
             "How each job is judged. Every search has its own answers here.",
             LENS, ("viability",)),
+    # Not `advanced`: whether postings get tidied at all is an ordinary choice, and the
+    # section-level flag also decides which PASS of the shared tab a card lands in. The three
+    # tuning knobs inside it stay advanced, so the card shows the switch and folds the rest.
     Section("descriptions", "Tidying up job descriptions",
             "Optional AI clean-up of posting text as it arrives.",
-            GLOBAL, ("descriptions",), advanced=True),
-    Section("housekeeping", "Storage and housekeeping",
-            "Where data lives and how the app tidies up after itself. Sensible defaults — "
-            "you shouldn't need to change these.",
-            GLOBAL, ("basics",), advanced=True, exclude=_ACCOUNT_BASICS),
+            GLOBAL, ("descriptions",)),
+    # Ghosting earns its own card. Buried among the dedup thresholds it read as plumbing,
+    # but "stop waiting after 60 days" is a decision about how you run your search, and it
+    # silently rewrites job statuses — the one setting here that changes data on its own.
+    Section("ghosting", "When an application goes quiet",
+            "An application nobody ever answers shouldn't sit in your list looking live. "
+            "These decide when the app gives up on one and marks it ghosted.",
+            GLOBAL, ("basics",), only=_GHOSTING),
+    Section("housekeeping", "Where your data lives",
+            "The database and attachment paths. Changing either needs an app restart, since "
+            "the running process holds them open.",
+            GLOBAL, ("basics",), advanced=True, only=_STORAGE),
+    # Everything left over: how near-duplicate postings are matched, and what happens to a
+    # job whose description changes. Real knobs, but tuning them needs the reasoning in
+    # docs/configuration.md, not a label on a form.
+    Section("tweaks", "Tweaks",
+            "Duplicate detection, and what happens when a posting you've already seen "
+            "changes. Sensible defaults — you shouldn't need to touch these.",
+            GLOBAL, ("basics",), advanced=True,
+            exclude=_ACCOUNT_BASICS + _GHOSTING + _STORAGE),
 )
 
 

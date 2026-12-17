@@ -793,3 +793,50 @@ def test_a_lens_parent_is_looked_up_in_the_lens_file_not_the_canonical():
     assert labels["viability.location_model"] == ("sonnet", "[viability].model")
     # ...while its api_key still reaches the canonical [ai], which here IS shipped-sourced.
     assert labels["viability.effort"][1].endswith("itself from config.toml.DEFAULT") is False
+
+
+# ── section layout ────────────────────────────────────────────────────────────
+
+def test_every_global_field_lands_in_exactly_one_section():
+    """[basics] is now split four ways (accounts / ghosting / storage / tweaks) by leaf-key
+    tuples. Those are hand-maintained, so a new key is one typo away from appearing twice or
+    — worse, since nothing would look wrong — not at all."""
+    counts = {}
+    for sec in ss.SECTIONS:
+        if sec.scope != ss.GLOBAL:
+            continue
+        for f in sec.fields():
+            counts.setdefault(f.dotted, []).append(sec.key)
+    catalogued = {f.dotted for f in ss.FIELDS if f.scope == ss.GLOBAL}
+    assert set(counts) == catalogued, "a global key is in no section (or in one twice)"
+    dupes = {k: v for k, v in counts.items() if len(v) > 1}
+    assert not dupes, f"keys in more than one section: {dupes}"
+
+
+def test_the_reformatting_switch_is_not_buried():
+    """Whether postings get tidied at all is an ordinary choice; its model/key/effort are not.
+    A section that is itself `advanced` lands in the shared tab's second pass AND renders
+    collapsed, so this flag is what decides whether the switch is visible at all."""
+    sec = next(s for s in ss.SECTIONS if s.key == "descriptions")
+    assert not sec.advanced
+    plain = [f.dotted for f in sec.fields() if not f.advanced]
+    assert plain == ["descriptions.use_ai_on_descriptions"]
+
+
+def test_ghosting_is_its_own_visible_card():
+    """It rewrites job statuses on its own — the only setting here that changes data without
+    being asked again — so it doesn't belong folded in among the dedup thresholds."""
+    sec = next(s for s in ss.SECTIONS if s.key == "ghosting")
+    assert not sec.advanced
+    assert [f.dotted for f in sec.fields()] == ["basics.auto_ghost", "basics.auto_ghost_days"]
+    assert not any(f.advanced for f in sec.fields())
+
+
+def test_an_all_advanced_section_has_nothing_left_to_fold():
+    """The template flattens the per-field split inside an advanced section. That is only
+    correct while such sections really are advanced to a one — if a plain field lands in
+    `tweaks` or `housekeeping`, it would be silently promoted out of the inner disclosure
+    into a card that is itself collapsed, which is not what marking it plain asked for."""
+    for sec in ss.SECTIONS:
+        if sec.advanced:
+            assert all(f.advanced for f in sec.fields()), sec.key
