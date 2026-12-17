@@ -123,41 +123,27 @@ while the tool printed `Inserted … → applied`. Repairing it was possible and
 for a workflow used once; the manual **Add job** route now covers the one-off case, and the
 item above covers the part that was genuinely better.
 
-## Generalize `*.toml.DEFAULT`: ship defaults, keep only overrides locally
+## Done: `config.toml.DEFAULT` (2026-12-17)
 
-`aggregators.toml.DEFAULT` (built 2026-12-17) establishes a shape worth considering for the
-rest of the configuration: **a tracked file carrying the shipped defaults, and a gitignored
-file of the same base name carrying what you changed.** The payoff there was concrete — a
-board added upstream now reaches an existing install on a `git pull`, where before it reached
-only new users who copied a freshened `config.toml.example`. The same hole exists for every
-other default: a knob whose shipped value improves never improves for anyone already running
-the app, because their `config.toml` froze the day they copied the template.
+The sketch that stood here — ship the defaults in a tracked `*.toml.DEFAULT`, keep only
+overrides in the gitignored file — was built for the system tier. `config.toml.DEFAULT` is
+hand-written and **canonical**: the "catalog becomes two sources of truth" open question was
+resolved by deleting the other source rather than drift-locking it, so `settings_schema`
+carries the schema (label/help/kind/choices/advanced) and the file carries the values.
+`./ingest.sh --trimdefaults` strips a config's now-redundant keys, reporting each. What
+remains open from that item:
 
-Sketch: `config.toml.DEFAULT` ships every key at its default; `config.toml` holds only the
-keys you overrode; the effective value is the DEFAULT overlaid with yours. Two things fall
-out for free — a genuinely new setting arrives already working (nothing to merge, since you
-never overrode it), and the settings page's "default / not set / set" distinction stops being
-a catalog annotation and becomes a fact about which file the value came from.
-
-The aggregator case deliberately did NOT do this: it forks wholesale, because its content is
-a *list* and a per-key overlay cannot express deleting an entry. Scalar settings have no such
-problem, so the generalization is per-key, not per-file — the two mechanisms would coexist
-rather than one replacing the other.
-
-Open questions:
-- **The catalog becomes two sources of truth.** `lib/settings_schema.py` already declares
-  every key's default in Python. Either the DEFAULT file is generated from the catalog (and
-  drift-locked, like the examples are now), or the catalog reads it — but not both by hand.
-- **Semantic changes.** If a key's meaning or syntax changes upstream, an override written
-  against the old meaning silently survives the pull. That is already true today, but today
-  you at least see the example file's new prose when you merge; under an overlay you never
-  look at the DEFAULT. Probably wants a schema version per stanza, or a one-shot
-  "your override no longer matches any known key" warning at load.
-- **Where the examples go.** `config.toml.example` and `config.toml.DEFAULT` would overlap
-  almost entirely. Likely the example collapses into the DEFAULT (which is readable, commented
-  and complete by construction) plus a two-line starter for the secrets you must supply.
-- Whether `searches/<id>.toml` participates. A lens is all user content — there is no sensible
-  shipped default for "what job do you want" — so probably not, beyond the handful of knobs
-  (`auto_skip_confidence`, `location_model`) that do have defaults.
+- **An override that matches no known key still survives a pull invisibly.** True before this
+  work too, but the overlay removes the one thing that used to surface it: you no longer read
+  a freshened example file when you merge. Wants either a schema version per stanza or a
+  one-shot "this override matches no catalogued key" warning at load — the latter is cheap and
+  the catalog already enumerates every key.
+- **A defaults template for a new lens.** `searches/<id>.toml` deliberately did not
+  participate: a lens is user content ("what job do you want" has no shipped answer). But the
+  three knobs that do have defaults (`viability.enabled`, `auto_skip_confidence`,
+  `location_use_description`) still declare them in `settings_schema`, which is the one
+  remaining `default=` in the catalog. Closing that seam is tangled with what the new-search
+  wizard should pre-fill, so it waits on that decision — in code or in a `search.toml.DEFAULT`,
+  undecided.
 
 Discussed: 2026-12-17.

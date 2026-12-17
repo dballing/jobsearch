@@ -315,7 +315,7 @@ def main() -> None:
         sys.exit("No Anthropic API key configured.")
     effort     = resolve_effort(config, "viability")[0]
     geo_effort = resolve_geo_effort(config, geo_uses_description)[0]
-    db_path = config.get("db_path", "jobs.db")
+    db_path = config["db_path"]
 
     # Two mutually exclusive axes. Comparing prompt AND model at once would confound them —
     # you could not attribute a rating move to either — so --model fixes the prompt (working

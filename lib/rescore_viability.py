@@ -743,7 +743,7 @@ def main() -> None:
         print(f"Company reject-list: {len(reject_set)} employer(s) will be auto-skipped without scoring.")
     if domain_set:
         print(f"Domain reject-list: {len(domain_set)} domain(s) will be auto-skipped without scoring.")
-    db_path = config.get("db_path", "jobs.db")
+    db_path = config["db_path"]
 
     # The current scoring hash — centralized so the batch rescore, the on-demand single-job
     # rescore, and the web-UI staleness check all derive it identically (location_prompt, the

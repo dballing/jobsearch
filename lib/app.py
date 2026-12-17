@@ -30,8 +30,8 @@ import settings_schema
 import spend
 import fx_rates
 import unmask
-from config import (AGGREGATORS_LOCAL, AppConfig, ConfigError, load_config,
-                    toml_basic_string)
+from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, AppConfig, ConfigError,
+                    load_config, toml_basic_string)
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -2510,7 +2510,8 @@ def settings():
     return render_template(
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
-        global_sections=[(sec, settings_schema.resolve_section(sec, cfg.raw_canonical))
+        global_sections=[(sec, settings_schema.resolve_section(
+                             sec, cfg.raw_canonical, cfg.shipped_defaults))
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
         lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""))
@@ -2523,6 +2524,7 @@ def settings():
         # "why doesn't my install know about that board?" — so the page says it out loud
         # rather than making someone deduce it from a filename.
         aggregators_file=(cfg.aggregators_path.name if cfg.aggregators_path else None),
+        defaults_file=DEFAULTS_SHIPPED,
         aggregators_forked=(cfg.aggregators_path is not None
                             and cfg.aggregators_path.name == AGGREGATORS_LOCAL),
         drift=config_drift(),

@@ -7,6 +7,7 @@ imports `app`, so the real jobs.db / config.toml are never touched by the suite.
 import contextlib
 import os
 import pathlib
+import shutil
 import sqlite3
 import tempfile
 
@@ -14,6 +15,12 @@ import pytest
 
 # Must happen at conftest import — before test modules do `import app`.
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="jobsearch-tests-"))
+_REPO = pathlib.Path(__file__).resolve().parent.parent
+# The shipped defaults are a REQUIRED file beside the config (config.load_shipped_defaults
+# raises without it), so every throwaway config dir needs a copy. The real one, not a stub:
+# a test config should see the values the app actually ships, the same way it sees the real
+# model_pricing.json.
+shutil.copy(_REPO / "config.toml.DEFAULT", _TMP / "config.toml.DEFAULT")
 # Two [[aggregators]]: Haystack carries extraction patterns (so the unmask path has a real
 # rule to exercise), Ladders is name-only (the badge/filter work without any). Both appear in
 # the sample dataset — one still masked, one already overridden — so the "badge disappears
@@ -88,6 +95,18 @@ import ingest  # noqa: E402
 _seed = sqlite3.connect(_TMP / "jobs.db")
 _seed.executescript(ingest.SCHEMA)
 _seed.close()
+
+
+@pytest.fixture(autouse=True)
+def _shipped_defaults_beside_every_tmp_config(tmp_path):
+    """Put config.toml.DEFAULT in every test's tmp_path.
+
+    Autouse rather than a call in each of the dozen helpers that write a config there
+    (config_file, test_settings._path_b, test_config's many inline ones, …): the file is
+    required by the loader, so forgetting it in a new helper fails with a missing-file error
+    that says nothing about the test's actual subject. Tests that WANT it absent delete it.
+    """
+    shutil.copy(_REPO / "config.toml.DEFAULT", tmp_path / "config.toml.DEFAULT")
 
 
 @pytest.fixture(autouse=True)

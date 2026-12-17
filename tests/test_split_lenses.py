@@ -87,7 +87,13 @@ def test_the_result_loads_and_is_settings_neutral(pre_split):
     """The point of the move is that nothing changes. Checked here against the ORIGINAL file's
     own flattened globals rather than against the migrator's internal guard, so a bug in that
     guard can't certify itself."""
-    before = config._flatten_basics(tomllib.loads(PRE_SPLIT), pre_split)
+    # Built the way the loader builds it — shipped defaults with the file laid over them —
+    # so this compares effective config to effective config. Reaching for the raw parse here
+    # would now be comparing a pre-overlay dict to a post-overlay one and failing for a
+    # reason that has nothing to do with the migration.
+    before = config.overlay_defaults(
+        config._flatten_basics(config.load_shipped_defaults(pre_split.parent), pre_split),
+        config._flatten_basics(tomllib.loads(PRE_SPLIT), pre_split))
     assert split_lenses(pre_split, "tpm", "TPM roles")[0]
 
     cfg = load_config(pre_split)

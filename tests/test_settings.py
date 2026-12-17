@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 import settings_schema as ss
-from config import EXTRACTABLE_FIELDS, load_config
+from config import EXTRACTABLE_FIELDS, load_config, load_shipped_defaults
 
 import app
 
@@ -167,13 +167,16 @@ def test_every_catalogued_setting_is_documented_somewhere():
     """The reverse: a catalogued key nothing documents is either a typo or a setting that no
     longer exists, and either way the page would render a field that does nothing.
 
-    Accepts `docs/configuration.md` as well as the examples, because two real keys are
-    deliberately not in the examples — the per-feature `[viability].api_key` /
-    `[descriptions].api_key` overrides are documented in the reference's key tables and
-    omitted from the example on purpose, as noise for the one reader in a hundred who needs
-    a second Anthropic key."""
+    Accepts `config.toml.DEFAULT` and `docs/configuration.md` as well as the examples.
+    The DEFAULT file is now the primary documentation for every global setting — the
+    example was trimmed to the keys you must supply once that file started shipping, so
+    looking only at the examples would call most of the catalog undocumented. And two real
+    keys are in neither: the per-feature `[viability].api_key` / `[descriptions].api_key`
+    overrides live in the reference's key tables, omitted from the example on purpose as
+    noise for the one reader in a hundred who needs a second Anthropic key."""
     documented = (_documented_keys(_ROOT / "config.toml.example")
-                  | _documented_keys(_ROOT / "search.toml.example"))
+                  | _documented_keys(_ROOT / "search.toml.example")
+                  | _keys_mentioned(_ROOT / "config.toml.DEFAULT"))
     reference = (_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
     documented |= set(re.findall(r"`([a-z_][a-z0-9_]*)`", reference))
     invented = _catalog_leaf_names() - documented
@@ -225,6 +228,69 @@ def test_collection_member_keys_cover_every_extractable_field():
     """The other copy of the same names. Miss one here and the drift lock above reads an
     extract pattern's field as an uncatalogued setting."""
     assert EXTRACTABLE_FIELDS <= ss.COLLECTION_MEMBER_KEYS
+
+
+def test_no_global_field_declares_a_default_in_the_catalog():
+    """One home per value. A global default belongs in config.toml.DEFAULT, which the loader
+    reads; a `default=` here would be a second opinion that only the settings page consults,
+    so the page could say 180 while ingest used 90 and nothing would notice."""
+    strays = [f.dotted for f in ss.FIELDS
+              if f.scope == ss.GLOBAL and f.default is not None]
+    assert not strays, (f"{strays} declare a default in the catalog — move the value to "
+                        f"config.toml.DEFAULT")
+
+
+def test_every_shipped_default_is_a_catalogued_global_key():
+    """A typo in config.toml.DEFAULT would otherwise be a key the loader faithfully overlays
+    and nothing ever reads."""
+    shipped = load_shipped_defaults(_ROOT)
+    catalogued = {f.dotted for f in ss.FIELDS if f.scope == ss.GLOBAL}
+    present = {f"{stanza}.{key}" for stanza, body in shipped.items() for key in body}
+    assert present <= catalogued, f"not in the catalog: {sorted(present - catalogued)}"
+
+
+def _keys_mentioned(path: Path) -> set[str]:
+    """Leaf key names a file assigns, commented-out lines included.
+
+    Deliberately NOT `_documented_keys`: that one drops anything in COLLECTION_MEMBER_KEYS,
+    which is right for the examples (where `reset_on_change` and `fuzzy_dedup` also appear
+    as per-task keys under `[[tasks]]`) and wrong here — config.toml.DEFAULT holds no
+    collections at all, so those two are unambiguously the global settings, and filtering
+    them would quietly exempt them from the check.
+    """
+    keys = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip().lstrip("#").strip()
+        if m := _ASSIGNMENT_RE.match(stripped):
+            keys.add(m["key"])
+    return keys
+
+
+def test_every_global_key_appears_in_the_shipped_file():
+    """Live if it has a default, commented out if it hasn't — either way the file answers
+    "what can I configure?", and a new key can't quietly skip it."""
+    documented = _keys_mentioned(_ROOT / "config.toml.DEFAULT")
+    missing = {f.key for f in ss.FIELDS if f.scope == ss.GLOBAL} - documented
+    assert not missing, (f"config.toml.DEFAULT never mentions {sorted(missing)} — add the "
+                         f"value, or a commented-out line saying what unset means")
+
+
+def test_the_function_signature_defaults_match_the_shipped_file():
+    """The one deliberate second copy, held honest.
+
+    DEFAULT_MODEL/DEFAULT_EFFORT/_TITLE_WORD_GATE are Python signature defaults — "what this
+    function does if you tell it nothing" — which keeps viability.py and reformat.py unit-
+    testable with no config at all, and keeps viability.py importable in isolation for
+    tools/compare_scoring.py's git-HEAD trick. Every real caller passes a resolved config
+    value, so these only ever surface in tests; this test is what stops them drifting into a
+    second answer nobody notices.
+    """
+    import ai_config
+    import ingest
+    shipped = load_shipped_defaults(_ROOT)
+    assert ai_config.DEFAULT_MODEL == shipped["ai"]["model"]
+    assert ai_config.DEFAULT_EFFORT == shipped["ai"]["effort"]
+    assert ingest._TITLE_WORD_GATE == shipped["basics"]["fuzzy_title_word_threshold"]
 
 
 # ── 2. Secrets ────────────────────────────────────────────────────────────────
@@ -381,10 +447,27 @@ def test_value_in_falls_back_to_the_deprecated_bare_shape():
     assert ss.value_in({}, "basics.db_path") is None
 
 
-def test_an_unset_field_resolves_to_its_documented_default():
-    r = ss.resolve_field(ss.field_for("basics.auto_ghost_days"), {})
+def test_an_unset_global_field_resolves_to_the_shipped_default():
+    """The default comes from config.toml.DEFAULT now, not from the catalog — so this reads
+    the real shipped file rather than restating 180 here, which would be the fourth copy of
+    a number the whole change exists to have exactly one of."""
+    shipped = load_shipped_defaults(_ROOT)
+    r = ss.resolve_field(ss.field_for("basics.auto_ghost_days"), {}, shipped)
     assert r.is_set is False and r.is_default is True
-    assert r.display == "180"
+    assert r.display == str(shipped["basics"]["auto_ghost_days"])
+
+
+def test_a_global_field_has_no_default_without_the_shipped_file():
+    """Nothing to fall back on: the catalog deliberately no longer carries global defaults,
+    so a caller who forgets to pass them gets "not set" rather than a stale number."""
+    r = ss.resolve_field(ss.field_for("basics.auto_ghost_days"), {})
+    assert r.is_set is False and r.is_default is False
+
+
+def test_an_unset_lens_field_still_resolves_from_the_catalog():
+    """The three lens defaults have no shipped file yet, so they stay in the catalog."""
+    r = ss.resolve_field(ss.field_for("viability.auto_skip_confidence"), {})
+    assert r.is_set is False and r.is_default is True and r.display == "low"
 
 
 def test_a_set_field_is_not_marked_default():
@@ -509,6 +592,14 @@ def test_the_page_says_when_the_board_list_is_the_shipped_one(tmp_path, monkeypa
     assert "aggregators.toml.DEFAULT" in html
     assert "Shipped with the app" in html
     assert "Your own copy" not in html
+
+
+def test_the_page_names_the_file_a_default_comes_from(tmp_path, monkeypatch):
+    """`default` used to be a claim this app made about itself; it is a pointer to a file
+    you can open now, which is the difference between "trust me" and "go and look"."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "config.toml.DEFAULT" in html
 
 
 def test_renders_for_a_single_search_config(tmp_path, monkeypatch):

@@ -49,8 +49,22 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
   in both directions, because the failure is silent in the worst way: a setting documented in
   the example but not catalogued simply never appears on the settings page, on a page whose
   entire purpose is "show me what's configured". The reverse check accepts
-  `docs/configuration.md` as a source too — the per-feature `api_key` overrides are
-  deliberately absent from the example.
+  `docs/configuration.md` and `config.toml.DEFAULT` as sources too — the per-feature `api_key`
+  overrides are deliberately absent from the example.
+  - **If the key is global and has a default, the default's one and only home is
+    `config.toml.DEFAULT`** — never a `default=` in the catalog. The catalog carries the
+    *schema* (label, help, kind, choices, advanced); the shipped file carries the *values*,
+    and `config.toml` carries only what the user overrode. A test asserts no `GLOBAL` field
+    declares a `default`, and another asserts every `GLOBAL` key appears in the shipped file
+    (commented out, with the cascade explained, if it genuinely has no default — silence
+    would read as "this key doesn't exist"). The four per-lens fields still carry theirs in
+    code; closing that seam waits on the new-search wizard's starter template.
+  - **The handful of function-signature defaults that remain in code are deliberate**
+    (`ai_config.DEFAULT_MODEL` / `DEFAULT_EFFORT`, `viability._TITLE_WORD_GATE`): they answer
+    "what does this function do if you tell it nothing", which only tests ask, and keeping
+    them as literals is what keeps `viability.py` importable in isolation — `tools/compare_scoring.py`
+    imports a second copy from `git HEAD` and must not acquire a config dependency there.
+    `test_the_function_signature_defaults_match_the_shipped_file` holds them honest.
 - Confirm before committing unless the user has already said to — but "commit" ALWAYS means
   commit-and-push in one step. Never leave a commit sitting local waiting for a separate "push";
   don't ask whether to push.
@@ -59,7 +73,7 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 
 All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they work from cron with an absolute path. Python 3.11+ required (`tomllib`).
 
-**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.example`, `search.toml.example`, `aggregators.toml.DEFAULT`, `model_pricing.json`) and `pytest.ini`.
+**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.DEFAULT`, `config.toml.example`, `search.toml.example`, `aggregators.toml.DEFAULT`, `model_pricing.json`) and `pytest.ini`.
 
 - **Don't move `ingest.sh` or `rescore_viability.sh`** — the user's crontab calls them by absolute path, so a move breaks ingestion silently at 1am with no symptom but missing jobs.
 - **Modules are imported flat everywhere** (`import config`, not `from lib import config`), so a module has ONE identity no matter which entry point loaded it. What makes that work: a script *inside* `lib/` gets `lib/` on `sys.path` for free, because Python puts the script's own directory there — so `ingest.sh` just runs `python3 lib/ingest.py`. An entry point *outside* `lib/` doesn't, so `run_app.sh` (where the `flask` CLI is the entry point) and the `tools/` wrappers export `PYTHONPATH=<repo>/lib`. `pytest.ini` lists `. lib tools` for the same reason. Don't "fix" this into `from lib import …` without rewriting every import and both `__file__`-relative paths below.
@@ -76,6 +90,9 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
                              # to aggregators.toml (or move an inline [[aggregators]] block out of
                              # config.toml). Yours then IS the whole list. Exits.
 ./ingest.sh --dropaggregators # the reverse: delete an inline block and ride the shipped list
+./ingest.sh --trimdefaults   # strip keys from config.toml whose value already equals the shipped
+                             # default, reporting each one (backs up to config.toml.backup first,
+                             # verify-before-write). Optional cleanup; exits.
 ./ingest.sh --splitlenses <id> [--lens-name NAME]   # one-time: move a pre-split config's
                              # [viability]/[[tasks]]/[labels] into searches/<id>.toml and
                              # adopt the existing rows onto it. Verifies, then exits.
@@ -102,6 +119,7 @@ Typical cron line chains ingest then rescore:
 
 | File | Role |
 |------|------|
+| `config.toml.DEFAULT` | Every shipped **default** for the system tier, tracked and read directly by the loader; `config.toml` is laid over it per key (two-level, so a partial `[ai]` can't wipe its siblings). Hand-written and canonical — there is no copy of these values in the code to drift from. Its absence is a hard `ConfigError` naming the file, since it ships. Deleting a key from `config.toml` is how you reset one. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
 | `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
@@ -132,7 +150,7 @@ Typical cron line chains ingest then rescore:
 - Schema changes happen in `app.py:_migrate()` (idempotent `ALTER TABLE` guards), run on app start. There are no migration files. A **shared helper `ingest.ensure_job_search_state()`** creates the `job_search_state` table + one-time backfill; it's called from all three migration paths (`ingest.open_db`, `app._migrate`, `rescore_viability.open_db`).
 - **Per-lens state lives in `job_search_state(job_id, search_id, …)`** — status, viability (+reason/factors/hash/needs_rescored), the `salary_min_actual`/`salary_max_actual`/`salary_currency_actual`/`geo_fit_actual` overrides, `applied_at`, and per-lens `history`. A row's existence IS the job's membership in that search. Most override columns have a **dormant** twin on `jobs` (kept for rollback, migrated once to `__default__`); nothing reads them (a poison test guards this). `salary_currency_actual` is the exception — it's a newer field with **no** `jobs` counterpart (a plain nullable column, NULL ⇒ use the feed's shared `jobs.salary_currency`), so don't look for a dormant `jobs.salary_currency_actual`. Shared, objective posting facts stay on `jobs`: notes, attachments, `salary_currency` (the feed currency), `description_actual`, `company_actual`, `title_actual`, `work_arrangement_actual`.
 - **Spend ledger — every billed AI call must go through `spend.record_usage`** (feature, model, usage, `search_id`, `job_id`), and every ingested Apify run through `spend.record_apify_run`. They're what the stats "All lenses" tab and the cost-per-application figures read; spend that skips them is silently uncounted. Record AI usage even when the reply is unusable (`score_job`/`assess_location_fit`/`reformat_description` return it on those paths because the call was billed); don't record cache hits. Neither commits — the caller's existing commit covers it. The table is created by `ensure_spend_ledger` in all three migration paths (it also migrates the pre-Apify `ai_usage` table by copy-then-drop, since a live app may already have made the new one) and is part of `ingest.SCHEMA`. `compare_scoring.py` is deliberately not recorded. **Never backfill historical Apify runs**: those jobs have no AI cost recorded, so loading them with scraping cost would skew every cost-per-job figure.
-- `config.toml` is gitignored; `config.toml.example` is the tracked template. `docs/configuration.md` documents every key.
+- `config.toml` is gitignored and holds **only what you overrode**; `config.toml.DEFAULT` (tracked) holds the shipped values and `config.toml.example` is the starter for the keys nobody can default for you (credentials, the `[[searches]]` manifest). `docs/configuration.md` documents every key.
 - **Two tracked templates, because there are two config TIERS, and each documents the keys it
   holds.** `config.toml.example` is the system file (`[basics]`, `[ai]`, `[descriptions]`,
   `[company_aliases]`, `[[aggregators]]`, a live `[[searches]]`); `search.toml.example` is a

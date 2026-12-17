@@ -1,0 +1,139 @@
+#  ─────────────────────────────────────────────────────────────────────────────
+#  config.toml.DEFAULT — every shipped default, in one place
+#
+#  THIS FILE SHIPS WITH THE APP AND IS TRACKED IN GIT. It is the source of truth for
+#  what each setting is when you haven't said otherwise: the app reads it, overlays
+#  your `config.toml` on top key by key, and uses the result.
+#
+#  So `config.toml` only needs the handful of things you actually changed — your
+#  credentials, and wherever you disagree with a value below. Everything you leave out
+#  comes from here, which means a default we improve later reaches you on a `git pull`
+#  instead of being frozen at whatever the template said the day you copied it.
+#
+#  DON'T EDIT THIS FILE. Not because anything stops you, but because a pull will
+#  conflict with your edit and the usual way out of that conflict silently throws it
+#  away. Put the value in `config.toml` instead — that is exactly what it is for, and
+#  it always wins over this file.
+#
+#  To go back to a shipped default, DELETE the key from `config.toml`. An empty
+#  config.toml is a valid config.toml (give or take your API tokens).
+#
+#  `./ingest.sh --trimdefaults` removes anything from your config.toml that merely
+#  restates a value below, and tells you what it removed.
+#
+#  Keys that are COMMENTED OUT have no default: they're unset until you set them, and
+#  the comment says what happens meanwhile. They're listed anyway so this file answers
+#  "what can I configure?" and not just "what is it set to?".
+#
+#  The suffix is `.toml.DEFAULT` rather than `.toml` on purpose: .gitignore blanket-
+#  ignores `*.toml` so no personal config can ever be staged by accident, and this file
+#  has to be tracked. Naming it out of the way of that glob beats poking a hole in it.
+#
+#  Per-search settings are NOT here. A lens file is all your own content — what job you
+#  want, which feeds, which labels — and nothing shipped can have an opinion about it.
+#  See `search.toml.example`.
+#  ─────────────────────────────────────────────────────────────────────────────
+
+[basics]
+
+# Apify API token — the key that lets this app download job postings from Apify.
+# Without it no new jobs arrive. Find it in Apify under Settings → Integrations →
+# API tokens. REQUIRED; there is no default.
+# api_token = "apify_api_…"
+
+# Apify username — your Apify account name, used to address the scraping tasks you set
+# up there. REQUIRED; there is no default.
+# username = "yourname"
+
+# Database file — where every job, note and attachment record is stored. Changing this
+# needs the app restarted; it is holding the current file open. Relative paths resolve
+# from wherever the app was started, so an absolute path is usually what you want.
+db_path = "jobs.db"
+
+# Attachments folder — where files you attach to a job are saved. Changing this needs
+# the app restarted. Back it up alongside the database; the two belong together.
+uploads_dir = "uploads"
+
+# Give up on silent applications — when on, an application with no reply after
+# auto_ghost_days is moved to "ghosted" on its own. Only applications are affected,
+# never an interview.
+auto_ghost = false
+
+# Days before giving up — how long to wait for a reply before marking an application
+# ghosted. Ignored unless auto_ghost is on.
+auto_ghost_days = 180
+
+# Re-surface edited postings — when an employer edits a posting you had already set
+# aside, put it back in the new pile so you look again.
+reset_on_change = true
+
+# Copies inherit your decision — when the same job turns up again from another source,
+# give the new copy the status you already set instead of starting it as new.
+inherit_canonical_status = true
+
+# Group near-duplicate postings — recognise the same job posted twice (on LinkedIn and
+# on the employer's own site, say) and show them as one row.
+fuzzy_dedup = true
+
+# Description similarity needed — how alike two descriptions must be, 0 to 1, to count
+# as the same job. Higher is stricter. These four thresholds are tuned together against
+# real data; change one at a time and check what it does to your own backlog.
+fuzzy_desc_threshold = 0.85
+
+# Title similarity needed — how alike two job titles must be, letter by letter, before
+# their descriptions are even compared.
+fuzzy_title_threshold = 0.6
+
+# Title word overlap needed — how much of two titles' wording must match. Stops roles
+# that merely end the same way ("… Project Manager") from being merged.
+fuzzy_title_word_threshold = 0.6
+
+# Trust job reference numbers — when two titles carry different requisition numbers,
+# treat them as different jobs even if the text matches.
+fuzzy_title_id_gate = true
+
+
+[ai]
+
+# Anthropic API key — for the AI features: scoring how well a job fits you, and tidying
+# up job descriptions. Leave it unset to turn both off; everything else still works.
+# No default, and no harm in never setting one.
+# api_key = "sk-ant-…"
+
+# Default AI model — which Claude model the AI features use unless a feature overrides
+# it. Cheaper models cost less per job but judge less well. Every model you configure
+# must be priced in model_pricing.json, or the app refuses to start rather than bill
+# you at $0 and lose the record.
+model = "claude-haiku-5-5"
+
+# Default thinking effort — how hard the model thinks before answering. Only applies to
+# models that support it; more effort costs more. One of: low, medium, high, xhigh, max.
+effort = "medium"
+
+
+[descriptions]
+
+# Tidy up job descriptions — when on, each new posting's description is reformatted
+# into clean, readable text as it arrives. Wording is never changed, only the
+# formatting, and the result is checked against the original before it is kept.
+use_ai_on_descriptions = false
+
+# Model used for tidying — unset, this inherits [ai].model. This is high-volume,
+# low-judgement work, so the cheapest model is the right choice.
+# model = "claude-haiku-5-5"
+
+# Thinking effort for tidying. Set LIVE rather than inheriting [ai].effort, because this
+# is the one feature where thinking buys nothing: the model is only re-formatting text it
+# was handed, and the result is checked against the original and thrown away if the content
+# moved — there is no judgement to exercise. Inheriting would also mean that raising the
+# effort you spend on *scoring* silently raised this, on the highest-volume call the app
+# makes (one per posting ingested).
+#
+# Lowering effort is the ONLY way to get less thinking out of a model that thinks by
+# default — Haiku 5.5 reasons at medium unless told otherwise, and asking it not to in the
+# prompt does nothing. Thinking bills as output tokens, so it lands straight on the bill.
+# Ignored by non-reasoning models (Haiku 4.5 and older), which get temperature=0 instead.
+effort = "low"
+
+# Anthropic key for tidying — unset, this inherits [ai].api_key. Rarely needed.
+# api_key = "sk-ant-…"

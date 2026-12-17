@@ -27,7 +27,8 @@ import requests
 
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
 from config import (ConfigError, drop_inline_aggregators, fork_aggregators,
-                    load_config, migrate_config_to_basics, split_lenses)
+                    load_config, migrate_config_to_basics, split_lenses,
+                    trim_defaults)
 
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        describe_pricing_overrides,
@@ -2137,6 +2138,10 @@ def main() -> None:
                              "[[aggregators]] block from config.toml and take the shipped list "
                              "instead, so boards added upstream reach you. Refuses if anything "
                              "would be lost. Exits after.")
+    parser.add_argument("--trimdefaults", action="store_true",
+                        help="Remove settings from config.toml that merely restate the shipped "
+                             "config.toml.DEFAULT, so you inherit later improvements to them. "
+                             "Reports every key removed; saves config.toml.backup. Exits after.")
     parser.add_argument("--seed", metavar="SEARCH_ID",
                         help="Mark all current runs of SEARCH_ID's tasks as already-seen (no ingest), "
                              "so a newly added search starts fresh from now instead of backfilling the "
@@ -2170,6 +2175,11 @@ def main() -> None:
 
     if args.dropaggregators:
         changed, msg = drop_inline_aggregators(args.config)
+        print(msg)
+        sys.exit(0 if changed else 1)
+
+    if args.trimdefaults:
+        changed, msg = trim_defaults(args.config)
         print(msg)
         sys.exit(0 if changed else 1)
 
@@ -2223,15 +2233,15 @@ def main() -> None:
               "Runs created after this ingest normally.")
         sys.exit(0)
 
-    reset_on_change_global: bool = shared.get("reset_on_change", True)
-    auto_ghost: bool             = shared.get("auto_ghost", False)
-    auto_ghost_days: int         = shared.get("auto_ghost_days", 180)
-    fuzzy_dedup_global: bool     = shared.get("fuzzy_dedup", True)
-    fuzzy_desc_threshold: float = shared.get("fuzzy_desc_threshold", 0.85)
-    fuzzy_title_threshold: float = shared.get("fuzzy_title_threshold", 0.6)
-    fuzzy_title_word_threshold: float = shared.get("fuzzy_title_word_threshold", _TITLE_WORD_GATE)
-    fuzzy_title_id_gate: bool = shared.get("fuzzy_title_id_gate", True)
-    inherit_canonical_status: bool = shared.get("inherit_canonical_status", True)
+    reset_on_change_global: bool = shared["reset_on_change"]
+    auto_ghost: bool             = shared["auto_ghost"]
+    auto_ghost_days: int         = shared["auto_ghost_days"]
+    fuzzy_dedup_global: bool     = shared["fuzzy_dedup"]
+    fuzzy_desc_threshold: float = shared["fuzzy_desc_threshold"]
+    fuzzy_title_threshold: float = shared["fuzzy_title_threshold"]
+    fuzzy_title_word_threshold: float = shared["fuzzy_title_word_threshold"]
+    fuzzy_title_id_gate: bool = shared["fuzzy_title_id_gate"]
+    inherit_canonical_status: bool = shared["inherit_canonical_status"]
     # Case-insensitive variant→canonical company-name map (empty if [company_aliases] unset).
     company_alias_map = build_company_alias_map(shared.get("company_aliases"))
     # Inputs to viability.canonical_rank, resolved once per run. The aggregator list is

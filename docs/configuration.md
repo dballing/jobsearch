@@ -4,17 +4,53 @@ Configuration lives in **two kinds of file**, split by question:
 
 | File | Answers | Stanzas |
 |------|---------|---------|
-| `config.toml` | *How does the system work?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[searches]]` |
+| `config.toml` | *What did **you** change?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[searches]]` |
 | `searches/<id>.toml` | *How does **this** search work?* | `[viability]`, `[[tasks]]`, `[labels]` |
-| `aggregators.toml.DEFAULT` | *Which job boards hide the employer?* | `[[aggregators]]` — **shipped with the app**, tracked in git, read automatically |
+| `config.toml.DEFAULT` | *What is everything set to otherwise?* | every global default — **shipped with the app**, tracked in git, read automatically |
+| `aggregators.toml.DEFAULT` | *Which job boards hide the employer?* | `[[aggregators]]` — shipped the same way |
 
-The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The third needs no copying: it ships ready to use, and `git pull` is how a newly-added board reaches you. See [Aggregators](#aggregators-that-hide-the-employer-aggregators) to make it yours instead.
+The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The two `.DEFAULT` files need no copying: they ship ready to use, and `git pull` is how an improved default — or a newly-added job board — reaches an install that already exists.
+
+**`config.toml` only needs what you changed.** The app reads `config.toml.DEFAULT` and lays your file over it, key by key, so every setting you leave out has a working value. See [Defaults and overrides](#defaults-and-overrides).
 
 The split is **enforced in both directions**, as a hard startup error rather than a silent merge: a `[viability]` stanza in `config.toml` is an error, and a `[basics]` stanza in a search file is too. Shared settings are *inherited*, not copied — a search file never restates `[basics]` or `[ai]`, but the search still uses them.
 
 **Every search lives in its own file, including the first.** A single-search install is the multi-search case with one `[[searches]]` entry, not a separate shape. (Earlier versions let one search keep everything inline in `config.toml`; see [Migrating a pre-split config](#migrating-a-pre-split-config).)
 
 **Live reload.** The running web app re-reads `config.toml` (and any per-search files) whenever you save an edit — changes take effect on the **next request**, no restart needed. This covers everything display- and scoring-related: search names, labels, viability prompts, feeds, aliases, AI settings. A half-saved or malformed file is ignored (the app keeps serving the last good config and picks up your fix automatically once it parses). **Two exceptions need a restart:** `db_path` and `uploads_dir` — they bind the running process to an open database and attachment directory that can't be swapped mid-flight. Edit one of those and the app shows a **sticky banner** telling you to restart; the banner clears itself once you do (or once you revert the value). Batch tools (`ingest.sh`, `rescore_viability.sh`) read the config fresh on every run, so reload doesn't apply to them.
+
+## Defaults and overrides
+
+Every global setting has a shipped value, and they all live in one tracked file,
+`config.toml.DEFAULT`. The app reads it, lays your `config.toml` over it key by key, and uses
+the result. So:
+
+- **`config.toml` only needs the things you changed** — your credentials, your searches, and
+  wherever you disagree. An otherwise-empty `config.toml` is a valid one.
+- **To go back to a shipped value, delete the key.** That is the whole mechanism; there is no
+  "reset" syntax to learn.
+- **An improved default reaches you on a `git pull`**, instead of being frozen at whatever the
+  template said the day you copied it.
+
+Two levels of merging, which matters for tables: setting `[ai].model` does **not** wipe the
+shipped `[ai].effort`. Collections (`[company_aliases]`, `[[searches]]`, and everything in a
+search file) are never merged — they're your data, so they aren't in the defaults file at all.
+
+**Don't edit `config.toml.DEFAULT`.** Nothing stops you, but a pull will conflict with your
+edit and the usual way out of that conflict throws it away. Put the value in `config.toml`,
+which always wins.
+
+```bash
+./ingest.sh --trimdefaults    # remove anything from config.toml that restates a default
+```
+
+It reports every key it removes and saves `config.toml.backup` first. Worth knowing what the
+removal means: afterwards, "I deliberately chose this value" and "I never touched it" are the
+same file, so a value you meant to **pin** should be re-added — a pinned value won't change
+when the shipped default does.
+
+If `config.toml.DEFAULT` is missing, the app refuses to start rather than guessing. It ships
+with the code; restore it with `git checkout config.toml.DEFAULT`.
 
 ## Seeing your current configuration
 
@@ -521,14 +557,14 @@ Optional. At ingest time, hand each job description to the model and store a cle
 [descriptions]
 use_ai_on_descriptions = true
 # model = "claude-haiku-5-5"   # optional: override [ai].model for reformatting
-# effort = "low"               # optional: effort if `model` is a reasoning model
+# effort = "low"               # shipped at "low"; raise it only to experiment
 ```
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `use_ai_on_descriptions` | `false` | Enable AI reformatting at ingest. |
 | `api_key` / `model` | *(from `[ai]`)* | Optional per-feature overrides. |
-| `effort` | *(from `[ai]`)* | Thinking effort, applied only if `model` is a reasoning model — which the default (Haiku 5.5) is. Keep it `low`: a faithful reformat is trivial, and on this model lowering effort is the only way to get less thinking (asking in the prompt doesn't work). Haiku 4.5 and older ignore it and reformat at `temperature=0` instead. |
+| `effort` | `"low"` | Thinking effort, applied only if `model` is a reasoning model — which the default (Haiku 5.5) is. **The one AI key that does NOT inherit from `[ai]`**: `config.toml.DEFAULT` ships it live at `low`, so raising the effort you spend on *scoring* can't silently raise it here, on the highest-volume call the app makes (one per posting ingested). Thinking buys nothing in a reformat — the model only re-formats text it was handed, and the result is discarded if the content moved — and on this model lowering effort is the only way to get less of it (asking in the prompt doesn't work). Haiku 4.5 and older ignore it and reformat at `temperature=0` instead. |
 
 Notes:
 - **Scope:** only new jobs and jobs whose description changed are formatted (no

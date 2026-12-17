@@ -139,6 +139,7 @@ def test_source_files_and_adopter(tmp_path):
     cfg = load_config(_multi(tmp_path))
     assert cfg.source_files == [
         tmp_path / "config.toml",
+        tmp_path / "config.toml.DEFAULT",   # watched too: editing a default is a live change
         tmp_path / "searches" / "tpm.toml",
         tmp_path / "searches" / "dir.toml",
     ]

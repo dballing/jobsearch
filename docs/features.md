@@ -338,8 +338,11 @@ What it covers:
   hand-written into one person's config. The card says which file the list came from, and
   warns you when it's your own fork (which is why upstream boards would stop arriving).
 
-A value the file doesn't mention shows its built-in default, marked `default`, rather than
+A value your file doesn't mention shows the shipped default, marked `default`, rather than
 appearing blank — so "I never set this" and "this is set to nothing" are distinguishable.
+That badge names a real file you can open: global defaults live in `config.toml.DEFAULT`,
+which ships with the app and which `config.toml` is laid over. See
+[Configuration → Defaults and overrides](configuration.md#defaults-and-overrides).
 
 The settings catalog lives in `lib/settings_schema.py`; a test keeps it in step with
 `config.toml.example` and `search.toml.example`, so a newly added setting can't silently go

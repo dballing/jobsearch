@@ -22,7 +22,8 @@
        text-body-secondary both follow the theme. "not set" stays quieter than the solid
        "default" badge on purpose: `default` means a real value is in effect, `not set`
        means nothing is. #}
-    {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal">default</span>
+    {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal"
+           title="Not set in your config — this value comes from {{ defaults_file or 'the built-in defaults' }}">default</span>
     {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
     <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
     <div class="text-muted" style="font-size:.75em">
@@ -213,6 +214,11 @@
     <p class="small text-muted">
       These are plain text files. You can edit them by hand in any text editor — this page
       and the files are two views of the same thing.
+      {% if defaults_file %}
+      Anything marked <span class="badge text-bg-secondary fw-normal">default</span> isn't in
+      your file at all: it comes from <span class="font-monospace">{{ defaults_file }}</span>,
+      which ships with the app. Set it here to override it; delete it again to go back.
+      {% endif %}
     </p>
 
     {# The shared tab renders its sections in two passes, split on `advanced`, with the

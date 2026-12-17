@@ -102,6 +102,20 @@ SEARCH_STANZAS = frozenset({"viability", "tasks", "labels"})
 AGGREGATORS_SHIPPED = "aggregators.toml.DEFAULT"
 AGGREGATORS_LOCAL = "aggregators.toml"
 
+# Every shipped default, in one tracked file that the loader READS — so `config.toml` holds
+# only what you changed, and a default we improve later reaches an existing install on a
+# pull instead of being frozen at whatever the template said the day it was copied.
+#
+# It is the source of truth, not a rendering of one: there is deliberately no second copy in
+# the code to disagree with it. That is what makes "the file differs from the default in the
+# code" a sentence nobody can say — the failure mode of the obvious alternative (generate
+# this from a table in Python, then also read it) where a hand-edit silently wins until a
+# pull reverts it. `config.toml` is the escape hatch, so no fork mechanism is needed here.
+#
+# `.toml.DEFAULT` for the same reason as the aggregator file: `.gitignore` blanket-ignores
+# `*.toml` to keep personal config out of the repo, and this must be tracked.
+DEFAULTS_SHIPPED = "config.toml.DEFAULT"
+
 
 class ConfigError(Exception):
     """A malformed or contradictory configuration: a bad ``[[searches]]`` entry, a search
@@ -264,6 +278,62 @@ def parse_aggregators(raw: object, where: str) -> tuple[Aggregator, ...]:
     return tuple(aggs)
 
 
+def defaults_path_for(config_dir) -> Path:
+    """Where the shipped defaults live for a config in ``config_dir``.
+
+    Beside the config file, not resolved from ``__file__``, for the same reason as
+    :func:`aggregator_sources`: it is configuration, so it sits with the configuration — and
+    a throwaway config in a tmp dir then gets exactly the defaults it declares instead of
+    quietly inheriting the repo's.
+    """
+    return Path(config_dir) / DEFAULTS_SHIPPED
+
+
+def load_shipped_defaults(config_dir) -> dict:
+    """Parse ``config.toml.DEFAULT``. Missing or malformed is a hard error.
+
+    Deliberately not fail-soft. This file ships with the app, so its absence means a broken
+    checkout, and carrying on would mean every unset key silently reverting to whatever each
+    call site happened to pass as a fallback — which is precisely the scattered-defaults
+    situation this file exists to end. One loud check here replaces thirteen quiet ones.
+    """
+    path = defaults_path_for(config_dir)
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise ConfigError(
+            f"{path}: missing. This file ships with the app and holds every default; "
+            f"restore it with `git checkout {DEFAULTS_SHIPPED}`.") from e
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: not valid TOML — {e}") from e
+    except OSError as e:
+        raise ConfigError(f"{path}: could not be read ({e}).") from e
+
+
+def overlay_defaults(defaults: dict, user: dict) -> dict:
+    """``defaults`` with ``user`` laid over it, one level into each table. Pure.
+
+    Two levels, not a shallow ``{**defaults, **user}``: ``[ai]`` arrives as a nested dict, so
+    a shallow merge would let someone who set only ``ai.model`` wipe the shipped
+    ``ai.effort`` — a config error that reads as "the model I asked for, thinking at an
+    effort nobody chose".
+
+    Only keys the defaults file mentions can be overlaid, which is what keeps collections
+    safe without a guard: ``[company_aliases]`` and ``[[searches]]`` are the user's own data
+    and simply aren't in that file. That is the aggregator lesson (a per-key overlay cannot
+    express *deleting* a list entry) handled by construction rather than by a check someone
+    can later forget.
+    """
+    out = dict(user)
+    for key, dval in defaults.items():
+        uval = user.get(key)
+        if isinstance(dval, dict) and isinstance(uval, dict):
+            out[key] = {**dval, **uval}
+        elif key not in user:
+            out[key] = dval
+    return out
+
+
 def aggregator_sources(config_dir) -> tuple[Path, Path]:
     """``(your fork, the shipped defaults)`` for a config living in ``config_dir``.
 
@@ -332,6 +402,10 @@ class AppConfig:
     # aggregators). The settings page says so out loud, because "forked" is a state you can
     # forget you are in — and being in it is why a board someone else can see is missing here.
     aggregators_path: "Path | None" = None
+    # The raw parse of config.toml.DEFAULT. `shared` already has it overlaid; the settings
+    # page needs it SEPARATELY, to say which file each value came from — the same
+    # file-says/app-uses split as raw_canonical vs shared, for the same reason.
+    shipped_defaults: dict = field(default_factory=dict)
     # Files that do NOT exist but whose APPEARANCE would change the config — today just the
     # aggregator fork. mtime watching can't see this: creating a file changes no existing
     # file's timestamp, so `--forkaggregators` followed by an edit would sit there doing
@@ -347,11 +421,11 @@ class AppConfig:
 
     @property
     def db_path(self) -> str:
-        return self.shared.get("db_path", "jobs.db")
+        return self.shared["db_path"]
 
     @property
     def uploads_dir(self) -> str:
-        return self.shared.get("uploads_dir", "uploads")
+        return self.shared["uploads_dir"]
 
     @property
     def api_token(self) -> str | None:
@@ -498,9 +572,17 @@ def load_config(path) -> AppConfig:
     with open(path, "rb") as f:
         canonical = tomllib.load(f)
 
-    shared = _flatten_basics(canonical, path)
+    # The shipped defaults, with the user's file laid over them. Done here, once, rather than
+    # as a fallback at each read site: `shared` is what every caller sees, so after this line
+    # a catalogued key is always present and `.get(key, <literal>)` stops being a thing
+    # anyone needs to write (or keep in agreement with anyone else's copy).
+    shipped_defaults = load_shipped_defaults(path.parent)
+    shared = overlay_defaults(_flatten_basics(shipped_defaults, path),
+                              _flatten_basics(canonical, path))
     manifest = canonical.get("searches")
-    source_files = [path]
+    # Watched like any other config file, so editing a default takes effect on the next
+    # request. It always exists — load_shipped_defaults would have raised otherwise.
+    source_files = [path, defaults_path_for(path.parent)]
 
     # A search stanza in the system file is the old single-file shape (or a hand-edit toward
     # it). Named explicitly rather than reported as "no [[searches]]", because the fix is a
@@ -605,7 +687,8 @@ def load_config(path) -> AppConfig:
     return AppConfig(searches=searches, shared=shared, source_files=source_files,
                      aliases_path=path, label_names=_build_label_names(searches),
                      aggregators=aggregators, aggregators_path=agg_path,
-                     absent_watch=absent_watch, raw_canonical=canonical)
+                     absent_watch=absent_watch, raw_canonical=canonical,
+                     shipped_defaults=shipped_defaults)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────
@@ -984,3 +1067,101 @@ def fork_aggregators(config_path) -> tuple[bool, str]:
                   f"{local}. That file is now the whole list — the shipped "
                   f"{shipped.name} is no longer read, so boards added upstream won't "
                   f"reach you until you merge them in.")
+
+
+# ── --trimdefaults migrator ──────────────────────────────────────────────────────────────
+
+# A `key = value` assignment at the start of a line (any indent). Used to delete whole lines
+# from a config, so it deliberately does NOT match a commented-out one: a `#` line is the
+# user's note about a setting, not the setting.
+_ASSIGN_RE = re.compile(r"^\s*(?P<key>[A-Za-z0-9_-]+)\s*=")
+
+
+def _strip_keys(text: str, keys: set[tuple[str, str]], nl: str) -> str:
+    """Delete the lines assigning ``keys`` (as ``(stanza, key)`` pairs) from a TOML file.
+
+    Line-wise, tracking the current table header, because the alternative — parse, mutate,
+    re-emit — would delete every comment in the file, and in this project the comments ARE
+    the documentation. A blank line left where the assignment was is harmless; a comment
+    above it is the user's and stays.
+    """
+    out, stanza = [], ""
+    for line in text.splitlines(keepends=True):
+        if m := _HEADER_RE.match(line):
+            stanza = m.group("name").split(".")[0]
+        elif (a := _ASSIGN_RE.match(line)) and (stanza, a.group("key")) in keys:
+            continue
+        out.append(line)
+    return "".join(out).rstrip() + nl
+
+
+def trim_defaults(config_path) -> tuple[bool, str]:
+    """Remove keys from ``config.toml`` that merely restate the shipped default.
+
+    Returns ``(changed, message)``. The message names every key removed and its value,
+    because the removal **reinterprets** it: afterwards "I deliberately chose this" and "I
+    never touched it" are the same file, and a value you meant to pin needs re-adding on
+    purpose. That is the intended trade — it is how a later improvement to a default reaches
+    you — but it should never happen silently.
+
+    Verify-before-write, the same stance as :func:`split_lenses` and
+    :func:`drop_inline_aggregators`: the result must re-parse and must produce a byte-equal
+    effective config, or nothing is written. A backup goes to ``config.toml.backup`` first —
+    `.backup` is gitignored, whereas the obvious `.bak` is **not**, and this file holds API
+    tokens.
+    """
+    config_path = Path(config_path)
+    original = config_path.read_text(encoding="utf-8")
+    parsed = tomllib.loads(original)
+    shipped = load_shipped_defaults(config_path.parent)
+
+    # Only ever (stanza, key) pairs the shipped file itself declares — so a collection, or
+    # anything else the defaults have no opinion about, is unreachable from here.
+    flat_user = _flatten_basics(parsed, config_path)
+    redundant: dict[tuple[str, str], object] = {}
+    for stanza, body in shipped.items():
+        if not isinstance(body, dict):
+            continue
+        for key, dval in body.items():
+            uval = (flat_user.get(key) if stanza == "basics"
+                    else (flat_user.get(stanza) or {}).get(key))
+            if uval is not None and uval == dval:
+                redundant[(stanza, key)] = uval
+    if not redundant:
+        return False, (f"{config_path.name}: nothing to trim — every setting in it either "
+                       f"differs from the shipped default or has none.")
+
+    nl = "\r\n" if original.startswith("\r\n") or "\r\n" in original[:200] else "\n"
+    trimmed = _strip_keys(original, set(redundant), nl)
+
+    before = overlay_defaults(_flatten_basics(shipped, config_path),
+                              _flatten_basics(parsed, config_path))
+    try:
+        after_parsed = tomllib.loads(trimmed)
+    except tomllib.TOMLDecodeError as e:
+        return False, f"{config_path}: refused — the result would not parse as TOML ({e})."
+    after = overlay_defaults(_flatten_basics(shipped, config_path),
+                             _flatten_basics(after_parsed, config_path))
+    if after != before:
+        lost = sorted(set(before) - set(after))
+        altered = sorted(k for k in set(before) & set(after) if before[k] != after[k])
+        return False, (f"{config_path}: refused — trimming would change the effective config "
+                       f"(lost: {lost or 'none'}; altered: {altered or 'none'}).")
+
+    backup = config_path.with_name(config_path.name + ".backup")
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    try:
+        backup.write_text(original, encoding="utf-8")
+        tmp.write_text(trimmed, encoding="utf-8")
+        os.replace(tmp, config_path)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False, f"{config_path}: could not write ({e}); nothing was changed."
+
+    lines = "\n".join(f"  {s}.{k} = {v!r}" for (s, k), v in sorted(redundant.items()))
+    return True, (
+        f"Removed {len(redundant)} key(s) from {config_path.name} now covered by "
+        f"{DEFAULTS_SHIPPED}:\n{lines}\n"
+        f"Re-add any you meant to PIN — a pinned value won't change when the shipped default "
+        f"does. Previous file saved as {backup.name}.")

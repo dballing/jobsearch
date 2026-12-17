@@ -187,8 +187,9 @@ jobsearch/
 │   ├── reprice.py/.sh          # recompute historical ledger costs from the pricing timeline
 │   ├── preview_resume.sh       # print a resume exactly as the scorer will see it
 │   └── make_screenshot.sh      # regenerate docs/screenshot.png from the mock golden (headless Chrome)
-├── config.toml              # your local system config (gitignored)
-├── config.toml.example      # template for it
+├── config.toml              # your local system config — only what you changed (gitignored)
+├── config.toml.DEFAULT      # every shipped default, read by the app; yours is laid over it
+├── config.toml.example      # starter for the keys you must supply
 ├── search.toml.example      # template for a per-search file (searches/ is gitignored)
 ├── aggregators.toml.DEFAULT # the shipped job-board list, read directly (fork: aggregators.toml)
 ├── searches/                # one file per job search (gitignored)

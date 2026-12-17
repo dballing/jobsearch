@@ -58,6 +58,10 @@ class Field:
     label: str
     help: str
     kind: str
+    # Only a LENS field may declare one. Every GLOBAL default lives in config.toml.DEFAULT,
+    # which the loader reads — one home per value, so "the catalog says 180 but the file says
+    # 90" is not a state that exists. A test enforces the split in both directions. The three
+    # lens defaults stay here until per-search files get the same treatment.
     default: object = None
     advanced: bool = False
     choices: tuple[str, ...] = ()
@@ -99,12 +103,11 @@ FIELDS: tuple[Field, ...] = (
     Field(("ai", "model"), GLOBAL, "Default AI model",
           "Which Claude model the AI features use unless a feature overrides it. Cheaper "
           "models cost less per job but judge less well.",
-          "text", default="claude-haiku-5-5", doc_anchor="ai-engine-settings-ai"),
+          "text", doc_anchor="ai-engine-settings-ai"),
     Field(("ai", "effort"), GLOBAL, "Default thinking effort",
           "How hard the model thinks before answering. Only applies to models that support "
           "it. More effort costs more.",
-          "choice", default="medium", choices=EFFORT_CHOICES,
-          doc_anchor="ai-engine-settings-ai"),
+          "choice", choices=EFFORT_CHOICES, doc_anchor="ai-engine-settings-ai"),
 
     # ── What you're looking for (per search) ──────────────────────────────────────────
     Field(("viability", "enabled"), LENS, "Score jobs with AI",
@@ -174,14 +177,15 @@ FIELDS: tuple[Field, ...] = (
           "When on, each new posting's description is reformatted into clean, readable text "
           "as it arrives. Wording is never changed — only the formatting — and the result is "
           "checked against the original before it's kept.",
-          "bool", default=False, advanced=True,
-          doc_anchor="ai-description-reformatting-descriptions"),
+          "bool", advanced=True, doc_anchor="ai-description-reformatting-descriptions"),
     Field(("descriptions", "model"), GLOBAL, "Model used for tidying",
           "Overrides the default model for reformatting. This is high-volume, low-judgement "
           "work, so the cheapest model is the right choice.",
           "text", advanced=True, doc_anchor="ai-description-reformatting-descriptions"),
     Field(("descriptions", "effort"), GLOBAL, "Thinking effort for tidying",
-          "Keep this low — reformatting is trivial work and extra thinking is wasted money.",
+          "Ships at low and deliberately does not follow the default thinking level: a "
+          "reformat has no judgement to exercise, and thinking bills as output tokens on "
+          "the most frequent call the app makes.",
           "choice", advanced=True, choices=EFFORT_CHOICES,
           doc_anchor="ai-description-reformatting-descriptions"),
     Field(("descriptions", "api_key"), GLOBAL, "Anthropic key for tidying",
@@ -192,46 +196,46 @@ FIELDS: tuple[Field, ...] = (
     Field(("basics", "db_path"), GLOBAL, "Database file",
           "Where every job, note and attachment record is stored. Changing this needs the "
           "app restarted — it's holding the current file open.",
-          "path", default="jobs.db", advanced=True, doc_anchor="top-level-keys-basics"),
+          "path", advanced=True, doc_anchor="top-level-keys-basics"),
     Field(("basics", "uploads_dir"), GLOBAL, "Attachments folder",
           "Where files you attach to a job are saved. Changing this needs the app restarted. "
           "Back it up alongside the database — the two belong together.",
-          "path", default="uploads", advanced=True, doc_anchor="top-level-keys-basics"),
+          "path", advanced=True, doc_anchor="top-level-keys-basics"),
     Field(("basics", "auto_ghost"), GLOBAL, "Give up on silent applications",
           "When on, an application with no reply after the number of days below is moved to "
           "\"ghosted\" on its own. Only applications are affected — never an interview.",
-          "bool", default=False, advanced=True, doc_anchor="global-keys"),
+          "bool", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "auto_ghost_days"), GLOBAL, "Days before giving up",
           "How long to wait for a reply before marking an application ghosted.",
-          "number", default=180, advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "reset_on_change"), GLOBAL, "Re-surface edited postings",
           "When an employer edits a posting you'd already set aside, put it back in the new "
           "pile so you look again.",
-          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+          "bool", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "inherit_canonical_status"), GLOBAL, "Copies inherit your decision",
           "When the same job turns up again from another source, give the new copy the "
           "status you already set, instead of starting it as new.",
-          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+          "bool", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "fuzzy_dedup"), GLOBAL, "Group near-duplicate postings",
           "Recognise the same job posted twice — on LinkedIn and the employer's own site, "
           "say — and show them as one row.",
-          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+          "bool", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "fuzzy_desc_threshold"), GLOBAL, "Description similarity needed",
           "How alike two descriptions must be (0 to 1) to count as the same job. Higher is "
           "stricter.",
-          "number", default=0.85, advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_threshold"), GLOBAL, "Title similarity needed",
           "How alike two job titles must be, letter by letter, before their descriptions are "
           "even compared.",
-          "number", default=0.6, advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_word_threshold"), GLOBAL, "Title word overlap needed",
           "How much of two titles' wording must match. Stops roles that merely end the same "
           "way from being merged.",
-          "number", default=0.6, advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_id_gate"), GLOBAL, "Trust job reference numbers",
           "When two titles carry different requisition numbers, treat them as different jobs "
           "even if the text matches.",
-          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+          "bool", advanced=True, doc_anchor="global-keys"),
 )
 
 
@@ -382,6 +386,16 @@ def value_in(raw: dict, path: "tuple[str, ...] | str") -> object:
     return None
 
 
+def default_for(f: Field, defaults: dict | None) -> object:
+    """The shipped default for one field: the ``config.toml.DEFAULT`` value if there is one,
+    else the catalog's (lens fields only — see :class:`Field`)."""
+    if defaults is not None:
+        value = value_in(defaults, f.path)
+        if value is not None:
+            return value
+    return f.default
+
+
 def field_for(dotted: str) -> "Field | None":
     """The catalog entry for a dotted path, or None if the key isn't catalogued."""
     return next((f for f in FIELDS if f.dotted == dotted), None)
@@ -463,9 +477,14 @@ class Resolved:
     is_set: bool
     display: str
 
+    # Whether a real value is in effect that the user did not choose. Derived from `display`
+    # rather than from the catalog, because the default now comes from a file this module
+    # does not read — so "is there a default?" is answerable only from what was resolved.
+    has_default: bool = False
+
     @property
     def is_default(self) -> bool:
-        return not self.is_set and self.field.default is not None
+        return not self.is_set and self.has_default
 
 
 def _as_display(value: object) -> str:
@@ -478,23 +497,30 @@ def _as_display(value: object) -> str:
     return str(value)
 
 
-def resolve_field(f: Field, raw: dict) -> Resolved:
-    """Pair a field with the value ``raw`` gives it, falling back to its documented default.
+def resolve_field(f: Field, raw: dict, defaults: dict | None = None) -> Resolved:
+    """Pair a field with the value ``raw`` gives it, falling back to the shipped default.
 
     Falling back here rather than in the template is what lets the page say "180 days
     (default)" for a key the file never mentions — which is most of them, and is the
     difference between a settings page and a dump of the file.
+
+    ``defaults`` is the parsed ``config.toml.DEFAULT`` (``AppConfig.shipped_defaults``), so
+    the page reports what the app will actually use rather than a number this module claims
+    separately. ``Field.default`` is consulted only for the lens fields, which have no
+    shipped file yet; passing nothing is how a caller says "this dict is a lens file".
     """
     value = value_in(raw, f.path)
     is_set = value is not None
-    shown = value if is_set else f.default
+    shown = value if is_set else default_for(f, defaults)
+    has_default = not is_set and shown is not None
     if f.kind == "secret":
         # Never carry the plaintext past this point: `raw` is what a template reaches for
         # when it wants a checkbox state or a list, and a secret has no such use.
-        return Resolved(f, None, is_set, mask_secret(shown))
-    return Resolved(f, shown, is_set, _as_display(shown))
+        return Resolved(f, None, is_set, mask_secret(shown), has_default)
+    return Resolved(f, shown, is_set, _as_display(shown), has_default)
 
 
-def resolve_section(section: Section, raw: dict) -> tuple[Resolved, ...]:
+def resolve_section(section: Section, raw: dict,
+                    defaults: dict | None = None) -> tuple[Resolved, ...]:
     """Every field of a section, resolved against one raw config dict."""
-    return tuple(resolve_field(f, raw) for f in section.fields())
+    return tuple(resolve_field(f, raw, defaults) for f in section.fields())

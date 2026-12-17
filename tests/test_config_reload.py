@@ -16,6 +16,7 @@ These run outside a request, so they never touch the real config.toml or jobs.db
 import os
 from pathlib import Path
 
+import config
 from config import AppConfig, load_config
 
 import app
@@ -48,6 +49,25 @@ def test_compute_drift_skips_env_sourced_field():
     # situation: conftest sets JOBSEARCH_DB.
     cfg = _fake_cfg("moved.db", "uploads")
     pinned = {"db_path": ("env.db", True), "uploads_dir": ("uploads", False)}
+    assert app._compute_drift(cfg, pinned) == []
+
+
+def test_compute_drift_ignores_where_a_pinned_value_came_from(tmp_path):
+    """Deleting a pinned key from config.toml is NOT drift when the shipped default matches.
+
+    Since config.toml holds only overrides, `uploads_dir = "uploads"` and *no* uploads_dir line
+    are the same effective config — the value just arrives from config.toml.DEFAULT instead. The
+    banner must stay silent (it says "restart to pick this up", and there is nothing to pick up);
+    a real edit must still raise it. _compute_drift reads the resolved property rather than the
+    raw file, which is what makes both true — this pins that it keeps doing so.
+    """
+    shipped = {"basics": {"uploads_dir": "uploads", "db_path": "jobs.db"}}
+    overlaid = config.overlay_defaults(config._flatten_basics(shipped, tmp_path / "config.toml"),
+                                      {})                      # user file sets neither key
+    cfg = AppConfig(searches=[], shared=overlaid, source_files=[],
+                    aliases_path=Path("."), label_names={})
+    assert cfg.uploads_dir == "uploads"
+    pinned = {"db_path": ("jobs.db", False), "uploads_dir": ("uploads", False)}
     assert app._compute_drift(cfg, pinned) == []
 
 
