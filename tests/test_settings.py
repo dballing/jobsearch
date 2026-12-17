@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 import settings_schema as ss
-from config import load_config
+from config import EXTRACTABLE_FIELDS, load_config
 
 import app
 
@@ -210,6 +210,21 @@ def test_doc_anchors_resolve_to_real_headings():
     for f in ss.FIELDS:
         if f.doc_anchor:
             assert f.doc_anchor in slugs, f"{f.dotted}: no heading #{f.doc_anchor}"
+
+
+def test_every_extractable_field_has_a_friendly_label():
+    """The aggregator patterns render under these labels, so a new extractable field must
+    bring one. settings_schema deliberately restates the names instead of importing the
+    loader (see its docstring), which is exactly the kind of copy that rots silently: the
+    page would fall back to printing `work_arrangement_actual` at a reader who has never
+    seen a database column."""
+    assert set(ss.EXTRACT_FIELD_LABELS) == set(EXTRACTABLE_FIELDS)
+
+
+def test_collection_member_keys_cover_every_extractable_field():
+    """The other copy of the same names. Miss one here and the drift lock above reads an
+    extract pattern's field as an uncatalogued setting."""
+    assert EXTRACTABLE_FIELDS <= ss.COLLECTION_MEMBER_KEYS
 
 
 # ── 2. Secrets ────────────────────────────────────────────────────────────────
@@ -401,6 +416,56 @@ def test_renders_for_a_multi_search_config(tmp_path, monkeypatch):
     assert "TPM roles" in html                  # the lens card
     assert "tpm-linkedin" in html               # its feed
     assert "Globex Corp" in html                # the shared alias table
+
+
+def test_each_lens_view_carries_the_app_wide_lens_colour(tmp_path, monkeypatch):
+    """The settings tab chips claim to show "the same colour this search has everywhere else".
+    Pinned against _lens_colors() rather than re-deriving the palette here, because a second
+    copy of the assignment is exactly how one search ends up two colours."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    with app.app.test_request_context("/settings"):
+        cfg = app.current_config()
+        expected = app._lens_colors()
+        views = [app._lens_settings_view(s, frozenset(), expected.get(s.id, ""))
+                 for s in cfg.searches]
+    assert views, "fixture should configure at least one search"
+    assert {v["id"]: v["color"] for v in views} == expected
+    assert all(v["color"].startswith("#") for v in views)
+
+
+def test_every_configured_search_gets_its_own_tab(tmp_path, monkeypatch):
+    """One tab per file is the page's organising idea, so a lens silently missing a tab would
+    hide a whole config file. Counts panes, not markup details — the ids are derived from
+    search_id, which the loader now constrains to a charset safe in an HTML id."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    with app.app.test_request_context("/settings"):
+        ids = [s.id for s in app.current_config().searches]
+    for sid in ids:
+        assert f'id="tab-{sid}"' in html
+    # The shared file gets one too, and it is the one that starts selected.
+    assert 'id="tab-shared"' in html
+    assert html.count('tab-pane fade show active') == 1
+
+
+def test_the_page_shows_an_aggregators_extraction_patterns(tmp_path, monkeypatch):
+    """The patterns are the part of an [[aggregators]] entry that breaks when a site is
+    redesigned, so "which expression is it actually running?" has to be answerable from the
+    page. Asserting on the pattern text, not on the markup around it."""
+    canonical = _path_b(tmp_path)
+    canonical.write_text(
+        canonical.read_text(encoding="utf-8")
+        + '\n[[aggregators]]\nname = "Haystack"\n\n'
+          "  [[aggregators.extract]]\n"
+          '  host = "haystackapp.io"\n'
+          "  work_arrangement_actual = 'Workplace:\\s*(?P<value>Remote|Hybrid)'\n",
+        encoding="utf-8")
+    _arm(monkeypatch, canonical)
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "haystackapp.io" in html
+    assert "Workplace:" in html                      # the pattern itself, not a summary
+    assert "(?P&lt;value&gt;Remote|Hybrid)" in html  # escaped, i.e. shown rather than parsed
+    assert ss.EXTRACT_FIELD_LABELS["work_arrangement_actual"] in html
 
 
 def test_renders_for_a_single_search_config(tmp_path, monkeypatch):

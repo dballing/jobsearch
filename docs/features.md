@@ -300,26 +300,42 @@ The gear icon in the navbar opens **`/settings`** — everything the app is curr
 configured with, laid out as labelled fields with plain-English explanations, so you don't
 have to open a TOML file to find out what it's doing.
 
-It is **read-only for now.** To change a setting, edit the file it lives in; each section
-names that file, and the page shows every config file's full text (credentials blanked) at
-the bottom of its section. The app picks up a saved edit by itself — refresh the page and the
-new value is there, no restart. The two exceptions are `db_path` and `uploads_dir`, which
-bind the running process; editing either raises the same restart banner the rest of the app
-shows.
+**One tab per config file.** "Shared settings" is `config.toml`; after it comes one tab per
+search, carrying that search's own colour — the same hue its rows have in the All-searches
+view and its tab in the stats modal. Each tab opens by naming the file it shows and when that
+file last changed, so "which file do I edit for this?" is answered next to the setting rather
+than in a separate index. The chosen tab is remembered in the address bar (`#lens-<id>`), so
+a reload during a save-and-refresh loop lands you back where you were, and a tab is a link you
+can send someone.
+
+It is **read-only for now.** To change a setting, edit the file the tab names. The app picks
+up a saved edit by itself — refresh and the new value is there, no restart. The two
+exceptions are `db_path` and `uploads_dir`, which bind the running process; editing either
+raises the same restart banner the rest of the app shows.
 
 What it covers:
 
-- **Your accounts** — whether the Apify and Anthropic keys are set, each masked to a vendor
-  prefix and its last four characters. A **reveal** button fetches the full value on demand;
-  it is never written into the page, so a screenshot or a saved copy can't leak it.
-- **One card per search** — its internal id (with a warning never to rename it), its file,
-  what it's looking for (the candidate and location prompts as *you* wrote them, not with
-  your resume folded in), its reject lists, its feeds, and its label names.
-- **Shared reference data** — the employer-name corrections and the list of
-  [aggregator sites](#unmasking-an-aggregator-posting), each marked with whether the real
-  employer can be read automatically.
-- **Advanced**, collapsed — AI description reformatting, storage paths, auto-ghosting, and
-  the near-duplicate thresholds.
+- **Your accounts** — whether the Apify and Anthropic credentials are set, each masked to a
+  vendor prefix and its last four characters. A **reveal** button fetches the full value on
+  demand; it is never written into the page, so a screenshot or a saved copy can't leak it.
+- **Default AI settings** — which model the AI features use and how hard it thinks, unless a
+  search or a feature overrides it. Kept apart from the credentials above: those are
+  paperwork, these are two real decisions about how your jobs get judged.
+- **One tab per search** — its internal id (with a warning never to rename it), what it's
+  looking for (the candidate and location prompts as *you* wrote them, not with your resume
+  folded in), its reject lists, its feeds, its label names, and its file as raw text.
+- **Employer name corrections**, in the `config.toml` tab — which feed spelling maps to which
+  stored name. This one is plain data you own: the app adds to it every time you rename an
+  employer in the jobs list.
+- **Advanced**, collapsed — AI description reformatting, storage paths, auto-ghosting, the
+  near-duplicate thresholds, and the list of
+  [aggregator sites](#unmasking-an-aggregator-posting). Each board says whether the real
+  employer can be read automatically and, folded away per site, the extraction patterns it
+  runs — worth being able to read without opening the file, since those are what break when a
+  board is redesigned. They sit under Advanced because they're regexes and because that list
+  **ships with the app**: a board nobody has covered yet is better reported upstream, where
+  the rule lands in `config.toml.example` and everyone gets it, than hand-written into one
+  person's config.
 
 A value the file doesn't mention shows its built-in default, marked `default`, rather than
 appearing blank — so "I never set this" and "this is set to nothing" are distinguishable.

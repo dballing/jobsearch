@@ -2463,7 +2463,7 @@ def _config_file_view(path: "Path | None", secrets: "frozenset[str]") -> dict:
     return view
 
 
-def _lens_settings_view(search, secrets: "frozenset[str]") -> dict:
+def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "") -> dict:
     """One search ("lens") as the settings page shows it.
 
     Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
@@ -2477,6 +2477,10 @@ def _lens_settings_view(search, secrets: "frozenset[str]") -> dict:
     return {
         "id": search.id,
         "name": search.name,
+        # Same hue this search carries in the All-searches Search column and the stats tabs —
+        # taken from _lens_colors() rather than recomputed, so one search is one colour
+        # everywhere in the app.
+        "color": color,
         "file": _config_file_view(search.path, secrets),
         "adopts_legacy": search.adopts_legacy,
         "sections": [(sec, settings_schema.resolve_section(sec, own))
@@ -2497,15 +2501,18 @@ def settings():
     cfg = current_config()
     secrets = settings_schema.secret_values(
         cfg.raw_canonical, *(s.own or {} for s in cfg.searches))
+    colors = _lens_colors()
     return render_template(
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
         global_sections=[(sec, settings_schema.resolve_section(sec, cfg.raw_canonical))
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
-        lenses=[_lens_settings_view(s, secrets) for s in cfg.searches],
+        lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""))
+                for s in cfg.searches],
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,
+        extract_labels=settings_schema.EXTRACT_FIELD_LABELS,
         drift=config_drift(),
     )
 

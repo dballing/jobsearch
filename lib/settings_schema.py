@@ -258,12 +258,23 @@ class Section:
 # `[basics]` splits across two sections — the two account credentials read as "your accounts"
 # alongside the Anthropic key, while the dedup/housekeeping knobs belong well out of the way.
 _ACCOUNT_BASICS = ("api_token", "username")
+# `[ai]` splits the same way `[basics]` does: the key is a credential and belongs with the
+# other credentials, while the model and effort are a judgement about how the AI should
+# behave. Grouping them under "Your accounts" filed two real decisions — which model judges
+# your jobs, and how hard it thinks — under a heading that reads like paperwork, so nobody
+# would look there to change them.
+_AI_CREDENTIAL = ("api_key",)
+_AI_DEFAULTS = ("model", "effort")
 
 SECTIONS: tuple[Section, ...] = (
     Section("accounts", "Your accounts",
             "The two services this app talks to. Jobs come from Apify; the AI features need "
             "Anthropic.",
-            GLOBAL, ("basics", "ai"), only=_ACCOUNT_BASICS + ("api_key", "model", "effort")),
+            GLOBAL, ("basics", "ai"), only=_ACCOUNT_BASICS + _AI_CREDENTIAL),
+    Section("ai_defaults", "Default AI settings",
+            "Which model the AI features use, and how hard it thinks, unless a search or a "
+            "feature overrides it.",
+            GLOBAL, ("ai",), only=_AI_DEFAULTS),
     Section("viability", "What you're looking for",
             "How each job is judged. Every search has its own answers here.",
             LENS, ("viability",)),
@@ -414,6 +425,26 @@ COLLECTION_MEMBER_KEYS: frozenset[str] = frozenset({
     "work_arrangement_actual", "salary_min_actual", "salary_max_actual",
     "salary_currency_actual", "geo_fit_actual",
 })
+
+
+# What each extractable field is called on the settings page. The names in
+# `config.EXTRACTABLE_FIELDS` are database column names (`work_arrangement_actual`), which is
+# the right vocabulary for a config file and the wrong one for a reader being shown what a
+# board's patterns pull off a page. Deliberately spelled out here rather than imported from
+# `config` — this module stays free of the loader (see the module docstring), the same reason
+# COLLECTION_MEMBER_KEYS restates those names above; `tests/test_settings.py` drift-locks both
+# against the real set, so a new extractable field fails the suite instead of rendering as a
+# bare column name.
+EXTRACT_FIELD_LABELS: dict[str, str] = {
+    "company_actual": "Employer",
+    "title_actual": "Job title",
+    "description_actual": "Job description",
+    "work_arrangement_actual": "Remote or on-site",
+    "salary_min_actual": "Salary, bottom of range",
+    "salary_max_actual": "Salary, top of range",
+    "salary_currency_actual": "Salary currency",
+    "geo_fit_actual": "Location fit",
+}
 
 
 # ── Resolution: a field plus the value a given file gives it ──────────────────────────────

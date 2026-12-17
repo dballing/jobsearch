@@ -16,8 +16,14 @@
 <div class="row mb-3 align-items-start">
   <label class="col-lg-4 col-form-label col-form-label-sm">
     <span class="fw-semibold">{{ f.label }}</span>
+    {# Theme-aware pair, NOT text-bg-light: that utility pins a LIGHT background in both
+       themes, while text-muted flips to a light grey in dark mode — so "not set" rendered
+       pale grey on near-white and was barely readable. bg-body-tertiary and
+       text-body-secondary both follow the theme. "not set" stays quieter than the solid
+       "default" badge on purpose: `default` means a real value is in effect, `not set`
+       means nothing is. #}
     {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal">default</span>
-    {% elif not r.is_set %}<span class="badge text-bg-light text-muted ms-1 fw-normal">not set</span>{% endif %}
+    {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
     <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
     <div class="text-muted" style="font-size:.75em">
       <code>{{ f.dotted }}</code>
@@ -90,6 +96,44 @@
 {% endif %}
 {% endmacro %}
 
+{# One global section as a card. Extracted because the shared tab renders its sections in
+   two passes (see the split in that pane), and two copies of this markup would drift. #}
+{% macro global_card(sec, resolved) %}
+<div class="card mb-4">
+  <div class="card-header fw-semibold">{{ sec.title }}</div>
+  <div class="card-body">
+    <p class="small text-muted">{{ sec.blurb }}</p>
+    {% if sec.advanced %}
+    <details>
+      <summary class="small text-muted" style="cursor:pointer">Show {{ resolved | length }} settings</summary>
+      <div class="mt-3">{{ field_section(sec, resolved) }}</div>
+    </details>
+    {% else %}
+    {{ field_section(sec, resolved) }}
+    {% endif %}
+  </div>
+</div>
+{% endmacro %}
+
+{# The heading every tab pane opens with: which file this tab IS, and when it last changed.
+   This replaces the old "Where your settings live" table — with one tab per file, that table
+   restated the tab bar directly beneath itself. Putting the path here instead means the answer
+   to "which file do I edit for this?" sits with the settings it applies to, which is where the
+   question actually gets asked. #}
+{% macro pane_header(fv, title, color='', subtitle='') %}
+<div class="mb-3">
+  <h5 class="mb-1">
+    {% if color %}<span class="d-inline-block rounded-circle align-middle me-2"
+                         style="width:.6rem;height:.6rem;background:{{ color }}"></span>{% endif %}{{ title }}
+  </h5>
+  <div class="small text-muted">
+    <span class="font-monospace">{{ fv.path or '—' }}</span>
+    {% if subtitle %} · {{ subtitle }}{% endif %}
+    {% if fv.mtime %} · changed {{ fv.mtime }}{% endif %}
+  </div>
+</div>
+{% endmacro %}
+
 {# A config file's raw text, redacted. The point of showing it is the half the form fields
    can't: your comments, your layout, your file. #}
 {% macro raw_file(fv) %}
@@ -128,222 +172,346 @@
   </div>
   {% endif %}
 
-  {# ── Where the files are ── #}
-  <div class="card mb-4">
-    <div class="card-header fw-semibold">Where your settings live</div>
-    <div class="card-body">
-      <p class="small text-muted">
-        These are plain text files. You can edit them by hand in any text editor — this page
-        and the files are two views of the same thing.
-      </p>
-      <table class="table table-sm align-middle mb-0">
-        <thead><tr><th>File</th><th>Holds</th><th class="text-nowrap">Last changed</th></tr></thead>
-        <tbody>
-          <tr>
-            <td class="font-monospace small">{{ canonical.path }}</td>
-            <td class="small">Settings shared by every search, and the list of searches</td>
-            <td class="small text-nowrap">{{ canonical.mtime or '—' }}</td>
-          </tr>
-          {# Every search has its own file now — including the only one, in a single-search
-             install — so there is no "the canonical IS the lens file" case to skip. #}
-          {% for lens in lenses %}
-          <tr>
-            <td class="font-monospace small">{{ lens.file.path }}</td>
-            <td class="small">The “{{ lens.name }}” search</td>
-            <td class="small text-nowrap">{{ lens.file.mtime or '—' }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
+  {# ── One tab per FILE ───────────────────────────────────────────────────────
+     The page's organising idea: a tab IS a file. That answers the layout questions on its
+     own — the alias and aggregator lists live in config.toml, so they sit in its tab, and
+     each lens's feeds/labels/resume sit in the tab for the file that declares them. It also
+     keeps the page honest once fields become editable: whatever tab you are on names exactly
+     one file to write back to.
 
-  {# ── Shared settings (accounts first, machinery collapsed) ── #}
-  {% for sec, resolved in global_sections %}
-  <div class="card mb-4">
-    <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
-      <span>{{ sec.title }}</span>
-      <span class="text-muted small fw-normal font-monospace">{{ canonical.name }}</span>
-    </div>
-    <div class="card-body">
-      <p class="small text-muted">{{ sec.blurb }}</p>
-      {% if sec.advanced %}
-      <details>
-        <summary class="small text-muted" style="cursor:pointer">Show {{ resolved | length }} settings</summary>
-        <div class="mt-3">{{ field_section(sec, resolved) }}</div>
-      </details>
-      {% else %}
-      {{ field_section(sec, resolved) }}
-      {% endif %}
-    </div>
-  </div>
-  {% endfor %}
+     Plain Bootstrap tabs, unlike the stats modal's hand-rolled selectStatsTab — that one
+     exists only because several of its buttons share a single pane, which isn't the case here.
+     The active tab is kept in the URL hash so a reload (or a link you send someone) lands
+     back on the same lens. #}
+  <ul class="nav nav-tabs mb-4" role="tablist" id="settingsTabs">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link active" id="tab-btn-shared" data-bs-toggle="tab"
+              data-bs-target="#tab-shared" type="button" role="tab"
+              aria-controls="tab-shared" aria-selected="true">Shared settings</button>
+    </li>
+    {% for lens in lenses %}
+    <li class="nav-item" role="presentation">
+      <button class="nav-link" id="tab-btn-{{ lens.id }}" data-bs-toggle="tab"
+              data-bs-target="#tab-{{ lens.id }}" type="button" role="tab"
+              aria-controls="tab-{{ lens.id }}" aria-selected="false">
+        <span class="d-inline-block rounded-circle align-middle me-1"
+              style="width:.55rem;height:.55rem;background:{{ lens.color }}"></span>{{ lens.name }}
+      </button>
+    </li>
+    {% endfor %}
+  </ul>
 
-  {# ── One card per search ── #}
-  {% for lens in lenses %}
-  <div class="card mb-4">
-    <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
-      <span>Search: {{ lens.name }}</span>
-      <span class="text-muted small fw-normal font-monospace">{{ lens.file.name }}</span>
-    </div>
-    <div class="card-body">
+  <div class="tab-content">
 
-      {# The id is shown because it explains the DB and the ?search= URLs — and warned about
-         because renaming it doesn't move anything: it orphans every stored row (status,
-         scores, notes) and silently re-ingests the whole backlog. See config.Search. Shown
-         even for a lone search: the warning is exactly as true with one as with three. #}
-      <div class="row mb-3 align-items-center">
-        <label class="col-lg-4 col-form-label col-form-label-sm">
-          <span class="fw-semibold">Internal name</span>
-          <div class="text-muted small" style="font-weight:400">
-            Used to tag everything stored for this search. <strong>Don't rename it</strong> —
-            it isn't a label, and changing it hides every job, score and note you have here.
+  {# ── Tab 1: the shared/system file ── #}
+  <div class="tab-pane fade show active" id="tab-shared" role="tabpanel"
+       aria-labelledby="tab-btn-shared">
+
+    {{ pane_header(canonical, 'Shared settings',
+                   subtitle='used by every search' if lenses | length > 1 else '') }}
+
+    <p class="small text-muted">
+      These are plain text files. You can edit them by hand in any text editor — this page
+      and the files are two views of the same thing.
+    </p>
+
+    {# The shared tab renders its sections in two passes, split on `advanced`, with the
+       employer-alias table in between. A section that is entirely advanced shows as one
+       collapsed "Show N settings" line — so leaving it up top costs a screenful of folded-away
+       machinery before you reach the alias table, which is the thing people actually come here
+       to read. Keyed off the flag rather than a list of section titles, so a new advanced
+       section sorts itself. The aggregator list sits with the advanced cards, below: it is
+       regexes and shipped reference data, not a setting anyone tunes. No per-card filename
+       chip any more either — the pane header states the file once for the whole tab. #}
+    {% for sec, resolved in global_sections if not sec.advanced %}
+    {{ global_card(sec, resolved) }}
+    {% endfor %}
+
+    {# ── Shared reference data ── #}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Employer name corrections</div>
+      <div class="card-body">
+        <p class="small text-muted">
+          Job sites spell the same employer several ways. These pairs fold the variants into one
+          name, so a company's jobs group together instead of scattering. The app adds entries
+          here itself when you rename an employer in the jobs list.
+        </p>
+        {% if aliases %}
+        <table class="table table-sm mb-0">
+          <thead><tr><th>Shows up in feed as</th><th>Stored locally in database as</th></tr></thead>
+          <tbody>
+            {% for variant, canonical_name in aliases | dictsort(by='value') %}
+            <tr><td class="small">{{ variant }}</td><td class="small fw-semibold">{{ canonical_name }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="small text-muted mb-0">None yet.</p>
+        {% endif %}
+      </div>
+    </div>
+
+
+    {# Second pass: the all-advanced sections, plus the aggregator list. Still above the raw
+       file text, which stays the last thing in every tab. #}
+    {% for sec, resolved in global_sections if sec.advanced %}
+    {{ global_card(sec, resolved) }}
+    {% endfor %}
+
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Sites that hide the employer</div>
+      <div class="card-body">
+        <p class="small text-muted">
+          Some job boards repost other companies' jobs under their own name. Listing one here
+          marks its postings so you can see which ones still need the real employer filled in —
+          and stops the AI from mistaking the board for the hiring company.
+        </p>
+        {# Shipped data, not a setting to tune — which is why it is folded away and why the
+           blurb points upstream rather than at this page. Recognising a board and writing the
+           search expressions that read its pages is a job for whoever maintains the app: the
+           list travels in config.toml.example precisely so everyone gets a working rule
+           instead of each person re-deriving a regex from a page they have to find first. #}
+        <p class="small text-muted">
+          This list ships with the app. If you run into a board that isn't here, pass it along
+          so it can be added for everyone — writing the search expressions below is a job for
+          whoever maintains the app, not something you should have to do.
+        </p>
+        {% if aggregators %}
+        <details>
+          <summary class="small text-muted" style="cursor:pointer">
+            Show {{ aggregators | length }} board{{ '' if aggregators | length == 1 else 's' }}
+            and what each one reads
+          </summary>
+          <div class="mt-3">
+        {# One block per board rather than a table row, because the interesting part is the
+           patterns underneath: what the app reads off each site, field by field. Worth
+           showing even though nobody edits them here — a pattern is the thing that breaks
+           when a site is redesigned, and "which expression is it actually running?" is then
+           the only question that matters. Rendered as disabled controls like every other
+           value on the page purely for consistency. #}
+        {% for a in aggregators %}
+        <div class="border rounded p-2 mb-2">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="small fw-semibold">{{ a.name }}</span>
+            {% if a.extracts %}
+            <span class="badge bg-body-tertiary border text-body-secondary fw-normal">
+              reads {{ a.extracts | length }} site{{ '' if a.extracts | length == 1 else 's' }}
+            </span>
+            {% else %}
+            <span class="badge bg-body-tertiary border text-body-secondary fw-normal">
+              employer typed in by hand
+            </span>
+            {% endif %}
           </div>
-        </label>
-        <div class="col-lg-8">
-          <input type="text" class="form-control form-control-sm font-monospace" disabled
-                 value="{{ lens.id }}">
-        </div>
-      </div>
-
-      {% for sec, resolved in lens.sections %}
-      <p class="small text-muted">{{ sec.blurb }}</p>
-      {{ field_section(sec, resolved, lens.id) }}
-      {% endfor %}
-
-      {% if lens.resume_chars is not none %}
-      <div class="alert alert-light border py-2 small">
-        Your resume was read successfully — {{ '{:,}'.format(lens.resume_chars) }} characters
-        of text. Run <code>./tools/preview_resume.sh</code> to see exactly what the scorer
-        sees, in case a PDF came out garbled.
-      </div>
-      {% endif %}
-
-      {# Feeds: the [[tasks]] that bring postings into this search. #}
-      <h6 class="mt-4">Where jobs come from</h6>
-      <p class="small text-muted">
-        Each row is a saved search set up in your Apify account. The app checks them on a
-        schedule and files whatever's new into this search.
-      </p>
-      {% if lens.tasks %}
-      <table class="table table-sm align-middle">
-        <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th></tr></thead>
-        <tbody>
-          {% for t in lens.tasks %}
-          <tr>
-            <td class="font-monospace small">{{ t.get('name', '—') }}</td>
-            <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
-            <td class="small">
-              {% if t.get('label') %}<span class="badge bg-secondary">{{ t['label'] }}</span>
-              {% elif t.get('label_from_input') %}<span class="text-muted">from the run’s input</span>
-              {% else %}—{% endif %}
-            </td>
-            <td class="small">
-              {% set sched = t.get('schedule_name') %}
-              {% if sched is string %}{{ sched }}
-              {% elif sched %}{{ sched | join(', ') }}
-              {% else %}<span class="text-muted">any</span>{% endif %}
-            </td>
-          </tr>
+          {% if a.extracts %}
+          <div class="small text-muted mt-1">
+            Paste a posting's address into the job preview and the app fills in what it finds
+            on {{ a.extracts | map(attribute='host') | join(', ') }}.
+          </div>
+          {% for rule in a.extracts %}
+          <details class="mt-2">
+            <summary class="small text-muted" style="cursor:pointer">
+              What it looks for on <span class="font-monospace">{{ rule.host }}</span>
+            </summary>
+            <div class="mt-2">
+              {% for fname, pats in rule.patterns | dictsort %}
+              <div class="row mb-2 align-items-start">
+                <label class="col-lg-4 col-form-label col-form-label-sm">
+                  <span class="fw-semibold">{{ extract_labels.get(fname, fname) }}</span>
+                  <div class="text-muted" style="font-size:.75em"><code>{{ fname }}</code></div>
+                </label>
+                <div class="col-lg-8">
+                  {% for rx in pats %}
+                  <textarea class="form-control form-control-sm font-monospace mb-1" disabled
+                            rows="{{ [ (rx.pattern | length // 50) + 1, 6 ] | min }}"
+                            >{{ rx.pattern }}</textarea>
+                  {% endfor %}
+                  {% if pats | length > 1 %}
+                  <div class="text-muted" style="font-size:.75em">{{ pats | length }} patterns</div>
+                  {% endif %}
+                </div>
+              </div>
+              {% endfor %}
+              {% if not rule.patterns %}
+              <p class="small text-muted mb-0">
+                No patterns of its own — the app falls back to the structured job data most
+                sites publish in the page source.
+              </p>
+              {% endif %}
+            </div>
+          </details>
           {% endfor %}
-        </tbody>
-      </table>
-      {% else %}
-      <p class="small text-warning">
-        No feeds configured — this search will never receive any jobs.
-      </p>
-      {% endif %}
-
-      {% if lens.labels %}
-      <h6 class="mt-4">Label names</h6>
-      <p class="small text-muted">Short codes stored with each job, and what they're shown as.</p>
-      <div class="d-flex flex-wrap gap-2">
-        {% for key, name in lens.labels | dictsort %}
-        <span class="badge text-bg-light border text-dark fw-normal">
-          <code>{{ key }}</code> → {{ name }}
-        </span>
+          {% endif %}
+        </div>
         {% endfor %}
+        <p class="small text-muted mb-0">
+          The patterns are search expressions run against the page's source. Where a field
+          lists more than one, all of them are tried and the answers compared, so a site
+          redesign surfaces as a disagreement to settle rather than a wrong value. Boards
+          that publish standard job data need no patterns at all — the app reads that
+          directly.
+        </p>
+          </div>
+        </details>
+        {% else %}
+        <p class="small text-muted mb-0">None configured.</p>
+        {% endif %}
       </div>
-      {% endif %}
-
-      {{ raw_file(lens.file) }}
     </div>
-  </div>
+
+    {# The raw text closes the tab: by here the reader has seen everything in the file laid
+       out as fields, so this is the "show me the actual file" escape hatch rather than the
+       lede. Each lens tab ends the same way with its own file. #}
+    <div class="card mb-5">
+      <div class="card-header fw-semibold">This file, as text</div>
+      <div class="card-body">
+        <p class="small text-muted mb-0">
+          <span class="font-monospace">{{ canonical.path }}</span> — credentials are blanked out
+          below even though they're in the file, so this is safe to screenshot.
+        </p>
+        {{ raw_file(canonical) }}
+      </div>
+    </div>
+
+  </div>{# /tab-shared #}
+
+  {# ── One tab per search, each showing only what ITS file declares ── #}
+  {% for lens in lenses %}
+  <div class="tab-pane fade" id="tab-{{ lens.id }}" role="tabpanel"
+       aria-labelledby="tab-btn-{{ lens.id }}">
+
+    {{ pane_header(lens.file, lens.name, lens.color) }}
+
+    {# The id is shown because it explains the DB and the ?search= URLs — and warned about
+       because renaming it doesn't move anything: it orphans every stored row (status,
+       scores, notes) and silently re-ingests the whole backlog. See config.Search. Shown
+       even for a lone search: the warning is exactly as true with one as with three. #}
+    <div class="row mb-3 align-items-center">
+      <label class="col-lg-4 col-form-label col-form-label-sm">
+        <span class="fw-semibold">Internal name</span>
+        <div class="text-muted small" style="font-weight:400">
+          Used to tag everything stored for this search. <strong>Don't rename it</strong> —
+          it isn't a label, and changing it hides every job, score and note you have here.
+        </div>
+      </label>
+      <div class="col-lg-8">
+        <input type="text" class="form-control form-control-sm font-monospace" disabled
+               value="{{ lens.id }}">
+      </div>
+    </div>
+
+    {% for sec, resolved in lens.sections %}
+    <p class="small text-muted">{{ sec.blurb }}</p>
+    {{ field_section(sec, resolved, lens.id) }}
+    {% endfor %}
+
+    {% if lens.resume_chars is not none %}
+    <div class="alert alert-light border py-2 small">
+      Your resume was read successfully — {{ '{:,}'.format(lens.resume_chars) }} characters
+      of text. Run <code>./tools/preview_resume.sh</code> to see exactly what the scorer
+      sees, in case a PDF came out garbled.
+    </div>
+    {% endif %}
+
+    {# Feeds: the [[tasks]] that bring postings into this search. #}
+    <h6 class="mt-4">Where jobs come from</h6>
+    <p class="small text-muted">
+      Each row is a saved search set up in your Apify account. The app checks them on a
+      schedule and files whatever's new into this search.
+    </p>
+    {% if lens.tasks %}
+    <table class="table table-sm align-middle">
+      <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th></tr></thead>
+      <tbody>
+        {% for t in lens.tasks %}
+        <tr>
+          <td class="font-monospace small">{{ t.get('name', '—') }}</td>
+          <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
+          <td class="small">
+            {% if t.get('label') %}<span class="badge bg-secondary">{{ t['label'] }}</span>
+            {% elif t.get('label_from_input') %}<span class="text-muted">from the run’s input</span>
+            {% else %}—{% endif %}
+          </td>
+          <td class="small">
+            {% set sched = t.get('schedule_name') %}
+            {% if sched is string %}{{ sched }}
+            {% elif sched %}{{ sched | join(', ') }}
+            {% else %}<span class="text-muted">any</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="small text-warning">
+      No feeds configured — this search will never receive any jobs.
+    </p>
+    {% endif %}
+
+    {% if lens.labels %}
+    <h6 class="mt-4">Label names</h6>
+    <p class="small text-muted">Short codes stored with each job, and what they're shown as.</p>
+    <div class="d-flex flex-wrap gap-2">
+      {% for key, name in lens.labels | dictsort %}
+      <span class="badge bg-body-tertiary border text-body-secondary fw-normal">
+        <code>{{ key }}</code> → {{ name }}
+      </span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {{ raw_file(lens.file) }}
+
+  </div>{# /tab-<lens> #}
   {% endfor %}
 
-  {# ── Shared reference data ── #}
-  <div class="card mb-4">
-    <div class="card-header fw-semibold">Employer name corrections</div>
-    <div class="card-body">
-      <p class="small text-muted">
-        Job sites spell the same employer several ways. These pairs fold the variants into one
-        name, so a company's jobs group together instead of scattering. The app adds entries
-        here itself when you rename an employer in the jobs list.
-      </p>
-      {% if aliases %}
-      <table class="table table-sm mb-0">
-        <thead><tr><th>Spelled as</th><th>Stored as</th></tr></thead>
-        <tbody>
-          {% for variant, canonical_name in aliases | dictsort(by='value') %}
-          <tr><td class="small">{{ variant }}</td><td class="small fw-semibold">{{ canonical_name }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      {% else %}
-      <p class="small text-muted mb-0">None yet.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  <div class="card mb-4">
-    <div class="card-header fw-semibold">Sites that hide the employer</div>
-    <div class="card-body">
-      <p class="small text-muted">
-        Some job boards repost other companies' jobs under their own name. Listing one here
-        marks its postings so you can see which ones still need the real employer filled in —
-        and stops the AI from mistaking the board for the hiring company.
-      </p>
-      {% if aggregators %}
-      <table class="table table-sm mb-0">
-        <thead><tr><th>Board</th><th>Can the real employer be read automatically?</th></tr></thead>
-        <tbody>
-          {% for a in aggregators %}
-          <tr>
-            <td class="small fw-semibold">{{ a.name }}</td>
-            <td class="small">
-              {% if a.extracts %}
-              Yes, for {{ a.extracts | map(attribute='host') | join(', ') }} — paste a posting's
-              address into the job preview and it fills in what it finds.
-              {% else %}
-              <span class="text-muted">Not yet — the real employer has to be typed in by hand.</span>
-              {% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      {% else %}
-      <p class="small text-muted mb-0">None configured.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  {# The canonical file's raw text goes last: by here the reader has seen everything in it
-     laid out, so this is the "show me the actual file" escape hatch rather than the lede. #}
-  <div class="card mb-5">
-    <div class="card-header fw-semibold">The shared settings file</div>
-    <div class="card-body">
-      <p class="small text-muted mb-0">
-        <span class="font-monospace">{{ canonical.path }}</span> — credentials are blanked out
-        below even though they're in the file, so this is safe to screenshot.
-      </p>
-      {{ raw_file(canonical) }}
-    </div>
-  </div>
-
+  </div>{# /tab-content #}
 </div>
 
+{% endblock %}
+
+{# These go in `scripts`, not inline in `content`: base.html renders the content block well
+   before it loads Bootstrap's bundle, so an IIFE touching `bootstrap.Tab` from there throws
+   ReferenceError and dies silently — the tabs still LOOK right, they just stop remembering
+   which one you were on. (revealSecret survived that placement only because it is a function
+   declaration an onclick calls later, which is what made the breakage hard to spot.) #}
+{% block scripts %}
 <script>
+// Remember the chosen tab in the URL. Two reasons, both specific to this page: editing
+// config is a save-and-refresh loop, and being thrown back to "Shared settings" every time
+// while you iterate on one lens's prompt is the friction that stops people using the page;
+// and it makes a tab linkable, which matters when the point is to be able to say "here's
+// what my Europe search is set to".
+//
+// The hash is `#lens-<id>` while the pane's element id is `tab-<id>` — deliberately NOT the
+// same string. A hash that names a real element makes the browser jump to it, which scrolls
+// the navbar and the tab bar off the top; and that jump is re-applied after layout settles,
+// so answering it with scrollTo() is a race you lose about half the time. Naming something
+// that doesn't exist in the document means there is nothing to jump to and no race to run.
+(function () {
+  const tabs = document.getElementById('settingsTabs');
+  if (!tabs) return;
+  const HASH_PREFIX = '#lens-';
+  const show = (paneId) => {
+    const btn = tabs.querySelector(`[data-bs-target="#${CSS.escape(paneId)}"]`);
+    if (btn) bootstrap.Tab.getOrCreateInstance(btn).show();
+  };
+  // Restore on load. An unknown id — a lens renamed or removed out from under a bookmark —
+  // is ignored rather than erroring: the default tab is already active, which is the right
+  // place to land when the one you asked for is gone.
+  if (location.hash.startsWith(HASH_PREFIX)) {
+    show('tab-' + location.hash.slice(HASH_PREFIX.length));
+  }
+  tabs.addEventListener('shown.bs.tab', (e) => {
+    const paneId = e.target.getAttribute('data-bs-target').slice(1);
+    // replaceState, not location.hash: assigning the hash would add a history entry per
+    // click, so Back would walk back through the tabs instead of leaving the page.
+    history.replaceState(null, '', paneId === 'tab-shared'
+      ? location.pathname
+      : HASH_PREFIX + paneId.slice('tab-'.length));
+  });
+})();
+
 // Fetch one credential on demand. It is deliberately NOT in the page source: the initial
 // render only ever carries the masked form, so a saved page, a screenshot or a snapshot
 // golden cannot leak it. The server re-checks that the requested key is a known secret, so

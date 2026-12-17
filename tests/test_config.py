@@ -194,6 +194,29 @@ search_config_file = "searches/s.toml"
         load_config(p)
 
 
+@pytest.mark.parametrize("bad", ["my search", "tpm!", "a/b", 'say"what', "tpm.toml", "../x"])
+def test_unusable_search_id_errors(tmp_path, bad):
+    """A search_id names a file, a ?search= value, and (on the settings page) an HTML element
+    id and a URL fragment. Every one of those fails quietly on an exotic id — the settings tab
+    just stops working with no error anywhere — so the loader rejects at startup instead."""
+    (tmp_path / "searches").mkdir()
+    _write(tmp_path / "searches" / "s.toml", '[viability]\nprompt="p"\n')
+    p = _write(tmp_path / "config.toml",
+               '[basics]\ndb_path = "jobs.db"\n[[searches]]\n'
+               f"search_id = '{bad}'\nsearch_config_file = \"searches/s.toml\"\n")
+    with pytest.raises(ConfigError, match="invalid search_id"):
+        load_config(p)
+
+
+def test_the_loader_and_the_migrator_agree_on_what_an_id_may_contain(tmp_path):
+    """They must: --splitlenses writes an id the loader then has to accept. A charset that
+    drifted apart would let the migrator produce a config that won't load — the one outcome
+    its verify-before-write guard exists to prevent, arriving by the back door."""
+    p = _write(tmp_path / "config.toml", '[viability]\nprompt = "p"\n')
+    assert config.split_lenses(p, "Good-Id_9")[0]
+    assert load_config(p).get_search("Good-Id_9")
+
+
 def test_duplicate_search_id_errors(tmp_path):
     (tmp_path / "searches").mkdir()
     _write(tmp_path / "searches" / "s.toml", '[viability]\nprompt="p"\n')

@@ -72,6 +72,10 @@ _BARE_GLOBAL_KEYS = (
 # `[viability]` in config.toml loaded fine and silently became a global that no lens could
 # then redeclare — a search setting living in the system file, which is exactly the muddle
 # this split exists to prevent.
+# What a search_id may contain. Shared by the loader's validation and the --splitlenses
+# migrator, which must agree: the migrator writes an id the loader then has to accept.
+SEARCH_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+
 SYSTEM_STANZAS = frozenset({
     "basics", "ai", "descriptions", "company_aliases", "aggregators", "searches",
 })
@@ -439,6 +443,16 @@ def load_config(path) -> AppConfig:
                 f"{path}: [[searches]] entry #{i + 1} is missing a non-empty search_id.")
         if sid == DEFAULT_SEARCH_ID:
             raise ConfigError(f"{path}: search_id {DEFAULT_SEARCH_ID!r} is reserved.")
+        # The charset `--splitlenses` has always required, now enforced on hand-written
+        # entries too. A search_id is not just a database key: it names a file, rides in a
+        # `?search=` query string, and (on the settings page) becomes an HTML element id and a
+        # URL fragment. Three of those four already assumed this charset silently, and the
+        # failure modes are all quiet — a quote or a space breaks the settings tab with no
+        # error anywhere. Rejecting at load turns that into one clear line.
+        if not SEARCH_ID_RE.fullmatch(sid):
+            raise ConfigError(
+                f"{path}: invalid search_id {sid!r} — letters, digits, underscore and hyphen "
+                f"only. It names a file and a URL, not just a database key.")
         if sid in seen_ids:
             raise ConfigError(f"{path}: duplicate search_id {sid!r}.")
         seen_ids.add(sid)
@@ -618,7 +632,7 @@ def split_lenses(path, search_id: str, search_name: str | None = None,
     if search_id == DEFAULT_SEARCH_ID:
         return False, (f"{search_id!r} is reserved for pre-split rows — pick a real name "
                        "(it is permanent: it tags every row this search owns).")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", search_id or ""):
+    if not SEARCH_ID_RE.fullmatch(search_id or ""):
         return False, (f"invalid search_id {search_id!r}: letters, digits, underscore and "
                        "hyphen only (it becomes a filename and a database key).")
     present = sorted(set(parsed) & SEARCH_STANZAS)
