@@ -61,6 +61,7 @@ from pathlib import Path
 
 import anthropic
 
+import inert
 from config import ConfigError, load_config
 from ai_config import (UnpricedModelError, base_model_id, describe_model_change,
                        describe_pricing_overrides,
@@ -725,6 +726,14 @@ def main() -> None:
     geo_effort, geo_effort_explicit = resolve_geo_effort(config, geo_uses_description)
     warn_effort_ignored("viability", model, effort, effort_explicit)
     warn_effort_ignored("location sub-call", geo_model, geo_effort, geo_effort_explicit)
+
+    # Settings gated off by another setting. Scoped to the search this process is handling
+    # (the multi-search run forks one child per search), plus the shared tier — so each
+    # child's log reports exactly the config it is about to use. See lib/inert.py.
+    for path, why in sorted({
+            **inert.shared_settings(config, app_cfg.raw_canonical),
+            **inert.search_settings(config, search_obj.own or {})}.items()):
+        print(f"NOTE: {inert.describe('', path, why)}", file=sys.stderr)
 
     auto_skip          = viability_cfg.get("auto_skip", False)
     auto_skip_conf_raw = viability_cfg.get("auto_skip_confidence", "low").lower().strip()

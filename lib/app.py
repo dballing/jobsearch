@@ -27,6 +27,7 @@ from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
                    render_template, request, send_file, url_for)
 from werkzeug.utils import secure_filename
 import ai_config
+import inert
 import settings_schema
 import spend
 import fx_rates
@@ -2503,7 +2504,8 @@ def _inherited_labels(effective: dict, canonical_raw: dict, shipped: dict,
 
 def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
                         canonical_raw: dict | None = None,
-                        shipped: dict | None = None) -> dict:
+                        shipped: dict | None = None,
+                        labels: dict | None = None) -> dict:
     """One search ("lens") as the settings page shows it.
 
     Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
@@ -2516,6 +2518,7 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
     # A lens's per-feature override falls back to [ai] in the CANONICAL file, so naming the
     # parent's own origin needs both halves — the lens file alone cannot answer it.
     inherited = _inherited_labels(search.config or {}, canonical_raw or {}, shipped or {}, own)
+    labels = labels or {}
     resume_text = vcfg.get("resume_text")
     return {
         "id": search.id,
@@ -2530,9 +2533,14 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
         # map is built from `.config`, the effective merge, because a lens's per-feature
         # override falls back to [ai] in the shared file — which `own` cannot see.
         "sections": [(sec, settings_schema.resolve_section(
-                          sec, own, None, inherited))
+                          sec, own, None, inherited,
+                          inert.search_settings(search.config or {}, own)))
                      for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
-        "tasks": list(own.get("tasks") or []),
+        # Each feed paired with its inert keys, so the table marks them in place instead of
+        # carrying a hand-written special case per rule — which is how the careersite version
+        # of this started, and it would have grown a branch per rule from here.
+        "tasks": [{"task": t, "inert": inert.task_settings(t, labels)}
+                  for t in (own.get("tasks") or [])],
         "labels": dict(own.get("labels") or {}),
         # The loader already extracted the resume (and would have refused to load at all if it
         # couldn't), so its length is free here and is the one fact that says "the file you
@@ -2549,17 +2557,23 @@ def settings():
     secrets = settings_schema.secret_values(
         cfg.raw_canonical, *(s.own or {} for s in cfg.searches))
     colors = _lens_colors()
+    # The union of every search's [labels], which is what _build_label_names consults before
+    # falling back to a task's legacy `display` — so a label named in ANOTHER lens still wins.
+    all_labels = {}
+    for se in cfg.searches:
+        all_labels.update(se.config.get("labels") or {})
     return render_template(
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
         global_sections=[(sec, settings_schema.resolve_section(
                              sec, cfg.raw_canonical, cfg.shipped_defaults,
                              _inherited_labels(cfg.shared, cfg.raw_canonical,
-                                               cfg.shipped_defaults)))
+                                               cfg.shipped_defaults),
+                             inert.shared_settings(cfg.shared, cfg.raw_canonical)))
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
         lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""),
-                                    cfg.raw_canonical, cfg.shipped_defaults)
+                                    cfg.raw_canonical, cfg.shipped_defaults, all_labels)
                 for s in cfg.searches],
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,

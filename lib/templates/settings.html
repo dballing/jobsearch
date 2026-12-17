@@ -27,10 +27,13 @@
     {% elif r.is_inherited %}<span class="badge text-bg-secondary ms-1 fw-normal"
            title="Not set here — this feature falls back to {{ r.inherited_from }}, and the value shown is what it resolves to">inherited</span>
     {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
+    {% if r.inert_because %}<span class="badge text-bg-warning ms-1 fw-normal"
+           title="{{ r.inert_because }}">does nothing</span>{% endif %}
     <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
     <div class="text-muted" style="font-size:.75em">
       <code>{{ f.dotted }}</code>
       {% if r.is_inherited %}<span class="ms-1">↳ from <code>{{ r.inherited_from }}</code></span>{% endif %}
+      {% if r.inert_because %}<div class="text-warning">{{ r.inert_because }}</div>{% endif %}
       {% if f.doc_anchor %}
       <a href="https://github.com/dballing/jobsearch/blob/main/docs/configuration.md#{{ f.doc_anchor }}"
          target="_blank" rel="noopener" class="ms-1" title="Full reference for this setting">docs</a>
@@ -82,6 +85,12 @@
   </div>
 </div>
 {% endmacro %}
+
+{# "Configured, but another setting switches it off." Rendered wherever a setting is shown
+   rather than hidden: a key that is in the file and absent from the page is the bug the
+   feeds table was fixed not to have, and "set but doing nothing" is the thing worth saying.
+   Same wording as the ingest/rescore startup notes, from the same rules in lib/inert.py. #}
+{% macro inert_note(why) %}{% if why %}<span class="text-warning small">— does nothing: {{ why }}</span>{% endif %}{% endmacro %}
 
 {# A whole section's fields, non-advanced first, advanced tucked into a <details>. The split
    is per-section rather than page-wide so an advanced knob stays next to the plain settings
@@ -457,7 +466,8 @@
       <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th>
                  <th>Overrides</th></tr></thead>
       <tbody>
-        {% for t in lens.tasks %}
+        {% for feed in lens.tasks %}
+        {% set t = feed.task %}
         <tr>
           <td class="font-monospace small">{{ t.get('name', '—') }}</td>
           <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
@@ -480,9 +490,7 @@
           <td class="small">
             {% if t.get('exclude_ats_duplicates') %}
             <div>skips LinkedIn reposts of career-site jobs
-              {% if t.get('actor') == 'careersite' %}
-              <span class="text-warning">— no effect on a career-sites feed</span>{% endif %}
-            </div>{% endif %}
+              {{ inert_note(feed.inert.get('exclude_ats_duplicates')) }}</div>{% endif %}
             {% if 'reset_on_change' in t %}
             <div>changed postings {{ 'reopen' if t['reset_on_change'] else 'stay put' }}
               <span class="text-muted">(overrides the global)</span></div>{% endif %}
@@ -491,7 +499,8 @@
               <span class="text-muted">(overrides the global)</span></div>{% endif %}
             {% if t.get('display') %}
             <div>label shown as “{{ t['display'] }}”
-              <span class="text-muted">(legacy — prefer [labels])</span></div>{% endif %}
+              <span class="text-muted">(legacy — prefer [labels])</span>
+              {{ inert_note(feed.inert.get('display')) }}</div>{% endif %}
             {% set extras = t | extra_task_keys %}
             {% for k, v in extras %}
             <div><code>{{ k }}</code> = <code>{{ v }}</code></div>{% endfor %}

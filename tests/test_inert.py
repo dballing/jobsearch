@@ -1,0 +1,201 @@
+"""Settings that are configured but gated off by another setting (lib/inert.py).
+
+The rules are pure dict→dict, so every one is pinned here without touching a DB, the network
+or a template. Two properties matter more than the individual rules and are asserted
+repeatedly: an inert key is only reported when it was EXPLICITLY set (every gated key has a
+default, so firing on an unwritten one would make the notice worthless on sight), and the
+notice never depends on which entry point asked.
+"""
+from pathlib import Path
+
+import config as cfg_module
+import inert
+
+_REPO = Path(__file__).resolve().parent.parent
+
+
+# ── shared tier ───────────────────────────────────────────────────────────────
+
+def test_auto_ghost_days_is_inert_with_ghosting_off():
+    cfg = {"basics": {"auto_ghost": False, "auto_ghost_days": 60}}
+    assert "basics.auto_ghost_days" in inert.shared_settings(cfg)
+
+
+def test_auto_ghost_days_is_fine_with_ghosting_on():
+    cfg = {"basics": {"auto_ghost": True, "auto_ghost_days": 60}}
+    assert inert.shared_settings(cfg) == {}
+
+
+def test_the_fuzzy_thresholds_go_quiet_together():
+    """Four knobs, one gate. Reported individually so the message names the key you wrote."""
+    cfg = {"basics": {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9,
+                      "fuzzy_title_id_gate": True}}
+    got = inert.shared_settings(cfg)
+    assert set(got) == {"basics.fuzzy_desc_threshold", "basics.fuzzy_title_id_gate"}
+    assert all("near-duplicate grouping is off" in why for why in got.values())
+
+
+def test_fuzzy_dedup_defaults_to_on_so_thresholds_alone_are_live():
+    """The gate's default is what makes this pair look live, and it genuinely is."""
+    assert inert.shared_settings({"basics": {"fuzzy_desc_threshold": 0.9}}) == {}
+
+
+def test_description_tuning_is_inert_with_tidying_off():
+    cfg = {"descriptions": {"use_ai_on_descriptions": False,
+                            "model": "claude-haiku-5-5", "effort": "low"}}
+    got = inert.shared_settings(cfg)
+    assert set(got) == {"descriptions.model", "descriptions.effort"}
+
+
+def test_an_unwritten_gated_key_is_never_reported():
+    """Every gated key has a default. Reporting the ones nobody wrote would fire on almost
+    every config, and a notice that always appears is a notice nobody reads."""
+    assert inert.shared_settings({"basics": {"auto_ghost": False}}) == {}
+    assert inert.shared_settings({"descriptions": {"use_ai_on_descriptions": False}}) == {}
+
+
+def test_a_pre_basics_config_still_gets_checked():
+    """The loader still accepts bare top-level keys from the layout that predates [basics],
+    and an un-migrated config is *more* likely to hold leftovers, not less — so the rule has
+    to look there too rather than silently stop firing."""
+    assert "basics.auto_ghost_days" in inert.shared_settings(
+        {"auto_ghost": False, "auto_ghost_days": 60})
+
+
+def test_an_empty_config_is_quiet():
+    assert inert.shared_settings({}) == {}
+    assert inert.search_settings({}) == {}
+    assert inert.task_settings({}) == {}
+
+
+# ── per-search tier ───────────────────────────────────────────────────────────
+
+def test_auto_skip_confidence_is_inert_with_auto_skip_off():
+    cfg = {"viability": {"auto_skip": False, "auto_skip_confidence": "medium"}}
+    assert set(inert.search_settings(cfg)) == {"viability.auto_skip_confidence"}
+
+
+def test_the_location_knobs_go_quiet_without_a_location_prompt():
+    """Three keys switched off by one empty string, in a different part of the same stanza —
+    the easiest of these to miss, since nothing about `location_model` suggests it depends on
+    a *prompt* being non-empty."""
+    cfg = {"viability": {"location_prompt": "   ", "location_model": "claude-sonnet-5-5",
+                         "location_effort": "low", "location_use_description": True}}
+    got = inert.search_settings(cfg)
+    assert set(got) == {"viability.location_model", "viability.location_effort",
+                        "viability.location_use_description"}
+    assert all("no location_prompt" in why for why in got.values())
+
+
+def test_a_whitespace_only_prompt_counts_as_absent():
+    """It is `.strip()`ed at the call site, so blank-but-present must read as absent here or
+    the page would call a dead sub-call live."""
+    assert inert.search_settings({"viability": {"location_prompt": "\n\t ",
+                                                "location_model": "m"}})
+
+
+def test_a_real_location_prompt_keeps_its_knobs_live():
+    cfg = {"viability": {"location_prompt": "I live in Maryland.", "location_model": "m",
+                         "location_effort": "low"}}
+    assert inert.search_settings(cfg) == {}
+
+
+# ── per-feed tier ─────────────────────────────────────────────────────────────
+
+def test_exclude_ats_duplicates_on_a_careersite_feed():
+    """It skips LinkedIn items the LinkedIn actor flagged as reposts of an ATS posting; the
+    career-site actor emits no such flag, so the condition can never fire. Nothing errors —
+    which is the problem, since a key that quietly does nothing reads like one that works."""
+    got = inert.task_settings({"name": "t", "actor": "careersite",
+                               "exclude_ats_duplicates": True})
+    assert set(got) == {"exclude_ats_duplicates"}
+    assert "linkedin actor" in got["exclude_ats_duplicates"]
+
+
+def test_the_same_setting_on_a_linkedin_feed_is_silent():
+    assert inert.task_settings({"name": "t", "actor": "linkedin",
+                                "exclude_ats_duplicates": True}) == {}
+
+
+def test_the_actor_defaults_to_linkedin_here_too():
+    """`actor` is optional and defaults to linkedin at ingest, so an entry omitting it is a
+    LinkedIn feed where the setting works — warning there would be a false positive."""
+    assert inert.task_settings({"name": "t", "exclude_ats_duplicates": True}) == {}
+
+
+def test_an_explicitly_false_flag_is_silent():
+    assert inert.task_settings({"name": "t", "actor": "careersite",
+                                "exclude_ats_duplicates": False}) == {}
+
+
+def test_a_legacy_display_loses_to_a_labels_entry():
+    """`display` is the pre-[labels] way of naming a label and [labels] wins outright
+    (config._build_label_names consults it first). Worth catching because you'd only reach
+    for `display` if you didn't know [labels] existed."""
+    got = inert.task_settings({"name": "t", "label": "cs", "display": "Career sites"},
+                              {"cs": "Career Sites"})
+    assert "display" in got and "cs" in got["display"]
+
+
+def test_a_display_with_no_labels_entry_still_does_its_job():
+    """The legacy fallback is still wired up, so this one is live, not inert."""
+    assert inert.task_settings({"name": "t", "label": "cs", "display": "Career sites"},
+                               {"other": "Other"}) == {}
+
+
+# ── the shared phrasing ───────────────────────────────────────────────────────
+
+def test_describe_names_the_scope_when_there_is_one():
+    assert inert.describe("search 'eu'", "viability.location_model", "no prompt") == (
+        "viability.location_model in search 'eu' does nothing: no prompt.")
+
+
+def test_describe_omits_an_empty_scope():
+    assert inert.describe("", "basics.auto_ghost_days", "ghosting is off") == (
+        "basics.auto_ghost_days does nothing: ghosting is off.")
+
+
+# ── declared vs effective ─────────────────────────────────────────────────────
+#
+# The gate is read from the EFFECTIVE config (its value decides whether the feature runs);
+# membership is tested against what the USER WROTE. Collapsing the two was a real bug: the
+# effective config has every shipped default merged in, so `key in effective` is true for
+# nearly every key, and a run reported four fuzzy thresholds when the file declared two.
+
+def test_a_shipped_default_is_not_reported_as_yours(tmp_path):
+    """Against the real config.toml.DEFAULT: turning a gate off must not light up the
+    defaults sitting behind it, only the keys the file actually contains."""
+    shipped = cfg_module.load_shipped_defaults(_REPO)
+    effective = cfg_module.overlay_defaults(
+        cfg_module._flatten_basics(shipped, tmp_path / "config.toml"),
+        {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9})
+    declared = {"basics": {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9}}
+    got = inert.shared_settings(effective, declared)
+    assert set(got) == {"basics.fuzzy_desc_threshold"}
+
+
+def test_the_gate_itself_is_read_from_the_effective_config(tmp_path):
+    """The mirror image: a gate the user never wrote still gates. Reading the gate from the
+    declared file would make an unwritten `fuzzy_dedup` look falsy and report everything."""
+    shipped = cfg_module.load_shipped_defaults(_REPO)
+    effective = cfg_module.overlay_defaults(
+        cfg_module._flatten_basics(shipped, tmp_path / "config.toml"), {})
+    # Shipped fuzzy_dedup is true, so a declared threshold is live even though the gate is
+    # mentioned in no file at all.
+    assert inert.shared_settings(effective, {"basics": {"fuzzy_desc_threshold": 0.9}}) == {}
+
+
+def test_omitting_declared_treats_the_dict_as_one_files_contents():
+    """The convenience default, pinned so its meaning is deliberate rather than incidental:
+    with one dict, every key in it counts as declared."""
+    one_file = {"basics": {"auto_ghost": False, "auto_ghost_days": 60}}
+    assert inert.shared_settings(one_file) == inert.shared_settings(one_file, one_file)
+
+
+def test_a_lens_reports_only_what_its_own_file_declares():
+    """A lens's effective config carries every inherited global, so the same trap applies
+    one tier down."""
+    effective = {"ai": {"model": "m"},
+                 "viability": {"auto_skip": False, "auto_skip_confidence": "medium"}}
+    assert inert.search_settings(effective, {"viability": {"auto_skip": False}}) == {}
+    assert set(inert.search_settings(effective, effective)) == {"viability.auto_skip_confidence"}

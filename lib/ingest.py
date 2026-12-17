@@ -25,6 +25,7 @@ from pathlib import Path
 
 import requests
 
+import inert
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
 from config import (ConfigError, drop_inline_aggregators, fork_aggregators,
                     load_config, migrate_config_to_basics, split_lenses,
@@ -181,28 +182,26 @@ CREATE INDEX IF NOT EXISTS idx_jss_search ON job_search_state(search_id, status)
 DEFAULT_SEARCH_ID = "__default__"
 
 
-def inert_task_warnings(task: dict) -> tuple[str, ...]:
-    """Settings on this ``[[tasks]]`` entry that are configured but cannot do anything.
+def inert_config_notes(app_cfg) -> list[str]:
+    """Every "configured but does nothing" note for a whole AppConfig, ready to print.
 
-    A key that silently does nothing is worse than a rejected one: it reads as working, and
-    the only way to find out otherwise is to go looking at the actor's payload. So far there
-    is exactly one such pairing, and it is a plausible mistake rather than a contrived
-    one — ``exclude_ats_duplicates`` exists *because* people run a LinkedIn feed and a
-    career-site feed over the same geography, so "set it on both halves of the pair" is the
-    obvious reading. It skips LinkedIn items the LinkedIn actor flagged as reposts of an ATS
-    posting; the career-site actor emits no such flag (measured: 0 of 4000 items carry the
-    key at all), so on that half the condition can never fire.
-
-    Pure, and returns messages rather than printing them, so the rule is unit-testable and
-    the caller decides where they go.
+    Walks the three scopes inert.py knows about — shared settings, each search, each feed —
+    so ingest and rescore can't drift in what they report. The rules themselves live in
+    inert.py and are pure; this is only the traversal.
     """
-    out = []
-    if task.get("exclude_ats_duplicates") and task.get("actor") == "careersite":
-        out.append(
-            "exclude_ats_duplicates is set on a careersite task, where it does nothing — "
-            "the 'ats_duplicate' flag it reads is emitted only by the linkedin actor. "
-            "Set it on the LinkedIn half of the pair (or drop it here).")
-    return tuple(out)
+    labels = {}
+    for s in app_cfg.searches:
+        labels.update((s.config.get("labels") or {}))
+    notes = [inert.describe("", path, why)
+             for path, why in sorted(inert.shared_settings(app_cfg.shared, app_cfg.raw_canonical).items())]
+    for s in app_cfg.searches:
+        notes += [inert.describe(f"search {s.id!r}", path, why)
+                  for path, why in sorted(inert.search_settings(s.config, s.own or {}).items())]
+        for task in s.tasks:
+            notes += [inert.describe(f"feed {task.get('name')!r} of search {s.id!r}",
+                                     f"[[tasks]].{key}", why)
+                      for key, why in sorted(inert.task_settings(task, labels).items())]
+    return notes
 
 
 def state_key(search_id: str, task_name: str) -> str:
@@ -2257,6 +2256,12 @@ def main() -> None:
               "Runs created after this ingest normally.")
         sys.exit(0)
 
+    # Settings that are configured but gated off by another setting. Same stance as
+    # warn_effort_ignored: said out loud every run, never fatal — an inert key changes no
+    # behaviour, and failing a 1am cron ingest over a harmless leftover is the worse trade.
+    for line in inert_config_notes(app_cfg):
+        print(f"NOTE: {line}", file=sys.stderr)
+
     reset_on_change_global: bool = shared["reset_on_change"]
     auto_ghost: bool             = shared["auto_ghost"]
     auto_ghost_days: int         = shared["auto_ghost_days"]
@@ -2375,11 +2380,6 @@ def main() -> None:
         # Name the owning search: with a shared Apify task, otherwise-identical lines are ambiguous.
         print(f"[{search_name}] Fetching runs for '{task_name}' "
               f"({label_desc}, actor: {actor_type}{sched_desc}) ...")
-        # Same stance as warn_effort_ignored: a deliberately-configured setting that is being
-        # thrown away says so on stderr, every run. Not fatal — it changes no behaviour, and
-        # failing a 1am cron ingest over a harmless key would be the worse trade.
-        for note in inert_task_warnings(task):
-            print(f"  NOTE: {note}", file=sys.stderr)
         try:
             all_runs = fetch_task_runs(username, task_name, api_token)
             # Rename-proof: selection is keyed on run_id within this search, not the task

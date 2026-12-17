@@ -363,6 +363,13 @@ the page never leaves you asking "then what *is* it using?". Three states:
   config.toml.DEFAULT`), because for a per-search setting the parent lives on another tab.
 - **`not set`** — nothing is in effect, from any source.
 
+A setting that another setting switches off is also marked, independently of the three
+above — **`does nothing`**, with the reason in place (`auto_ghost_days` when ghosting is off,
+the `location_*` trio when there's no `location_prompt`, and so on). It's shown rather than
+hidden, because a key that's in your file and absent from the page is the thing this page
+must never do. `ingest.sh` and `rescore_viability.sh` print the same notes at startup from
+the same rules, so the log and the page can't disagree; they're notes, never failures.
+
 The badges are mutually exclusive and resolved in that order. `inherited` values come from
 the same functions the scorer and reformatter call, so the page can't claim a fallback the
 code doesn't honour — which matters most for the location sub-call, whose parent depends on

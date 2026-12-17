@@ -543,36 +543,3 @@ def test_passthrough_argv_reconstructs_flags():
     assert out[out.index("--current-viability") + 1] == "high"
     assert out[out.index("--previous-days") + 1] == "7"
     assert "--all" not in out and "--since" not in out
-
-
-# ── inert per-task settings ───────────────────────────────────────────────────
-
-def test_exclude_ats_duplicates_on_a_careersite_task_is_called_out():
-    """It skips LinkedIn items the LinkedIn actor flagged as reposts of an ATS posting; the
-    career-site actor emits no such flag, so the condition can never fire there. Nothing
-    errors and nothing is dropped — which is the problem, since a key that quietly does
-    nothing reads exactly like one that works."""
-    notes = ingest.inert_task_warnings(
-        {"name": "t", "actor": "careersite", "exclude_ats_duplicates": True})
-    assert len(notes) == 1
-    assert "careersite" in notes[0] and "linkedin" in notes[0]
-
-
-def test_the_same_setting_on_a_linkedin_task_is_silent():
-    assert ingest.inert_task_warnings(
-        {"name": "t", "actor": "linkedin", "exclude_ats_duplicates": True}) == ()
-
-
-def test_an_unset_flag_is_silent_on_either_actor():
-    """Only an EXPLICIT setting earns a notice — the default is False everywhere, and warning
-    about a key nobody wrote would make the notice worthless on sight."""
-    for actor in ("careersite", "linkedin"):
-        assert ingest.inert_task_warnings({"name": "t", "actor": actor}) == ()
-        assert ingest.inert_task_warnings(
-            {"name": "t", "actor": actor, "exclude_ats_duplicates": False}) == ()
-
-
-def test_the_actor_defaults_to_linkedin_for_this_check_too():
-    """`actor` is optional and defaults to linkedin at ingest, so an entry that omits it is a
-    LinkedIn feed and the setting works — warning there would be a false positive."""
-    assert ingest.inert_task_warnings({"name": "t", "exclude_ats_duplicates": True}) == ()

@@ -1,0 +1,138 @@
+"""Settings that are configured but cannot do anything, because another setting gates them.
+
+A key that silently does nothing is worse than one that errors: it reads as working, and the
+only way to find out otherwise is to go read the code that was supposed to consume it. Every
+rule here is the same shape — *you set X, but Y is off, so X is never consulted* — and every
+one of them is a plausible mistake rather than a contrived one, usually because the gate and
+the gated key are in different stanzas, or because the gate's default makes the pair look
+live.
+
+Three deliberate properties:
+
+* **Pure, and keyed by the settings catalog's dotted path.** The batch entry points print
+  these as startup notes; the settings page marks the same fields in place. One rule set, so
+  a note in the ingest log and a badge on the page can't disagree.
+* **Never fatal.** An inert key changes no behaviour, and failing a 1am cron ingest over a
+  harmless leftover is the worse trade. Same stance as `ai_config.warn_effort_ignored`.
+* **Only an EXPLICIT setting is reported.** Every gated key here has a default, so warning
+  about one the user never wrote would fire on almost every config and be ignored on sight.
+  That is why the rules test membership (`"k" in cfg`) rather than truthiness.
+
+What is deliberately NOT here: cases that already announce themselves. `[viability].enabled
+= false` makes the whole stanza inert, but `rescore_viability.py` says so and exits; an
+unpriced model is fatal; `use_ai_on_descriptions` with no key already warns; an unresolvable
+`schedule_name` warns and lists the alternatives. Repeating those would dilute the notices
+that aren't said anywhere else.
+"""
+
+# Gate → the keys it switches off, within one stanza. Written as data because the interesting
+# part is the pairing, and a reader checking "is this list complete?" should not have to read
+# control flow to do it.
+_SHARED_RULES: tuple[tuple[str, str, bool, tuple[str, ...], str], ...] = (
+    # (stanza, gate key, gate default, gated keys, why)
+    ("basics", "auto_ghost", False, ("auto_ghost_days",),
+     "auto-ghosting is off, so nothing is ever waiting this long"),
+    ("basics", "fuzzy_dedup", True,
+     ("fuzzy_desc_threshold", "fuzzy_title_threshold", "fuzzy_title_word_threshold",
+      "fuzzy_title_id_gate"),
+     "near-duplicate grouping is off, so no postings are ever compared"),
+    ("descriptions", "use_ai_on_descriptions", False, ("model", "effort", "api_key"),
+     "description tidying is off, so no reformatting call is ever made"),
+)
+
+_SEARCH_RULES: tuple[tuple[str, str, bool, tuple[str, ...], str], ...] = (
+    ("viability", "auto_skip", False, ("auto_skip_confidence",),
+     "auto-skip is off, so no job is ever skipped on its rating"),
+)
+
+
+def _section(cfg: dict, stanza: str, probe: str) -> dict:
+    """A stanza of `cfg`, falling back to the bare top level for a `[basics]` key.
+
+    The loader still accepts the layout that predates `[basics]`, and an un-migrated config
+    is *more* likely to hold leftovers than a fresh one — so a rule that only looked under
+    the stanza would stop firing exactly where it is most useful.
+    """
+    section = cfg.get(stanza, {}) or {}
+    if stanza == "basics" and probe not in section and probe in cfg:
+        return cfg
+    return section
+
+
+def _apply(effective: dict, declared: dict, rules) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for stanza, gate, gate_default, gated, why in rules:
+        if _section(effective, stanza, gate).get(gate, gate_default):
+            continue
+        for key in gated:
+            # Membership is tested against what the USER WROTE, never the effective config.
+            # The effective one has every shipped default merged in, so `key in effective`
+            # is true for almost every key — the notice would fire on settings nobody chose
+            # and be ignored within a week. The gate above reads the effective config,
+            # because its VALUE is what decides whether the feature runs.
+            if key in _section(declared, stanza, key):
+                out[f"{stanza}.{key}"] = why
+    return out
+
+
+def shared_settings(shared: dict, declared: dict | None = None) -> dict[str, str]:
+    """Inert keys in the system tier, as {dotted path: why}.
+
+    `shared` is the EFFECTIVE config (gates are read from it, defaults included); `declared`
+    is what `config.toml` itself says (`AppConfig.raw_canonical`) and decides which keys are
+    the user's own. Pass both from any caller holding an overlaid config — omitting
+    `declared` treats every shipped default as hand-written, which is only ever right for a
+    dict that genuinely is one file's contents.
+    """
+    return _apply(shared, shared if declared is None else declared, _SHARED_RULES)
+
+
+def search_settings(config: dict, declared: dict | None = None) -> dict[str, str]:
+    """Inert keys in one search, as {dotted path: why}. `declared` is the lens's own file
+    (`Search.own`); see shared_settings for why the two dicts are not interchangeable."""
+    own = config if declared is None else declared
+    out = _apply(config, own, _SEARCH_RULES)
+    viability = config.get("viability", {}) or {}
+    declared_viability = (own.get("viability", {}) or {})
+    # Not a boolean gate, so it can't be expressed as a rule row: the location sub-call only
+    # happens when there is a geography prompt to run it against. Three keys go quiet on one
+    # empty string, in a different part of the same stanza — the easiest of these to miss.
+    if not str(viability.get("location_prompt") or "").strip():
+        for key in ("location_model", "location_effort", "location_use_description"):
+            if key in declared_viability:
+                out[f"viability.{key}"] = (
+                    "there is no location_prompt, so the location sub-call never runs")
+    return out
+
+
+def task_settings(task: dict, labels: dict | None = None) -> dict[str, str]:
+    """Inert keys on one `[[tasks]]` entry, as {bare key: why}.
+
+    `labels` is the union of every search's `[labels]` map, which is what
+    `config._build_label_names` consults before falling back to a task's `display`.
+    """
+    out: dict[str, str] = {}
+    if task.get("exclude_ats_duplicates") and task.get("actor") == "careersite":
+        # Measured on a real database: 3,989 of 4,000 LinkedIn items carry an `ats_duplicate`
+        # flag (223 of them true) against 0 of 4,000 career-site items. The check runs for
+        # every item regardless of actor, so there is no error — the condition just can never
+        # be true. A plausible mistake, because the setting exists FOR the case where a
+        # LinkedIn feed and a career-site feed cover one geography, making "set it on both
+        # halves" the obvious reading.
+        out["exclude_ats_duplicates"] = (
+            "this is a careersite feed, and the 'ats_duplicate' flag it reads is emitted "
+            "only by the linkedin actor — set it on the LinkedIn half of the pair")
+    label = task.get("label")
+    if task.get("display") and label and label in (labels or {}):
+        # `display` is the pre-[labels] way of naming a label, and [labels] wins outright.
+        # Worth catching because you would only reach for `display` if you didn't know
+        # [labels] existed — so the odds of setting both unknowingly are highest here.
+        out["display"] = (
+            f"[labels] already names {label!r}, and it wins — this legacy key is ignored")
+    return out
+
+
+def describe(scope: str, path: str, why: str) -> str:
+    """One warning as a batch entry point prints it. Shared so the two logs read alike."""
+    where = f" in {scope}" if scope else ""
+    return f"{path}{where} does nothing: {why}."
