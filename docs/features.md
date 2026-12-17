@@ -363,12 +363,23 @@ the page never leaves you asking "then what *is* it using?". Three states:
   config.toml.DEFAULT`), because for a per-search setting the parent lives on another tab.
 - **`not set`** — nothing is in effect, from any source.
 
-A setting that another setting switches off is also marked, independently of the three
-above — **`does nothing`**, with the reason in place (`auto_ghost_days` when ghosting is off,
-the `location_*` trio when there's no `location_prompt`, and so on). It's shown rather than
-hidden, because a key that's in your file and absent from the page is the thing this page
-must never do. `ingest.sh` and `rescore_viability.sh` print the same notes at startup from
-the same rules, so the log and the page can't disagree; they're notes, never failures.
+A setting that another setting switches off is marked too, independently of the three
+above, and the wording depends on whose value it is:
+
+- **`(dormant)`**, appended to `default` or `inherited` — a value you didn't choose, sitting
+  ready behind an off switch. `config.toml.DEFAULT` pre-sets these deliberately, so that
+  enabling a feature gives you a sensible setting instead of a blank: ghosting ships off with
+  `auto_ghost_days = 180` waiting, tidying off with `effort = "low"` waiting. Informational —
+  there is nothing to do about it.
+- **`inactive`** — a value *you* wrote that isn't running. Either the switch was meant to be
+  on, or the line is a leftover from a feature you turned off. Both carry the reason and,
+  where there's a control to point at, which one to switch on: *"there is no location_prompt,
+  so the location sub-call never runs — switch on Where you'll work to use it"*.
+
+`ingest.sh` and `rescore_viability.sh` print the `inactive` ones at startup from the same
+rules, so the log and the page can't disagree. Dormant ones stay off the log: a cron job
+running six times a day restating the shipped defaults is a log nobody reads. Neither is ever
+a failure.
 
 The badges are mutually exclusive and resolved in that order. `inherited` values come from
 the same functions the scorer and reformatter call, so the page can't claim a fallback the

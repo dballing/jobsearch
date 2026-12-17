@@ -534,11 +534,26 @@ class Resolved:
     # know the cascades, and guessing one would be a claim the resolvers might not honour.
     inherited_from: str | None = None
 
-    # Why this setting currently does nothing, from lib/inert.py — another setting gates it.
-    # Orthogonal to the badge states above: an inert field may be set, defaulted or
-    # inherited, and is still inert. Supplied by the caller for the same reason as
-    # inherited_from — the rules are about feature behaviour, which this module doesn't know.
-    inert_because: str | None = None
+    # An inert.Inert (why it currently does nothing, and the dotted path of the setting that
+    # would activate it) or None. Orthogonal to the badge states above: an inert field may be
+    # set, defaulted or inherited, and is still inert — which is the distinction the page
+    # draws, since "a shipped value waiting for the feature" and "you set this and it isn't
+    # running" want different words. Held opaquely and supplied by the caller for the same
+    # reason as inherited_from: the rules are about feature behaviour, which this module
+    # doesn't know.
+    inert: object | None = None
+
+    @property
+    def is_dormant(self) -> bool:
+        """Inert, and a value the user didn't choose — shipped or inherited. Informational:
+        it is how a feature comes with sensible settings ready for the day you enable it."""
+        return self.inert is not None and not self.is_set
+
+    @property
+    def is_inactive(self) -> bool:
+        """Inert, and the user's OWN value. Actionable, in a way dormant isn't: either the
+        gate was meant to be on, or this line is a leftover."""
+        return self.inert is not None and self.is_set
 
     @property
     def is_default(self) -> bool:
@@ -561,6 +576,20 @@ def _as_display(value: object) -> str:
     if isinstance(value, (list, tuple)):
         return "\n".join(str(v) for v in value)
     return str(value)
+
+
+def label_for(dotted: str) -> str:
+    """A catalogued field's plain-English label, or the dotted path if it isn't one.
+
+    Used to phrase the "turn this on" nudge in the words the page itself uses for that
+    control, rather than making the reader map `descriptions.use_ai_on_descriptions` back to
+    the switch two rows up. Falls back to the path so an uncatalogued gate still points
+    somewhere real.
+    """
+    for f in FIELDS:
+        if f.dotted == dotted:
+            return f.label
+    return dotted
 
 
 def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
@@ -591,14 +620,14 @@ def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
             source = None            # the parent is unset too: genuinely nothing in effect
         else:
             shown = inherited_value
-    why_inert = (inert or {}).get(f.dotted)
+    entry_inert = (inert or {}).get(f.dotted)
     if f.kind == "secret":
         # Never carry the plaintext past this point: `raw` is what a template reaches for
         # when it wants a checkbox state or a list, and a secret has no such use. An inherited
         # credential is masked exactly like an owned one — the reveal endpoint is the only way
         # to the plaintext either way.
-        return Resolved(f, None, is_set, mask_secret(shown), has_default, source, why_inert)
-    return Resolved(f, shown, is_set, _as_display(shown), has_default, source, why_inert)
+        return Resolved(f, None, is_set, mask_secret(shown), has_default, source, entry_inert)
+    return Resolved(f, shown, is_set, _as_display(shown), has_default, source, entry_inert)
 
 
 def resolve_section(section: Section, raw: dict, defaults: dict | None = None,

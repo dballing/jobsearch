@@ -730,10 +730,11 @@ def main() -> None:
     # Settings gated off by another setting. Scoped to the search this process is handling
     # (the multi-search run forks one child per search), plus the shared tier — so each
     # child's log reports exactly the config it is about to use. See lib/inert.py.
-    for path, why in sorted({
+    for path, entry in sorted({
             **inert.shared_settings(config, app_cfg.raw_canonical),
             **inert.search_settings(config, search_obj.own or {})}.items()):
-        print(f"NOTE: {inert.describe('', path, why)}", file=sys.stderr)
+        if entry.declared:   # dormant shipped values belong on the settings page, not here
+            print(f"NOTE: {inert.describe('', path, entry)}", file=sys.stderr)
 
     auto_skip          = viability_cfg.get("auto_skip", False)
     auto_skip_conf_raw = viability_cfg.get("auto_skip_confidence", "low").lower().strip()

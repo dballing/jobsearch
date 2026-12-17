@@ -14,9 +14,13 @@ Three deliberate properties:
   a note in the ingest log and a badge on the page can't disagree.
 * **Never fatal.** An inert key changes no behaviour, and failing a 1am cron ingest over a
   harmless leftover is the worse trade. Same stance as `ai_config.warn_effort_ignored`.
-* **Only an EXPLICIT setting is reported.** Every gated key here has a default, so warning
-  about one the user never wrote would fire on almost every config and be ignored on sight.
-  That is why the rules test membership (`"k" in cfg`) rather than truthiness.
+* **Whose value it is decides how loudly it is said.** Every gated key here has a shipped
+  default, and `config.toml.DEFAULT` deliberately pre-sets some of them behind an off switch
+  so that enabling a feature gives a sensible setting rather than a blank. Those come back
+  with ``declared=False``: the settings page shows them quietly ("default (dormant)") and
+  the batch logs drop them, because a cron log restating the shipped defaults every run is
+  one nobody reads. A key the user actually wrote comes back ``declared=True`` and is said
+  out loud in both places — it is either a gate they meant to turn on, or a leftover.
 
 What is deliberately NOT here: cases that already announce themselves. `[viability].enabled
 = false` makes the whole stanza inert, but `rescore_viability.py` says so and exits; an
@@ -24,6 +28,25 @@ unpriced model is fatal; `use_ai_on_descriptions` with no key already warns; an 
 `schedule_name` warns and lists the alternatives. Repeating those would dilute the notices
 that aren't said anywhere else.
 """
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Inert:
+    """Why a setting currently does nothing, and what would change that.
+
+    ``gate`` is the dotted path of the setting that would activate it, or None where there
+    isn't one to point at (a feed on the wrong actor has no switch to flip). Callers show it
+    as a nudge — the reason alone tells you something is off without telling you what to go
+    and turn on, which for `location_*` means hunting through a stanza for an empty string.
+    """
+    why: str
+    gate: str | None = None
+    # Did the USER write this key, or is it a shipped/inherited value sitting behind the
+    # gate? Same fact, two audiences — see the module docstring.
+    declared: bool = True
+
 
 # Gate → the keys it switches off, within one stanza. Written as data because the interesting
 # part is the pairing, and a reader checking "is this list complete?" should not have to read
@@ -59,23 +82,23 @@ def _section(cfg: dict, stanza: str, probe: str) -> dict:
     return section
 
 
-def _apply(effective: dict, declared: dict, rules) -> dict[str, str]:
+def _apply(effective: dict, declared: dict, rules) -> "dict[str, Inert]":
     out: dict[str, str] = {}
     for stanza, gate, gate_default, gated, why in rules:
         if _section(effective, stanza, gate).get(gate, gate_default):
             continue
         for key in gated:
-            # Membership is tested against what the USER WROTE, never the effective config.
-            # The effective one has every shipped default merged in, so `key in effective`
-            # is true for almost every key — the notice would fire on settings nobody chose
-            # and be ignored within a week. The gate above reads the effective config,
-            # because its VALUE is what decides whether the feature runs.
-            if key in _section(declared, stanza, key):
-                out[f"{stanza}.{key}"] = why
+            # The gate above reads the EFFECTIVE config, because its value is what decides
+            # whether the feature runs: a fuzzy_dedup nobody wrote still gates, and reading
+            # it from the file alone would make it look falsy and report everything.
+            if key not in _section(effective, stanza, key):
+                continue
+            out[f"{stanza}.{key}"] = Inert(why, f"{stanza}.{gate}",
+                                           declared=key in _section(declared, stanza, key))
     return out
 
 
-def shared_settings(shared: dict, declared: dict | None = None) -> dict[str, str]:
+def shared_settings(shared: dict, declared: dict | None = None) -> "dict[str, Inert]":
     """Inert keys in the system tier, as {dotted path: why}.
 
     `shared` is the EFFECTIVE config (gates are read from it, defaults included); `declared`
@@ -87,7 +110,7 @@ def shared_settings(shared: dict, declared: dict | None = None) -> dict[str, str
     return _apply(shared, shared if declared is None else declared, _SHARED_RULES)
 
 
-def search_settings(config: dict, declared: dict | None = None) -> dict[str, str]:
+def search_settings(config: dict, declared: dict | None = None) -> "dict[str, Inert]":
     """Inert keys in one search, as {dotted path: why}. `declared` is the lens's own file
     (`Search.own`); see shared_settings for why the two dicts are not interchangeable."""
     own = config if declared is None else declared
@@ -99,13 +122,14 @@ def search_settings(config: dict, declared: dict | None = None) -> dict[str, str
     # empty string, in a different part of the same stanza — the easiest of these to miss.
     if not str(viability.get("location_prompt") or "").strip():
         for key in ("location_model", "location_effort", "location_use_description"):
-            if key in declared_viability:
-                out[f"viability.{key}"] = (
-                    "there is no location_prompt, so the location sub-call never runs")
+            if key in viability:
+                out[f"viability.{key}"] = Inert(
+                    "there is no location_prompt, so the location sub-call never runs",
+                    "viability.location_prompt", declared=key in declared_viability)
     return out
 
 
-def task_settings(task: dict, labels: dict | None = None) -> dict[str, str]:
+def task_settings(task: dict, labels: dict | None = None) -> "dict[str, Inert]":
     """Inert keys on one `[[tasks]]` entry, as {bare key: why}.
 
     `labels` is the union of every search's `[labels]` map, which is what
@@ -119,7 +143,9 @@ def task_settings(task: dict, labels: dict | None = None) -> dict[str, str]:
         # be true. A plausible mistake, because the setting exists FOR the case where a
         # LinkedIn feed and a career-site feed cover one geography, making "set it on both
         # halves" the obvious reading.
-        out["exclude_ats_duplicates"] = (
+        # No `gate` to name: the fix is to move the setting to the other feed, not to switch
+        # something on here.
+        out["exclude_ats_duplicates"] = Inert(
             "this is a careersite feed, and the 'ats_duplicate' flag it reads is emitted "
             "only by the linkedin actor — set it on the LinkedIn half of the pair")
     label = task.get("label")
@@ -127,12 +153,15 @@ def task_settings(task: dict, labels: dict | None = None) -> dict[str, str]:
         # `display` is the pre-[labels] way of naming a label, and [labels] wins outright.
         # Worth catching because you would only reach for `display` if you didn't know
         # [labels] existed — so the odds of setting both unknowingly are highest here.
-        out["display"] = (
+        out["display"] = Inert(
             f"[labels] already names {label!r}, and it wins — this legacy key is ignored")
     return out
 
 
-def describe(scope: str, path: str, why: str) -> str:
+def describe(scope: str, path: str, entry: "Inert | str") -> str:
     """One warning as a batch entry point prints it. Shared so the two logs read alike."""
+    why = entry if isinstance(entry, str) else entry.why
+    gate = None if isinstance(entry, str) else entry.gate
     where = f" in {scope}" if scope else ""
-    return f"{path}{where} does nothing: {why}."
+    nudge = f" Turn on {gate} to use it." if gate else ""
+    return f"{path}{where} does nothing: {why}.{nudge}"

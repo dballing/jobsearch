@@ -23,17 +23,21 @@
        "default" badge on purpose: `default` means a real value is in effect, `not set`
        means nothing is. #}
     {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal"
-           title="Not set in your config — this value comes from {{ defaults_file or 'the built-in defaults' }}">default</span>
+           title="Not set in your config — this value comes from {{ defaults_file or 'the built-in defaults' }}{% if r.is_dormant %}, and is waiting for the feature to be switched on{% endif %}">default{% if r.is_dormant %} (dormant){% endif %}</span>
     {% elif r.is_inherited %}<span class="badge text-bg-secondary ms-1 fw-normal"
-           title="Not set here — this feature falls back to {{ r.inherited_from }}, and the value shown is what it resolves to">inherited</span>
+           title="Not set here — this feature falls back to {{ r.inherited_from }}, and the value shown is what it resolves to">inherited{% if r.is_dormant %} (dormant){% endif %}</span>
     {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
-    {% if r.inert_because %}<span class="badge text-bg-warning ms-1 fw-normal"
-           title="{{ r.inert_because }}">does nothing</span>{% endif %}
+    {% if r.is_inactive %}<span class="badge text-bg-warning ms-1 fw-normal"
+           title="{{ r.inert.why }}">inactive</span>{% endif %}
     <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
     <div class="text-muted" style="font-size:.75em">
       <code>{{ f.dotted }}</code>
       {% if r.is_inherited %}<span class="ms-1">↳ from <code>{{ r.inherited_from }}</code></span>{% endif %}
-      {% if r.inert_because %}<div class="text-warning">{{ r.inert_because }}</div>{% endif %}
+      {% if r.inert %}
+      <div class="{{ 'text-warning' if r.is_inactive else 'text-muted' }}">
+        {{ r.inert.why }}{% if r.inert.gate %} — switch on
+        <span class="fw-semibold">{{ r.inert.gate | field_label }}</span> to use it{% endif %}
+      </div>{% endif %}
       {% if f.doc_anchor %}
       <a href="https://github.com/dballing/jobsearch/blob/main/docs/configuration.md#{{ f.doc_anchor }}"
          target="_blank" rel="noopener" class="ms-1" title="Full reference for this setting">docs</a>
@@ -90,7 +94,7 @@
    rather than hidden: a key that is in the file and absent from the page is the bug the
    feeds table was fixed not to have, and "set but doing nothing" is the thing worth saying.
    Same wording as the ingest/rescore startup notes, from the same rules in lib/inert.py. #}
-{% macro inert_note(why) %}{% if why %}<span class="text-warning small">— does nothing: {{ why }}</span>{% endif %}{% endmacro %}
+{% macro inert_note(entry) %}{% if entry %}<span class="text-warning small">— inactive: {{ entry.why }}</span>{% endif %}{% endmacro %}
 
 {# A whole section's fields, non-advanced first, advanced tucked into a <details>. The split
    is per-section rather than page-wide so an advanced knob stays next to the plain settings

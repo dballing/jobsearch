@@ -192,15 +192,17 @@ def inert_config_notes(app_cfg) -> list[str]:
     labels = {}
     for s in app_cfg.searches:
         labels.update((s.config.get("labels") or {}))
-    notes = [inert.describe("", path, why)
-             for path, why in sorted(inert.shared_settings(app_cfg.shared, app_cfg.raw_canonical).items())]
+    notes = [inert.describe("", path, e)
+             for path, e in sorted(inert.shared_settings(
+                 app_cfg.shared, app_cfg.raw_canonical).items()) if e.declared]
     for s in app_cfg.searches:
-        notes += [inert.describe(f"search {s.id!r}", path, why)
-                  for path, why in sorted(inert.search_settings(s.config, s.own or {}).items())]
+        notes += [inert.describe(f"search {s.id!r}", path, e)
+                  for path, e in sorted(inert.search_settings(
+                      s.config, s.own or {}).items()) if e.declared]
         for task in s.tasks:
             notes += [inert.describe(f"feed {task.get('name')!r} of search {s.id!r}",
-                                     f"[[tasks]].{key}", why)
-                      for key, why in sorted(inert.task_settings(task, labels).items())]
+                                     f"[[tasks]].{key}", e)
+                      for key, e in sorted(inert.task_settings(task, labels).items())]
     return notes
 
 

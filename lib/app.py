@@ -57,6 +57,7 @@ app = Flask(__name__)
 # than precomputed per row, which would mean threading a parallel structure through the view
 # just to answer "what else is in this table?".
 app.jinja_env.filters["extra_task_keys"] = settings_schema.extra_task_keys
+app.jinja_env.filters["field_label"] = settings_schema.label_for
 PER_PAGE = 25                                  # default page size
 PER_PAGE_OPTIONS = ["25", "50", "100", "200", "all"]  # user-selectable page sizes
 

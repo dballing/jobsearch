@@ -880,3 +880,51 @@ def test_the_real_configs_feeds_are_fully_rendered():
     raw = tomllib.loads(Path("search.toml.example").read_text())
     for task in raw.get("tasks") or []:
         assert ss.extra_task_keys(task) == (), task
+
+
+# ── dormant vs inactive ───────────────────────────────────────────────────────
+#
+# Same fact, two audiences. A shipped or inherited value sitting behind an off switch is the
+# feature arriving ready for the day you enable it — worth noting, nothing to do. A value you
+# WROTE that isn't running is either a gate you meant to turn on or a leftover line.
+
+def _inert(why, gate=None):
+    import inert
+    return inert.Inert(why, gate)
+
+
+def test_a_shipped_value_behind_an_off_switch_is_dormant_not_inactive():
+    f = _field("descriptions.effort")
+    r = ss.resolve_field(f, {}, {"descriptions": {"effort": "low"}}, None,
+                         {"descriptions.effort": _inert("tidying is off",
+                                                        "descriptions.use_ai_on_descriptions")})
+    assert (r.is_default, r.is_dormant, r.is_inactive) == (True, True, False)
+
+
+def test_your_own_value_behind_an_off_switch_is_inactive():
+    f = _field("descriptions.effort")
+    r = ss.resolve_field(f, {"descriptions": {"effort": "max"}}, None, None,
+                         {"descriptions.effort": _inert("tidying is off",
+                                                        "descriptions.use_ai_on_descriptions")})
+    assert (r.is_set, r.is_dormant, r.is_inactive) == (True, False, True)
+
+
+def test_an_inherited_value_behind_an_off_switch_is_dormant():
+    """You didn't choose it here either, so it reads the same as a shipped one."""
+    f = _field("descriptions.model")
+    r = ss.resolve_field(f, {}, None, _labels({"ai": {"model": "claude-haiku-5-5"}}),
+                         {"descriptions.model": _inert("tidying is off",
+                                                       "descriptions.use_ai_on_descriptions")})
+    assert (r.is_inherited, r.is_dormant, r.is_inactive) == (True, True, False)
+
+
+def test_a_live_setting_is_neither():
+    r = ss.resolve_field(_field("descriptions.effort"), {"descriptions": {"effort": "low"}})
+    assert (r.is_dormant, r.is_inactive) == (False, False)
+
+
+def test_the_nudge_uses_the_pages_own_words_for_the_switch():
+    """"descriptions.use_ai_on_descriptions" asks the reader to map a path back to a control
+    they can see two rows up; the label is what that control is actually called."""
+    assert ss.label_for("descriptions.use_ai_on_descriptions") == "Tidy up job descriptions"
+    assert ss.label_for("not.catalogued") == "not.catalogued"

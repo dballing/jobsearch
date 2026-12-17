@@ -32,7 +32,7 @@ def test_the_fuzzy_thresholds_go_quiet_together():
                       "fuzzy_title_id_gate": True}}
     got = inert.shared_settings(cfg)
     assert set(got) == {"basics.fuzzy_desc_threshold", "basics.fuzzy_title_id_gate"}
-    assert all("near-duplicate grouping is off" in why for why in got.values())
+    assert all("near-duplicate grouping is off" in e.why for e in got.values())
 
 
 def test_fuzzy_dedup_defaults_to_on_so_thresholds_alone_are_live():
@@ -84,7 +84,7 @@ def test_the_location_knobs_go_quiet_without_a_location_prompt():
     got = inert.search_settings(cfg)
     assert set(got) == {"viability.location_model", "viability.location_effort",
                         "viability.location_use_description"}
-    assert all("no location_prompt" in why for why in got.values())
+    assert all("no location_prompt" in e.why for e in got.values())
 
 
 def test_a_whitespace_only_prompt_counts_as_absent():
@@ -109,7 +109,7 @@ def test_exclude_ats_duplicates_on_a_careersite_feed():
     got = inert.task_settings({"name": "t", "actor": "careersite",
                                "exclude_ats_duplicates": True})
     assert set(got) == {"exclude_ats_duplicates"}
-    assert "linkedin actor" in got["exclude_ats_duplicates"]
+    assert "linkedin actor" in got["exclude_ats_duplicates"].why
 
 
 def test_the_same_setting_on_a_linkedin_feed_is_silent():
@@ -134,7 +134,7 @@ def test_a_legacy_display_loses_to_a_labels_entry():
     for `display` if you didn't know [labels] existed."""
     got = inert.task_settings({"name": "t", "label": "cs", "display": "Career sites"},
                               {"cs": "Career Sites"})
-    assert "display" in got and "cs" in got["display"]
+    assert "display" in got and "cs" in got["display"].why
 
 
 def test_a_display_with_no_labels_entry_still_does_its_job():
@@ -146,13 +146,54 @@ def test_a_display_with_no_labels_entry_still_does_its_job():
 # ── the shared phrasing ───────────────────────────────────────────────────────
 
 def test_describe_names_the_scope_when_there_is_one():
-    assert inert.describe("search 'eu'", "viability.location_model", "no prompt") == (
+    assert inert.describe("search 'eu'", "viability.location_model",
+                          inert.Inert("no prompt")) == (
         "viability.location_model in search 'eu' does nothing: no prompt.")
 
 
 def test_describe_omits_an_empty_scope():
-    assert inert.describe("", "basics.auto_ghost_days", "ghosting is off") == (
+    assert inert.describe("", "basics.auto_ghost_days", inert.Inert("ghosting is off")) == (
         "basics.auto_ghost_days does nothing: ghosting is off.")
+
+
+def test_describe_points_at_the_switch_when_there_is_one():
+    """The reason alone says something is off without saying what to turn on — which for the
+    location trio means hunting a stanza for an empty string."""
+    line = inert.describe("", "descriptions.effort",
+                          inert.Inert("tidying is off", "descriptions.use_ai_on_descriptions"))
+    assert line.endswith("Turn on descriptions.use_ai_on_descriptions to use it.")
+
+
+def test_a_rule_with_no_switch_to_point_at_adds_no_nudge():
+    """`exclude_ats_duplicates` on a careersite feed is fixed by moving the setting, not by
+    enabling something — a "turn on X" nudge there would send the reader looking for a
+    control that doesn't exist."""
+    entry = inert.task_settings({"name": "t", "actor": "careersite",
+                                 "exclude_ats_duplicates": True})["exclude_ats_duplicates"]
+    assert entry.gate is None
+    assert "Turn on" not in inert.describe("", "x", entry)
+
+
+def test_every_gate_a_rule_names_is_a_real_setting():
+    """A nudge pointing at a path that is in no config file would be worse than no nudge."""
+    import settings_schema as ss
+    catalogued = {f.dotted for f in ss.FIELDS}
+    cases = [
+        inert.shared_settings({"basics": {"auto_ghost": False, "auto_ghost_days": 1},
+                               "descriptions": {"use_ai_on_descriptions": False,
+                                                "model": "m", "effort": "low"}}),
+        inert.shared_settings({"basics": {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9,
+                                          "fuzzy_title_threshold": 0.6,
+                                          "fuzzy_title_word_threshold": 0.6,
+                                          "fuzzy_title_id_gate": True}}),
+        inert.search_settings({"viability": {"auto_skip": False,
+                                             "auto_skip_confidence": "low",
+                                             "location_model": "m", "location_effort": "low",
+                                             "location_use_description": True}}),
+    ]
+    gates = {e.gate for got in cases for e in got.values() if e.gate}
+    assert gates, "no rule named a gate — the assertion below would pass vacuously"
+    assert gates <= catalogued, f"not catalogued: {gates - catalogued}"
 
 
 # ── declared vs effective ─────────────────────────────────────────────────────
@@ -163,15 +204,18 @@ def test_describe_omits_an_empty_scope():
 # nearly every key, and a run reported four fuzzy thresholds when the file declared two.
 
 def test_a_shipped_default_is_not_reported_as_yours(tmp_path):
-    """Against the real config.toml.DEFAULT: turning a gate off must not light up the
-    defaults sitting behind it, only the keys the file actually contains."""
+    """Against the real config.toml.DEFAULT: the thresholds sitting behind a gate you turned
+    off are reported as DORMANT, and only the one your file names is yours. Collapsing the
+    two was a real bug — a file declaring one threshold produced four identical warnings."""
     shipped = cfg_module.load_shipped_defaults(_REPO)
     effective = cfg_module.overlay_defaults(
         cfg_module._flatten_basics(shipped, tmp_path / "config.toml"),
         {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9})
     declared = {"basics": {"fuzzy_dedup": False, "fuzzy_desc_threshold": 0.9}}
     got = inert.shared_settings(effective, declared)
-    assert set(got) == {"basics.fuzzy_desc_threshold"}
+    assert {k for k, e in got.items() if e.declared} == {"basics.fuzzy_desc_threshold"}
+    assert {"basics.fuzzy_title_threshold", "basics.fuzzy_title_word_threshold",
+            "basics.fuzzy_title_id_gate"} <= {k for k, e in got.items() if not e.declared}
 
 
 def test_the_gate_itself_is_read_from_the_effective_config(tmp_path):
@@ -182,7 +226,8 @@ def test_the_gate_itself_is_read_from_the_effective_config(tmp_path):
         cfg_module._flatten_basics(shipped, tmp_path / "config.toml"), {})
     # Shipped fuzzy_dedup is true, so a declared threshold is live even though the gate is
     # mentioned in no file at all.
-    assert inert.shared_settings(effective, {"basics": {"fuzzy_desc_threshold": 0.9}}) == {}
+    got = inert.shared_settings(effective, {"basics": {"fuzzy_desc_threshold": 0.9}})
+    assert not any(k.startswith("basics.fuzzy_") for k in got)
 
 
 def test_omitting_declared_treats_the_dict_as_one_files_contents():
@@ -190,6 +235,7 @@ def test_omitting_declared_treats_the_dict_as_one_files_contents():
     with one dict, every key in it counts as declared."""
     one_file = {"basics": {"auto_ghost": False, "auto_ghost_days": 60}}
     assert inert.shared_settings(one_file) == inert.shared_settings(one_file, one_file)
+    assert all(e.declared for e in inert.shared_settings(one_file).values())
 
 
 def test_a_lens_reports_only_what_its_own_file_declares():
@@ -197,8 +243,11 @@ def test_a_lens_reports_only_what_its_own_file_declares():
     one tier down."""
     effective = {"ai": {"model": "m"},
                  "viability": {"auto_skip": False, "auto_skip_confidence": "medium"}}
-    assert inert.search_settings(effective, {"viability": {"auto_skip": False}}) == {}
-    assert set(inert.search_settings(effective, effective)) == {"viability.auto_skip_confidence"}
+    inherited = inert.search_settings(effective, {"viability": {"auto_skip": False}})
+    assert set(inherited) == {"viability.auto_skip_confidence"}
+    assert not inherited["viability.auto_skip_confidence"].declared
+    own = inert.search_settings(effective, effective)
+    assert own["viability.auto_skip_confidence"].declared
 
 
 def test_the_shipped_file_may_pre_set_options_behind_an_off_switch(tmp_path):
@@ -216,7 +265,10 @@ def test_the_shipped_file_may_pre_set_options_behind_an_off_switch(tmp_path):
     shipped = cfg_module.load_shipped_defaults(_REPO)
     effective = cfg_module.overlay_defaults(
         cfg_module._flatten_basics(shipped, tmp_path / "config.toml"), {})
-    assert inert.shared_settings(effective, {}) == {}
+    got = inert.shared_settings(effective, {})
+    assert got, "the shipped file does pre-set options behind an off switch — see the docstring"
+    assert not any(e.declared for e in got.values()), (
+        "a fresh install must see these as dormant, never as its own leftovers")
 
 
 def test_turning_the_switch_on_keeps_the_pre_set_value_live():
@@ -225,3 +277,27 @@ def test_turning_the_switch_on_keeps_the_pre_set_value_live():
     effective = {"descriptions": {"use_ai_on_descriptions": True, "effort": "low"}}
     assert inert.shared_settings(effective, effective) == {}
     assert effective["descriptions"]["effort"] == "low"
+
+
+def test_the_batch_logs_report_only_what_you_declared(tmp_path):
+    """A dormant entry belongs on the settings page, not in a cron log that runs six times a
+    day. Pinned on the walker rather than the rules, because that filter is the only thing
+    between a fresh install and a log restating the shipped defaults forever."""
+    import ingest
+
+    class _S:
+        id, own, tasks = "demo", {}, []
+        config = {"viability": {"auto_skip": False}}
+
+    class _Cfg:
+        shared = cfg_module.overlay_defaults(
+            cfg_module._flatten_basics(cfg_module.load_shipped_defaults(_REPO),
+                                       tmp_path / "config.toml"), {})
+        raw_canonical: dict = {}
+        searches = [_S()]
+
+    assert ingest.inert_config_notes(_Cfg()) == []
+    # ...and the same config with ONE of those keys actually written down reports that one.
+    _Cfg.raw_canonical = {"basics": {"auto_ghost_days": 90}}
+    notes = ingest.inert_config_notes(_Cfg())
+    assert len(notes) == 1 and "auto_ghost_days" in notes[0]
