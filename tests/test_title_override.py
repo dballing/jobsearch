@@ -2,6 +2,8 @@
 scraped title) flows through display, search, and scoring, and the endpoint persists it and
 flags a rescore. The scoring effect is covered as pure logic in test_viability_message.py;
 here we exercise process_job_row, the search clause, and the route."""
+import json
+import re
 import sqlite3
 
 import app
@@ -96,3 +98,46 @@ def test_override_renders_effective_title_and_original_tooltip(sample_app_db):
     assert "Overridden Title XYZ" in html                        # effective title shown
     assert "Photocopier Repair Technician" in html               # original, in the tooltip
     assert "originally: Photocopier Repair Technician" in html
+
+
+# ── the link/merge modal gets the title from the server, not from the rendered cell ──
+def _link_calls(html):
+    """Every openLinkModal(...) argument list rendered into the page.
+
+    Anchored on the onclick attribute's own single quotes, not on the first ')': titles
+    legitimately contain parentheses ("Sr. Problem-Solver (Contract)"), while `tojson`
+    escapes a real apostrophe to \\u0027, so the delimiter is unambiguous."""
+    return re.findall(r"onclick='openLinkModal\((.*?)\)'", html)
+
+
+def test_link_button_carries_the_effective_title_not_the_rendered_cell(sample_app_db):
+    """Regression: the modal's 'search this title' shortcut used to scrape the title cell with
+    textContent, which also picked up the '*' override marker and the whitespace Jinja leaves
+    between tags — so the search box got `Overridden Title XYZ   *` and matched nothing. The
+    title is passed explicitly now, so the marker can never reach it."""
+    client = app.app.test_client()
+    client.post("/job/cs_review/title_actual", data={"title_actual": "Overridden Title XYZ"})
+    html = client.get("/?status_filter=all&group_match=0&per_page=200").get_data(as_text=True)
+
+    calls = _link_calls(html)
+    assert calls, "no link buttons rendered"
+    mine = [c for c in calls if '"cs_review"' in c]
+    assert len(mine) == 1
+    assert '"Overridden Title XYZ"' in mine[0]      # effective title, verbatim
+    assert "*" not in mine[0]                        # the override marker never rides along
+
+
+def test_no_link_button_argument_carries_marker_or_whitespace(sample_app_db):
+    """Drift lock across every row shape (grouped root, sub-row, flat): the three arguments are
+    plain JSON strings with no stray '*' and no embedded newline from the template's indentation."""
+    client = app.app.test_client()
+    for url in ("/?status_filter=all&group_match=1&per_page=200",
+                "/?status_filter=all&group_match=0&per_page=200"):
+        for call in _link_calls(client.get(url).get_data(as_text=True)):
+            # The whole argument list is JSON, so it parses as a 3-element array — which also
+            # proves `this` is gone and that no raw DOM text leaked in.
+            args = json.loads("[" + call + "]")
+            assert len(args) == 3, call
+            job_id, canonical_id, title = args
+            assert "*" not in title
+            assert "\n" not in title and title == title.strip()

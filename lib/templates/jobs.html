@@ -191,11 +191,15 @@
 </div>
 
 {# Per-row "link to canonical" button — info-colored when already linked, muted when
-   not. Opens the link modal (openLinkModal) for manual fuzzy-group editing. #}
-{% macro link_btn(job_id, canonical_id='') %}
+   not. Opens the link modal (openLinkModal) for manual fuzzy-group editing.
+   `title` is the job's EFFECTIVE title, passed explicitly rather than scraped from the
+   rendered row: that cell also carries the override marker ("*"), status icons and the
+   whitespace Jinja leaves between them, all of which used to end up in the modal's search
+   box and match nothing. #}
+{% macro link_btn(job_id, canonical_id='', title='') %}
 <button class="btn btn-sm btn-link p-0 ms-1 {{ 'text-info' if canonical_id else 'text-muted' }}"
         title="{{ 'Linked — click to change or unlink' if canonical_id else 'Link to canonical…' }}"
-        onclick='openLinkModal({{ job_id | tojson }}, {{ canonical_id | tojson }}, this)'
+        onclick='openLinkModal({{ job_id | tojson }}, {{ canonical_id | tojson }}, {{ title | tojson }})'
         ><i class="bi bi-link-45deg"></i></button>
 {% endmacro %}
 
@@ -334,7 +338,7 @@
               {% if sub.locations_count > 1 %}<span class="text-muted" style="text-decoration: underline dotted;">+{{ sub.locations_count - 1 }}</span>{% endif %}
               {% if sub.job_id %}
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('{{ sub.job_id }}')" title="Preview description"><i class="bi bi-card-text"></i></button>
-              {{ link_btn(sub.job_id, sub.canonical_id or '') }}
+              {{ link_btn(sub.job_id, sub.canonical_id or '', sub.title or '') }}
               {% endif %}
             </td>
             <td class="text-nowrap small col-salary">{{ salary_text(sub.salary_display, sub.salary_usd_display) }}{% if sub.has_salary_override %}<sup title="Manually entered{% if sub.salary_feed_display %} — feed listed {{ sub.salary_feed_display }}{% else %} — feed had no salary{% endif %}" style="cursor:help">*</sup>{% endif %}{% if (sub.salary_min or 0) >= 1000 or (sub.salary_max or 0) >= 1000 %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted comp-search-btn" title="Find all jobs with this exact salary range (possible missed match)" onclick="searchByComp('{{ sub.salary_min or '' }}', '{{ sub.salary_max or '' }}', this)"><i class="bi bi-search"></i></button>{% endif %}</td>
@@ -373,7 +377,7 @@
               {% if job.refreshed_at %}<span class="text-warning ms-1" title="Description changed — previously skipped, reset to new on {{ job.refreshed_at[:10] }}"><i class="bi bi-arrow-repeat"></i></span>{% endif %}
               {% if job.job_id %}
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('{{ job.job_id }}'{% if is_all_view %}, '{{ job.search_id }}'{% endif %})" title="Preview description"><i class="bi bi-card-text"></i></button>
-              {{ link_btn(job.job_id, job.get('canonical_id') or '') }}
+              {{ link_btn(job.job_id, job.get('canonical_id') or '', job.title or '') }}
               {% endif %}
               {% if job.title %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted title-search-btn" title="Find all jobs with this title (possible missed match)" onclick='searchByTitle({{ job.title | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}
             </td>
@@ -943,10 +947,16 @@ let _linkJobTitle    = '';   // title of the job being linked, for the "search t
 // Open the link-to-canonical modal for one job: seed state, show its current group (if
 // any) with an Unlink option, and reset the search box. The actual search/select/confirm
 // is handled by fetchLinkResults / selectLinkResult and the confirm handler below.
-function openLinkModal(jobId, canonicalId, btn) {
+function openLinkModal(jobId, canonicalId, title) {
   _linkJobId      = jobId;
   _linkSelectedId = null;
-  const title   = btn.closest('tr').querySelector('.job-title, td:first-child')?.textContent?.trim() || jobId;
+  // The title arrives from the template (job.title / sub.title — already the override when
+  // there is one). It used to be read off the rendered row with textContent, which also
+  // swept up the "*" override marker and the inter-tag whitespace, so "search this title"
+  // put `Sr. Technical Program Manager   *` in the box and found nothing — and a sub-row of a
+  // non-fuzzy group renders no title text at all, so the box got the job id. The jobId
+  // fallback stays for a posting that genuinely has no title.
+  title = (title || '').trim() || jobId;
   _linkJobTitle = title;
   // Render the title with a search icon that drops it into the box below and runs the
   // search — saves copy-pasting the title to hunt for its likely canonical group.
