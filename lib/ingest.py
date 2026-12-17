@@ -26,7 +26,8 @@ from pathlib import Path
 import requests
 
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
-from config import ConfigError, load_config, migrate_config_to_basics, split_lenses
+from config import (ConfigError, drop_inline_aggregators, fork_aggregators,
+                    load_config, migrate_config_to_basics, split_lenses)
 
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        describe_pricing_overrides,
@@ -2126,6 +2127,16 @@ def main() -> None:
                              "owns) — your existing jobs and statuses carry over. Exits after.")
     parser.add_argument("--lens-name", metavar="NAME",
                         help="Display name for the search created by --splitlenses (default: its id)")
+    parser.add_argument("--forkaggregators", action="store_true",
+                        help="Take ownership of the job-board list: copy aggregators.toml.DEFAULT "
+                             "to aggregators.toml (or move an inline [[aggregators]] block out of "
+                             "config.toml into it). Your copy then IS the whole list, so boards "
+                             "added upstream stop reaching you. Exits after.")
+    parser.add_argument("--dropaggregators", action="store_true",
+                        help="The other half of --forkaggregators: delete an inline "
+                             "[[aggregators]] block from config.toml and take the shipped list "
+                             "instead, so boards added upstream reach you. Refuses if anything "
+                             "would be lost. Exits after.")
     parser.add_argument("--seed", metavar="SEARCH_ID",
                         help="Mark all current runs of SEARCH_ID's tasks as already-seen (no ingest), "
                              "so a newly added search starts fresh from now instead of backfilling the "
@@ -2146,6 +2157,19 @@ def main() -> None:
     # though the migration happened.
     if args.splitlenses:
         changed, msg = split_lenses(args.config, args.splitlenses, args.lens_name)
+        print(msg)
+        sys.exit(0 if changed else 1)
+
+    # One-shot config maintenance: hand the aggregator list over to the user. Same
+    # exit-status contract as --splitlenses — a refusal wrote nothing, and "already forked"
+    # is a refusal, so a script can't read success as "the file I expected now exists".
+    if args.forkaggregators:
+        changed, msg = fork_aggregators(args.config)
+        print(msg)
+        sys.exit(0 if changed else 1)
+
+    if args.dropaggregators:
+        changed, msg = drop_inline_aggregators(args.config)
         print(msg)
         sys.exit(0 if changed else 1)
 

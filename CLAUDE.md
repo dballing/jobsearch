@@ -23,14 +23,27 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 - **Run `./run_tests.sh` before committing.** The pytest `tests/` suite is hermetic: `conftest.py` points `app` at a throwaway config/db via `JOBSEARCH_CONFIG`/`JOBSEARCH_DB`, so it never touches the real `jobs.db` or `config.toml`. It covers the config.toml alias writer, `find_canonical` dedup, viability message/scoring helpers, rescore selection + promotion, transition-time/viability-day stats, search tokenization, canonical promotion, disk-full/transaction-abort behavior, and the small helpers. `pytest.ini` sets `testpaths`/`pythonpath` so a bare `pytest` from the repo root works too (that's what editor test runners like VS Code's Test Explorer invoke); keep `./run_tests.sh` as the pre-commit gate, since only it can carry `UPDATE_SNAPSHOTS=1`.
   - **One deliberate exception:** `tests/test_pricing_live.py::test_live_pricing_matches_repo` fetches Anthropic's public pricing page (plain unauthenticated HTTP — no API key) and compares all four billed rates (input, 5m cache write, cache read, output) against the **shipped** `model_pricing.json` (via `pricing_check.py`) so a rate change surfaces within a day. Cache rates are compared, not assumed, because they're derived from input by a multiplier that is standard but **not** universal — Fable/Mythos 5.1 bill cache hits at 0.025x, per a page footnote — so those models set `cache_read_mult`. It's network-tolerant by design — the markdown is cached on disk for 24h (system temp), a fetch failure falls back to a stale cache. Behavior: **fails only** on a genuine price mismatch (incl. a column shift that yields wrong numbers); **warns** (visible `UserWarning`, so the guard can't silently go dark) when the page was fetched but no known models parsed (probable table/format change), when the fetch returns an HTTP error like 404, or when a **permanent (301/308) redirect** was followed — all three mean "repoint `PRICING_URL`" and then it skips or uses the stale cache; **warns** (without skipping) when the page prices a non-retired model nothing prices — add it, checking the footnotes for a non-standard cache multiplier, since an unpriced model bills as $0 in the ledger; **warns** about a local override that's redundant or contradicted by the page (advisory only — a deliberate override must never fail the suite, and `suppress_drift_warning` opts out); **quietly** follows temporary redirects and **quietly skips** only on a transient connection failure (offline/DNS/timeout) with nothing cached. All the parsing/cache logic is unit-tested hermetically alongside it, so the suite stays green offline/CI. If this test fails, real pricing drifted — update `model_pricing.json`.
 - **Shared sample data + HTML snapshots.** `tests/fixtures/sample_data.py` builds one deterministic, fully-fabricated dataset (every status, all sources/viability levels, a fuzzy group with overrides, a hotlisted employer, etc.) with *fixed* timestamps so rendered output is byte-stable. Use the `sample_db` (in-memory) or `sample_app_db` (app DB) fixtures for tests wanting realistic rows. `tests/test_snapshots.py` renders the real app against it and compares the jobs-table region (delimited by `<!-- snapshot:jobs-table:… -->` markers in `jobs.html`) to committed goldens in `tests/snapshots/`. A diff means the rendered output changed — decide if it's a bug or intended; if intended, **regenerate with `UPDATE_SNAPSHOTS=1 ./run_tests.sh`** and commit the updated goldens. Only the table region is snapshotted, so unrelated chrome/JS edits don't churn them.
-- **A new aggregator, or a new extraction pattern, goes into `config.toml.example` in the same
-  commit.** That file is the shared record of which job boards mask the employer and how to
-  unmask each one — it ships *active* (unlike the user-specific reject/alias lists) precisely so
-  a new user gets the badge, the filter and the working lookups immediately. Knowledge that
-  lives only in someone's private `config.toml` has to be rediscovered by the next person,
-  usually by re-deriving a regex from a page they have to find first. `test_unmask.py` parses
-  the example through the real loader and runs its shipped Haystack patterns against the saved
-  fixture, so a stale pattern there fails the suite rather than quietly handing out a broken rule.
+- **A new aggregator, or a new extraction pattern, goes into `aggregators.toml.DEFAULT` in
+  the same commit** — NOT `config.toml.example`, which is where it used to go and is exactly
+  why this file exists. That template only ever reaches *new* users: an existing install
+  copied it once, months ago, and never hears from it again, so a board added upstream
+  (TalentHop, Dec 2026) reached nobody already running the app. `aggregators.toml.DEFAULT` is
+  **read by the loader**, tracked in git, and therefore arrives on a `git pull`. Knowledge that
+  lives only in someone's private config has to be rediscovered by the next person, usually by
+  re-deriving a regex from a page they have to find first. `test_unmask.py` parses the shipped
+  file through the real loader and runs its Haystack patterns against the saved fixture, so a
+  stale pattern there fails the suite rather than quietly handing out a broken rule.
+  - **The `.DEFAULT` suffix is load-bearing**, same argument as `model_pricing.json` being
+    JSON: `.gitignore` blanket-ignores `*.toml` so no personal config can be staged by
+    accident, and this file must be tracked. Don't rename it to `aggregators.toml` and don't
+    add a `!` negation — a test pins both halves.
+  - **A user's `aggregators.toml` replaces the shipped list WHOLESALE, not per board**
+    (`config.load_aggregators`). Per-board merging reads better and cannot express the one
+    thing a fork is for: *deleting* a board, since "I removed it" and "I didn't mention it"
+    are the same file. `[[aggregators]]` in `config.toml` is a hard error pointing at
+    `--forkaggregators` (keep your list) / `--dropaggregators` (take the shipped one); both
+    are verify-before-write like `--splitlenses`, and `--forkaggregators` refuses outright
+    when the inline block merely mirrors what we ship.
 - **A new config key goes into `lib/settings_schema.py`'s catalog in the same commit** as its
   `config.toml.example` entry. `tests/test_settings.py` drift-locks the two against each other
   in both directions, because the failure is silent in the worst way: a setting documented in
@@ -46,7 +59,7 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 
 All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they work from cron with an absolute path. Python 3.11+ required (`tomllib`).
 
-**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.example`, `search.toml.example`, `model_pricing.json`) and `pytest.ini`.
+**Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.example`, `search.toml.example`, `aggregators.toml.DEFAULT`, `model_pricing.json`) and `pytest.ini`.
 
 - **Don't move `ingest.sh` or `rescore_viability.sh`** — the user's crontab calls them by absolute path, so a move breaks ingestion silently at 1am with no symptom but missing jobs.
 - **Modules are imported flat everywhere** (`import config`, not `from lib import config`), so a module has ONE identity no matter which entry point loaded it. What makes that work: a script *inside* `lib/` gets `lib/` on `sys.path` for free, because Python puts the script's own directory there — so `ingest.sh` just runs `python3 lib/ingest.py`. An entry point *outside* `lib/` doesn't, so `run_app.sh` (where the `flask` CLI is the entry point) and the `tools/` wrappers export `PYTHONPATH=<repo>/lib`. `pytest.ini` lists `. lib tools` for the same reason. Don't "fix" this into `from lib import …` without rewriting every import and both `__file__`-relative paths below.
@@ -59,6 +72,10 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
 ./ingest.sh                  # fetch new Apify run results into jobs.db
 ./ingest.sh --dry-run        # show pending run counts without fetching or writing
 ./ingest.sh --fixbasics      # migrate a config's bare top-level keys under [basics] and exit
+./ingest.sh --forkaggregators # take ownership of the job-board list: copy aggregators.toml.DEFAULT
+                             # to aggregators.toml (or move an inline [[aggregators]] block out of
+                             # config.toml). Yours then IS the whole list. Exits.
+./ingest.sh --dropaggregators # the reverse: delete an inline block and ride the shipped list
 ./ingest.sh --splitlenses <id> [--lens-name NAME]   # one-time: move a pre-split config's
                              # [viability]/[[tasks]]/[labels] into searches/<id>.toml and
                              # adopt the existing rows onto it. Verifies, then exits.
@@ -85,6 +102,7 @@ Typical cron line chains ingest then rescore:
 
 | File | Role |
 |------|------|
+| `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
 | `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
 | `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. |

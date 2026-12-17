@@ -19,13 +19,14 @@ import pytest
 import app
 import unmask
 import viability
-from config import ConfigError, parse_aggregators
+from config import (AGGREGATORS_SHIPPED, ConfigError, parse_aggregator_file,
+                    parse_aggregators)
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "haystack_job.html"
 HAYSTACK_HTML = FIXTURE.read_text(encoding="utf-8")
 
-# The patterns that ship in config.toml.example, kept here verbatim so a change to either
-# has to be a deliberate change to both.
+# The patterns that ship in aggregators.toml.DEFAULT, kept here verbatim so a change to
+# either has to be a deliberate change to both.
 COMPANIES_LINK = r'<a href="/companies/[^"]*"[^>]*>(?P<value>[^<]+)</a>'
 TITLE_AT = r'<title>[^<]*? at (?P<value>[^<|]+?)\s*\|\s*Haystack</title>'
 
@@ -265,22 +266,31 @@ def test_aggregators_must_be_an_array():
         parse_aggregators({"name": "X"}, "cfg")
 
 
-def test_shipped_example_config_parses_and_validates():
-    """config.toml.example is the shared record of which aggregators are known and how to
-    unmask them, so it has to stay loadable — a stale pattern there is a broken rule handed
-    to every new user."""
-    import tomllib
+def shipped_aggregators():
+    """The boards exactly as `aggregators.toml.DEFAULT` ships them.
+
+    Read through the real `parse_aggregator_file`, not a hand-rolled tomllib call, so this
+    exercises the same path the app takes — including the stray-key check that catches a
+    fork having dragged half of config.toml along with it.
+    """
     root = pathlib.Path(__file__).resolve().parent.parent
-    data = tomllib.loads((root / "config.toml.example").read_text(encoding="utf-8"))
-    aggs = parse_aggregators(data.get("aggregators"), "config.toml.example")
+    return parse_aggregator_file(root / AGGREGATORS_SHIPPED)
+
+
+def test_shipped_aggregator_file_parses_and_validates():
+    """aggregators.toml.DEFAULT is the shared record of which boards are known and how to
+    unmask them, and unlike config.toml.example it is READ by every install — a stale
+    pattern here is a broken rule handed to everyone on their next pull, not just to new
+    users."""
+    aggs = shipped_aggregators()
     assert any(a.name == "Haystack" and a.extracts for a in aggs), \
-        "the example should ship Haystack's extraction patterns, not just its name"
+        "the shipped file should carry Haystack's extraction patterns, not just its name"
     # And those shipped patterns must still work on the saved page.
     rule = next(e for a in aggs if a.name == "Haystack" for e in a.extracts)
     assert unmask.extract_fields(HAYSTACK_HTML, rule)["company_actual"].value == "Human Interest"
 
 
-def test_every_shipped_example_pattern_compiles_against_the_fixture_safely():
+def test_every_shipped_pattern_compiles_against_the_fixture_safely():
     """A pattern that matches nothing is allowed (sites change); one that explodes is not."""
     for pat in (COMPANIES_LINK, TITLE_AT):
         re.compile(pat, re.S | re.I).search(HAYSTACK_HTML)
@@ -488,13 +498,10 @@ def test_a_configured_title_pattern_suppresses_the_jsonld_builtin():
     assert [c.source for c in fr.candidates] == ["pattern 1"]
 
 
-def test_shipped_example_extracts_the_title_too():
-    """The example file is what a new user gets; a title rule that rots there is a broken
-    rule handed out, same as a company rule."""
-    import tomllib
-    root = pathlib.Path(__file__).resolve().parent.parent
-    data = tomllib.loads((root / "config.toml.example").read_text(encoding="utf-8"))
-    aggs = parse_aggregators(data.get("aggregators"), "config.toml.example")
+def test_shipped_file_extracts_the_title_too():
+    """A title rule that rots in the shipped file is a broken rule handed out, same as a
+    company rule."""
+    aggs = shipped_aggregators()
     rule = next(e for a in aggs if a.name == "Haystack" for e in a.extracts)
     assert "title_actual" in rule.patterns
     assert unmask.extract_fields(HAYSTACK_HTML, rule)["title_actual"].value == \
@@ -911,11 +918,7 @@ DICE_JSONLD_COMPANY = r'"hiringOrganization"\s*:\s*\{[^}]*?"name"\s*:\s*"(?P<val
 
 
 def _shipped():
-    """The aggregators exactly as config.toml.example ships them."""
-    import tomllib
-    root = pathlib.Path(__file__).resolve().parent.parent
-    data = tomllib.loads((root / "config.toml.example").read_text(encoding="utf-8"))
-    return parse_aggregators(data.get("aggregators"), "config.toml.example")
+    return shipped_aggregators()
 
 
 def _shipped_rule(host):
@@ -1113,10 +1116,10 @@ def test_an_unmasked_posting_leaves_the_masked_filter(sample_app_db):
     assert "ln_masked" not in ids
 
 
-def test_shipped_example_lists_every_board_we_know_about():
+def test_shipped_file_lists_every_board_we_know_about():
     """Compared as normalized KEYS, not literal strings: `name` is a matching key, never a
-    display string, so respelling an entry in the example (as RemoteHunter -> "Remote Hunter"
-    was) must not break anything. Pinning the literals would make this test fail for a change
+    display string, so respelling an entry in the shipped file (as RemoteHunter -> "Remote
+    Hunter" was) must not break anything. Pinning the literals would make this test fail for a change
     that is by construction a no-op."""
     names = {a.name for a in _shipped()}
     keys = {viability.normalize_org(n) for n in names}

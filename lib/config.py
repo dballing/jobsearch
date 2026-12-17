@@ -11,8 +11,13 @@ Configuration is split across two tiers, by what question each answers:
 
   **The canonical ``config.toml`` — "how does this system work".** Your accounts, where
   data lives, the AI engine, how postings are deduped and normalized: ``[basics]``,
-  ``[ai]``, ``[descriptions]``, ``[company_aliases]``, ``[[aggregators]]``. Plus a
-  ``[[searches]]`` manifest naming each search's file.
+  ``[ai]``, ``[descriptions]``, ``[company_aliases]``. Plus a ``[[searches]]`` manifest
+  naming each search's file.
+
+  **``aggregators.toml.DEFAULT`` — "which job boards hide the employer".** Not yours and
+  not per-search: shipped data, tracked in git, read automatically. Fork it to
+  ``aggregators.toml`` (``--forkaggregators``) and your copy becomes the whole list. See
+  :func:`load_aggregators`.
 
   **A per-search file — "how does THIS search work".** Who you are and what you want,
   where you'll work, which feeds to pull, which labels: ``[viability]``, ``[[tasks]]``,
@@ -77,9 +82,25 @@ _BARE_GLOBAL_KEYS = (
 SEARCH_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 SYSTEM_STANZAS = frozenset({
-    "basics", "ai", "descriptions", "company_aliases", "aggregators", "searches",
+    "basics", "ai", "descriptions", "company_aliases", "searches",
 })
 SEARCH_STANZAS = frozenset({"viability", "tasks", "labels"})
+
+# The aggregator list's two files, both sitting next to the canonical config.
+#
+# The shipped one is tracked in git and is the whole reason this stanza moved out of
+# config.toml: `config.toml.example` only ever reaches NEW users. An existing install
+# copied it once, months ago, and never hears from it again — so a board added upstream
+# (TalentHop, Dec 2026) silently failed to reach anyone already running the app, who had to
+# notice the example had changed and hand-merge the block. A file the loader reads directly
+# arrives on a `git pull`.
+#
+# `.toml.DEFAULT`, not `.toml`, because `.gitignore` blanket-ignores `*.toml` to keep every
+# personal config (and the secrets in it) out of the repo — and this file must be tracked.
+# Naming it out of the glob's way beats a `!` negation that erodes the blanket; same call,
+# and the same reasoning, as `model_pricing.json` being JSON.
+AGGREGATORS_SHIPPED = "aggregators.toml.DEFAULT"
+AGGREGATORS_LOCAL = "aggregators.toml"
 
 
 class ConfigError(Exception):
@@ -243,6 +264,59 @@ def parse_aggregators(raw: object, where: str) -> tuple[Aggregator, ...]:
     return tuple(aggs)
 
 
+def aggregator_sources(config_dir) -> tuple[Path, Path]:
+    """``(your fork, the shipped defaults)`` for a config living in ``config_dir``.
+
+    Both beside the config file rather than resolved from ``__file__``, which is the one
+    rule that explains itself: the list is configuration, so it sits with your other
+    configuration. It also keeps the test suite honest — a throwaway config in a tmp dir
+    gets no aggregators at all, instead of silently inheriting the repo's shipped six and
+    making every masked-employer test depend on what we happen to ship this week.
+    """
+    d = Path(config_dir)
+    return d / AGGREGATORS_LOCAL, d / AGGREGATORS_SHIPPED
+
+
+def parse_aggregator_file(path) -> tuple:
+    """Parse one aggregator file: a bare ``[[aggregators]]`` list and nothing else.
+
+    The stray-key check matters more here than it looks. This file is what you get after
+    ``--forkaggregators`` moves a block out of ``config.toml``, and a move that over-reached
+    (dragging ``[company_aliases]`` along behind it) would otherwise land here and be
+    silently ignored — the aliases would simply stop applying, with nothing to see.
+    """
+    path = Path(path)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: not valid TOML — {e}") from e
+    except OSError as e:
+        raise ConfigError(f"{path}: could not be read ({e}).") from e
+    if strays := sorted(k for k in data if k != "aggregators"):
+        raise ConfigError(
+            f"{path}: holds {strays}. This file declares [[aggregators]] and nothing else — "
+            f"everything else belongs in config.toml.")
+    return parse_aggregators(data.get("aggregators"), str(path))
+
+
+def load_aggregators(config_path) -> tuple[tuple, "Path | None"]:
+    """The aggregator list for a given canonical config: ``(aggregators, source_file)``.
+
+    Your ``aggregators.toml`` replaces the shipped file **wholesale** — not merged per
+    board. Merging would read better on paper (upstream additions keep arriving for boards
+    you never touched) and it cannot express the one thing a fork is for: *deleting* a
+    board, so its postings stop being badged, filtered and exempted from the scorer's
+    "posted via" note. Under a merge a deletion is indistinguishable from "didn't mention
+    it", so the entry comes back. Wholesale costs you upstream additions; diff the two files
+    when you pull.
+    """
+    local, shipped = aggregator_sources(Path(config_path).parent)
+    for candidate in (local, shipped):
+        if candidate.exists():
+            return parse_aggregator_file(candidate), candidate
+    return (), None
+
+
 @dataclass
 class AppConfig:
     """The loaded configuration for the whole app: every :class:`Search`, the shared
@@ -254,6 +328,10 @@ class AppConfig:
     aliases_path: Path           # always the canonical config (where [company_aliases] lives)
     label_names: dict[str, str]
     aggregators: tuple = ()      # [[aggregators]]: job boards that mask the employer
+    # Which file the list above came from (None: neither file exists, so there are no
+    # aggregators). The settings page says so out loud, because "forked" is a state you can
+    # forget you are in — and being in it is why a board someone else can see is missing here.
+    aggregators_path: "Path | None" = None
     # Untouched tomllib.load() of the canonical file, for the settings UI. `shared` has had
     # [basics] flattened up and (Path A) the resume folded into [viability].prompt; this is
     # what the file literally says, which is what a settings page must render and — later —
@@ -426,6 +504,17 @@ def load_config(path) -> AppConfig:
             f"{path}: {misplaced} belong in a per-search file, not the shared config. "
             f"Run `./ingest.sh --splitlenses <search_id>` to move them (your existing jobs "
             f"and their statuses are carried over).")
+    # Same stance, one stanza further out: [[aggregators]] has exactly one legal home, and
+    # it is no longer this file. Refused rather than honoured-with-a-warning because the
+    # whole point of the move is that the list arrives from upstream — a config that keeps
+    # its own inline copy silently opts out of every board added from here on, which is the
+    # failure this change exists to end.
+    if "aggregators" in canonical:
+        raise ConfigError(
+            f"{path}: [[aggregators]] now lives in its own file. Run "
+            f"`./ingest.sh --forkaggregators` to move your list into {AGGREGATORS_LOCAL}, "
+            f"or delete the block to pick up the shipped {AGGREGATORS_SHIPPED} (which is "
+            f"how a newly-added board reaches you).")
     if not manifest:
         raise ConfigError(
             f"{path}: no [[searches]] — every job search now lives in its own file under "
@@ -494,13 +583,19 @@ def load_config(path) -> AppConfig:
             f"{path}: at most one search may set adopts_legacy=true (got {adopters}).")
 
     # Aggregators are a shared global (whether a posting is an aggregator repost is an
-    # objective fact about it, not a per-lens judgement), so they are parsed once from the
-    # canonical config and are identical for every lens.
-    aggregators = parse_aggregators(shared.get("aggregators"), str(path))
+    # objective fact about it, not a per-lens judgement), so they are parsed once and are
+    # identical for every lens — but from their own file, not from this one.
+    aggregators, agg_path = load_aggregators(path)
+    # Watched for mtime changes like any other config file, so editing your fork takes effect
+    # on the next request. Only the file actually in use is watched: _reload_if_stale stats
+    # every entry, so naming one that doesn't exist would crash the reload instead.
+    if agg_path is not None:
+        source_files.append(agg_path)
 
     return AppConfig(searches=searches, shared=shared, source_files=source_files,
                      aliases_path=path, label_names=_build_label_names(searches),
-                     aggregators=aggregators, raw_canonical=canonical)
+                     aggregators=aggregators, aggregators_path=agg_path,
+                     raw_canonical=canonical)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────
@@ -697,3 +792,185 @@ def split_lenses(path, search_id: str, search_name: str | None = None,
     return True, (f"Moved {present} to {lens_path}. {path} now lists it under [[searches]] "
                   f"as {search_id!r} (adopts_legacy = true) — your existing jobs move onto it "
                   f"on the next ingest or app start.")
+
+
+# ── --forkaggregators migrator ───────────────────────────────────────────────────────────
+
+def _aggregator_signature(aggs: tuple) -> tuple:
+    """A comparable shape for two aggregator lists: names and patterns, order-insensitive.
+
+    Compares the compiled patterns' SOURCE rather than the objects, since ``re.Pattern``
+    equality is identity. Order is dropped because the list's order has never meant
+    anything — matching is by name.
+    """
+    return tuple(sorted(
+        (a.name, tuple(sorted((r.host, tuple(sorted(
+            (f, tuple(rx.pattern for rx in pats)) for f, pats in r.patterns.items())))
+            for r in a.extracts)))
+        for a in aggs))
+
+
+def _lift_aggregator_block(original: str) -> tuple[list[str], str, str]:
+    """Split a config's text into ``(the [[aggregators]] lines, everything else, newline)``.
+
+    Line-wise via :func:`_toml_segments`, so the block's banner comments travel with it and
+    the rest of the file keeps its layout — a round-trip through any TOML dumper would
+    delete the comments that ARE this project's documentation.
+    """
+    lines = original.splitlines(keepends=True)
+    nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    taken: set[int] = set()
+    out: list[str] = []
+    for base, start, end in _toml_segments(lines):
+        if base == "aggregators":
+            out.extend(lines[start:end])
+            taken.update(range(start, end))
+    kept = "".join(l for i, l in enumerate(lines) if i not in taken).rstrip() + nl
+    return out, kept, nl
+
+
+def drop_inline_aggregators(config_path) -> tuple[bool, str]:
+    """The other half of the migration: delete a config's inline ``[[aggregators]]`` block
+    and ride the shipped list instead. Returns ``(changed, message)``.
+
+    The counterpart to :func:`fork_aggregators`, and the right answer for most people — a
+    block that merely mirrors what we ship buys nothing and costs every board added later.
+    Refused if anything would be LOST (a board you have that the shipped file doesn't, or
+    one whose patterns you changed), because that is a fork wearing a deletion's clothes.
+    Gaining boards is fine and is reported, since that is the entire point.
+    """
+    config_path = Path(config_path)
+    local, shipped = aggregator_sources(config_path.parent)
+    original = config_path.read_text(encoding="utf-8")
+    parsed = tomllib.loads(original)
+    if "aggregators" not in parsed:
+        return False, f"{config_path.name}: no inline [[aggregators]] block to drop."
+    if not shipped.exists():
+        return False, (f"{shipped}: missing — dropping the block would leave no aggregator "
+                       f"list at all.")
+    inline = parse_aggregators(parsed.get("aggregators"), str(config_path))
+    shipped_aggs = parse_aggregator_file(shipped)
+    mine = dict(_aggregator_signature(inline))
+    theirs = dict(_aggregator_signature(shipped_aggs))
+    lost = sorted(n for n, sig in mine.items() if theirs.get(n) != sig)
+    if lost:
+        return False, (
+            f"{config_path.name}: refused — {lost} would be lost (missing from "
+            f"{shipped.name}, or configured differently there). Run "
+            f"`./ingest.sh --forkaggregators` to keep your version instead, or send those "
+            f"boards upstream so everyone gets them.")
+    gained = sorted(set(theirs) - set(mine))
+
+    _moved, kept_text, _nl = _lift_aggregator_block(original)
+    try:
+        kept_parsed = tomllib.loads(kept_text)
+    except tomllib.TOMLDecodeError as e:
+        return False, f"{config_path}: refused — the result would not parse as TOML ({e})."
+    if "aggregators" in kept_parsed:
+        return False, f"{config_path}: refused — an [[aggregators]] block would be left behind."
+    altered = {k: v for k, v in parsed.items()
+               if k != "aggregators" and kept_parsed.get(k) != v}
+    if altered:
+        return False, f"{config_path}: refused — the removal would alter {sorted(altered)}."
+    if local.exists():
+        return False, (f"{local} already exists, so it — not the shipped file — would be "
+                       f"your list. Delete it first if you meant to ride upstream.")
+
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    try:
+        tmp.write_text(kept_text, encoding="utf-8")
+        os.replace(tmp, config_path)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False, f"{config_path}: could not write ({e}); nothing was changed."
+    extra = f" You also pick up {gained}." if gained else ""
+    return True, (f"Removed the inline [[aggregators]] block from {config_path.name}; the "
+                  f"list now comes from {shipped.name}, so boards added upstream reach you "
+                  f"on a pull.{extra}")
+
+
+def fork_aggregators(config_path) -> tuple[bool, str]:
+    """Give the user their own aggregator list. Returns ``(changed, message)``.
+
+    Two entry states, one command, because from where the user stands they are the same
+    wish ("let me edit this list"):
+
+    * ``config.toml`` still holds an inline ``[[aggregators]]`` block — the pre-split shape,
+      which the loader now refuses. The block is MOVED out, comments and layout intact.
+    * No inline block — the shipped defaults are simply copied.
+
+    Verify-before-write in the move case, the same stance as :func:`split_lenses`: both
+    files must re-parse, the forked list must come out identical to the inline one, and
+    nothing else may have travelled with it. A half-done move here is expensive in a way
+    that isn't obvious — silently dropping a board un-badges its whole backlog and starts
+    feeding "(posted via …)" to the scorer again.
+
+    A move whose result is identical to the shipped file says so and declines: that user
+    wants the block *deleted*, not forked, or they opt out of every future board for no
+    gain.
+    """
+    config_path = Path(config_path)
+    local, shipped = aggregator_sources(config_path.parent)
+    if local.exists():
+        return False, f"{local}: already yours; edit it directly (nothing to do)."
+
+    original = config_path.read_text(encoding="utf-8")
+    parsed = tomllib.loads(original)
+    shipped_aggs = parse_aggregator_file(shipped) if shipped.exists() else ()
+
+    if "aggregators" not in parsed:
+        if not shipped.exists():
+            return False, (f"{shipped}: missing, and {config_path.name} has no "
+                           f"[[aggregators]] block to move — nothing to fork.")
+        local.write_text(shipped.read_text(encoding="utf-8"), encoding="utf-8")
+        return True, (f"Copied {shipped.name} to {local}. It is yours now: the whole list "
+                      f"comes from it, so boards added upstream won't reach you until you "
+                      f"merge them in. Delete it to go back to the shipped list.")
+
+    inline = parse_aggregators(parsed.get("aggregators"), str(config_path))
+    if _aggregator_signature(inline) == _aggregator_signature(shipped_aggs):
+        return False, (
+            f"{config_path.name}'s [[aggregators]] block is identical to the shipped "
+            f"{shipped.name} — delete the block instead of forking it. Then boards added "
+            f"upstream reach you automatically; a fork would freeze you at today's list "
+            f"for no difference.")
+
+    moved_lines, kept_text, nl = _lift_aggregator_block(original)
+    banner = (f"# Your own aggregator list, forked from {shipped.name}. This file is the"
+              f"{nl}# WHOLE list — the shipped one is no longer read at all.{nl}{nl}")
+    fork_text = banner + "".join(moved_lines).strip() + nl
+
+    try:
+        kept_parsed = tomllib.loads(kept_text)
+        fork_parsed = tomllib.loads(fork_text)
+    except tomllib.TOMLDecodeError as e:
+        return False, f"{config_path}: refused — the move would not parse as TOML ({e})."
+    if strays := sorted(k for k in fork_parsed if k != "aggregators"):
+        return False, (f"{config_path}: refused — {strays} would travel into "
+                       f"{local.name} along with the aggregators.")
+    if _aggregator_signature(parse_aggregators(fork_parsed.get("aggregators"), str(local))) \
+            != _aggregator_signature(inline):
+        return False, (f"{config_path}: refused — the moved list isn't identical to the "
+                       f"one in place.")
+    if "aggregators" in kept_parsed:
+        return False, (f"{config_path}: refused — an [[aggregators]] block would be left "
+                       f"behind, which the loader rejects.")
+    lost = {k: v for k, v in parsed.items()
+            if k != "aggregators" and kept_parsed.get(k) != v}
+    if lost:
+        return False, (f"{config_path}: refused — the move would alter {sorted(lost)}.")
+
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    try:
+        local.write_text(fork_text, encoding="utf-8")
+        tmp.write_text(kept_text, encoding="utf-8")
+        os.replace(tmp, config_path)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False, f"{config_path}: could not write ({e}); nothing was changed."
+    return True, (f"Moved {len(inline)} aggregator(s) out of {config_path.name} into "
+                  f"{local}. That file is now the whole list — the shipped "
+                  f"{shipped.name} is no longer read, so boards added upstream won't "
+                  f"reach you until you merge them in.")

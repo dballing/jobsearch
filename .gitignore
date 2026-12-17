@@ -1,7 +1,10 @@
 .DS_Store
-# All real config is personal (and often secret-bearing): the canonical config.toml and every
-# per-search [[searches]] file (e.g. midatl_tpm.toml). The tracked template is config.toml.example
-# (ends in .example, so this glob doesn't match it).
+# All real config is personal (and often secret-bearing): the canonical config.toml, every
+# per-search [[searches]] file (e.g. midatl_tpm.toml), and a forked aggregators.toml. The
+# tracked files dodge this glob by their suffix rather than by a `!` negation, which would
+# erode the one rule standing between a secret and the repo: config.toml.example (.example)
+# and aggregators.toml.DEFAULT (.DEFAULT — shipped data the app reads directly, so a new
+# board reaches an existing install on a pull).
 *.toml
 # Local pricing overrides: personal data (a pre-announcement rate, a negotiated deal), and the
 # shipped model_pricing.json is the tracked one. Named explicitly because *.json is NOT blanket

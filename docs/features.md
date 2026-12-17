@@ -147,7 +147,7 @@ The positive counterpart to the two POOR-geography flags above: when you'd take 
 
 Some job boards repost other companies' roles under their **own** name and rewrite the description so the employer is never named — a posting reads `Haystack`, pays $200–220k, and describes "a retirement benefits fintech". The employer is on the aggregator's own job page, but nothing in the feed links to it: the LinkedIn scraper stopped returning apply URLs in June 2026, LinkedIn withholds the offsite apply link from anything not signed in, and matching by job title lands on the wrong employer (several companies post the same title). So the last step stays human — and only that step.
 
-Configure the boards you see in `[[aggregators]]` (see [Configuration](configuration.md#aggregators-that-hide-the-employer-aggregators)). Then:
+The boards ship with the app in `aggregators.toml.DEFAULT`, so this works out of the box and a board added upstream arrives on a `git pull`; `./ingest.sh --forkaggregators` hands you your own copy if you want to change the list (see [Configuration](configuration.md#aggregators-that-hide-the-employer-aggregators)). Then:
 
 - Postings from a configured aggregator that **have no employer override yet** show a 👁 **masked employer** badge in the jobs table, and the toolbar gains a **Masked** filter so the backlog can be worked in one deliberate pass instead of being stumbled across. Both disappear for a posting once its employer is known — the badge is a to-do marker, not a permanent label.
 - Open any posting from a configured aggregator and its preview panel gains an **Extract info** row: click *open posting* to reach the aggregator, copy the URL of the page that names the employer, paste it back, and press **Look up**. The app fetches that page and reads every field the patterns for that host know how to find. Unlike the badge, this row stays available **after** the employer is known, because the employer is not the only thing these pages carry.
@@ -333,9 +333,10 @@ What it covers:
   employer can be read automatically and, folded away per site, the extraction patterns it
   runs — worth being able to read without opening the file, since those are what break when a
   board is redesigned. They sit under Advanced because they're regexes and because that list
-  **ships with the app**: a board nobody has covered yet is better reported upstream, where
-  the rule lands in `config.toml.example` and everyone gets it, than hand-written into one
-  person's config.
+  **ships with the app** in `aggregators.toml.DEFAULT`: a board nobody has covered yet is
+  better reported upstream, where the rule reaches every install on its next pull, than
+  hand-written into one person's config. The card says which file the list came from, and
+  warns you when it's your own fork (which is why upstream boards would stop arriving).
 
 A value the file doesn't mention shows its built-in default, marked `default`, rather than
 appearing blank — so "I never set this" and "this is set to nothing" are distinguishable.

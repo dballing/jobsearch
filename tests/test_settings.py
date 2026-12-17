@@ -453,12 +453,12 @@ def test_the_page_shows_an_aggregators_extraction_patterns(tmp_path, monkeypatch
     redesigned, so "which expression is it actually running?" has to be answerable from the
     page. Asserting on the pattern text, not on the markup around it."""
     canonical = _path_b(tmp_path)
-    canonical.write_text(
-        canonical.read_text(encoding="utf-8")
-        + '\n[[aggregators]]\nname = "Haystack"\n\n'
-          "  [[aggregators.extract]]\n"
-          '  host = "haystackapp.io"\n'
-          "  work_arrangement_actual = 'Workplace:\\s*(?P<value>Remote|Hybrid)'\n",
+    # Beside the config, not inside it: config.toml rejects an inline [[aggregators]] block.
+    (tmp_path / "aggregators.toml").write_text(
+        '[[aggregators]]\nname = "Haystack"\n\n'
+        "  [[aggregators.extract]]\n"
+        '  host = "haystackapp.io"\n'
+        "  work_arrangement_actual = 'Workplace:\\s*(?P<value>Remote|Hybrid)'\n",
         encoding="utf-8")
     _arm(monkeypatch, canonical)
     html = app.app.test_client().get("/settings").get_data(as_text=True)
@@ -466,6 +466,29 @@ def test_the_page_shows_an_aggregators_extraction_patterns(tmp_path, monkeypatch
     assert "Workplace:" in html                      # the pattern itself, not a summary
     assert "(?P&lt;value&gt;Remote|Hybrid)" in html  # escaped, i.e. shown rather than parsed
     assert ss.EXTRACT_FIELD_LABELS["work_arrangement_actual"] in html
+
+
+def test_the_page_says_when_the_board_list_is_your_own_fork(tmp_path, monkeypatch):
+    """Forking is a state you forget you are in, and it is the whole explanation for "why
+    doesn't my install know about that board?" — so it has to be on the page, not deducible
+    from a filename."""
+    canonical = _path_b(tmp_path)
+    (tmp_path / "aggregators.toml").write_text('[[aggregators]]\nname = "Haystack"\n',
+                                               encoding="utf-8")
+    _arm(monkeypatch, canonical)
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "aggregators.toml" in html
+    assert "boards added upstream" in html
+
+
+def test_the_page_says_when_the_board_list_is_the_shipped_one(tmp_path, monkeypatch):
+    canonical = _path_b(tmp_path)
+    (tmp_path / "aggregators.toml.DEFAULT").write_text('[[aggregators]]\nname = "Haystack"\n',
+                                                       encoding="utf-8")
+    _arm(monkeypatch, canonical)
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "ships with the app" in html
+    assert "aggregators.toml.DEFAULT" in html
 
 
 def test_renders_for_a_single_search_config(tmp_path, monkeypatch):

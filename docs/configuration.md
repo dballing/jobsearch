@@ -4,10 +4,11 @@ Configuration lives in **two kinds of file**, split by question:
 
 | File | Answers | Stanzas |
 |------|---------|---------|
-| `config.toml` | *How does the system work?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[aggregators]]`, `[[searches]]` |
+| `config.toml` | *How does the system work?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[searches]]` |
 | `searches/<id>.toml` | *How does **this** search work?* | `[viability]`, `[[tasks]]`, `[labels]` |
+| `aggregators.toml.DEFAULT` | *Which job boards hide the employer?* | `[[aggregators]]` — **shipped with the app**, tracked in git, read automatically |
 
-Both are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started.
+The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The third needs no copying: it ships ready to use, and `git pull` is how a newly-added board reaches you. See [Aggregators](#aggregators-that-hide-the-employer-aggregators) to make it yours instead.
 
 The split is **enforced in both directions**, as a hard startup error rather than a silent merge: a `[viability]` stanza in `config.toml` is an error, and a `[basics]` stanza in a search file is too. Shared settings are *inherited*, not copied — a search file never restates `[basics]` or `[ai]`, but the search still uses them.
 
@@ -587,9 +588,40 @@ things:
    [Viability scoring](#viability-scoring-viability)).
 3. With extraction patterns, the preview panel can read the real employer off a URL you paste.
 
-A **shared global** — it belongs in the canonical config, never in a per-search file, because
-whether a posting is an aggregator repost is a fact about the posting, not a per-search
-judgement.
+### Where the list lives
+
+**In its own file, `aggregators.toml.DEFAULT`, which ships with the app** — not in
+`config.toml` (an `[[aggregators]]` block there is a startup error, see
+[below](#taking-over-the-list)) and never in a per-search file, since whether a posting is an
+aggregator repost is a fact about the posting, not a per-search judgement.
+
+Shipping it as a file the app *reads*, rather than as a block in `config.toml.example`, is
+what lets a new board reach an install that already exists: your `config.toml` was copied
+once and never hears from the template again, so until this change a board added upstream
+reached nobody but new users. Now `git pull` delivers it.
+
+The suffix is `.toml.DEFAULT` rather than `.toml` because `.gitignore` blanket-ignores
+`*.toml` to keep personal config out of the repo, and this file has to be tracked.
+
+### Taking over the list
+
+```bash
+./ingest.sh --forkaggregators     # copy it to aggregators.toml — yours, gitignored
+./ingest.sh --dropaggregators     # the reverse: delete an inline block, ride the shipped list
+```
+
+`aggregators.toml`, if it exists, **replaces** the shipped file — wholesale, not merged per
+board. That's deliberate: merging can't express a *deletion* (removing a board so its
+postings stop being badged and the scorer stops exempting it), because "I removed it" and "I
+didn't mention it" are the same file. The cost is that boards added upstream no longer reach
+you; diff the two files when you pull.
+
+Before you fork, consider sending the board upstream instead — then everyone gets the badge,
+the filter and a working lookup, rather than each person re-deriving a regex from a page they
+have to find first. `--forkaggregators` declines outright when your inline block is identical
+to the shipped one, and tells you to drop it: forking an identical list buys nothing and
+freezes you at today's boards.
+
 
 ```toml
 [[aggregators]]

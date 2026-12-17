@@ -190,6 +190,7 @@ jobsearch/
 ├── config.toml              # your local system config (gitignored)
 ├── config.toml.example      # template for it
 ├── search.toml.example      # template for a per-search file (searches/ is gitignored)
+├── aggregators.toml.DEFAULT # the shipped job-board list, read directly (fork: aggregators.toml)
 ├── searches/                # one file per job search (gitignored)
 ├── requirements.txt         # Python dependencies
 ├── jobs.db                  # SQLite database (gitignored)

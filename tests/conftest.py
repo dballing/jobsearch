@@ -28,6 +28,10 @@ _TMP = pathlib.Path(tempfile.mkdtemp(prefix="jobsearch-tests-"))
 # adoption use the real constant deliberately.
 TEST_SEARCH_ID = "default"
 
+# The suite's aggregator list, written to `aggregators.toml` beside the throwaway config
+# (see below). A RAW string: it is TOML holding regexes, so `\s` must reach the TOML parser
+# literally — as a normal string it is also a SyntaxWarning that fires only on the first
+# compile and is then hidden by the cached .pyc.
 _AGGREGATORS = r"""
 [[aggregators]]
 name = "Haystack"
@@ -68,9 +72,9 @@ name = "RemoteHunter"
 # what app._current_search_id() resolves to and what every job_search_state row carries.
 (_TMP / "searches").mkdir(exist_ok=True)
 (_TMP / "searches" / "default.toml").write_text('[viability]\nenabled = false\n')
+(_TMP / "aggregators.toml").write_text(_AGGREGATORS)
 (_TMP / "config.toml").write_text(
     f'[basics]\ndb_path = "{_TMP / "jobs.db"}"\nuploads_dir = "{_TMP / "uploads"}"\n'
-    + _AGGREGATORS
     + f'\n[[searches]]\nsearch_id = "{TEST_SEARCH_ID}"\n'
       f'search_name = "default"\nsearch_config_file = "searches/default.toml"\n'
 )

@@ -30,7 +30,8 @@ import settings_schema
 import spend
 import fx_rates
 import unmask
-from config import AppConfig, ConfigError, load_config, toml_basic_string
+from config import (AGGREGATORS_LOCAL, AppConfig, ConfigError, load_config,
+                    toml_basic_string)
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -2513,6 +2514,13 @@ def settings():
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,
         extract_labels=settings_schema.EXTRACT_FIELD_LABELS,
+        # Which file the board list came from, and whether it's the user's own copy.
+        # "Forked" is a state you forget you are in, and being in it is the explanation for
+        # "why doesn't my install know about that board?" — so the page says it out loud
+        # rather than making someone deduce it from a filename.
+        aggregators_file=(cfg.aggregators_path.name if cfg.aggregators_path else None),
+        aggregators_forked=(cfg.aggregators_path is not None
+                            and cfg.aggregators_path.name == AGGREGATORS_LOCAL),
         drift=config_drift(),
     )
 

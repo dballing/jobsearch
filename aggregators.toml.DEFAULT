@@ -1,0 +1,186 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  aggregators.toml.DEFAULT — the job boards that hide the real employer
+#
+#  THIS FILE SHIPS WITH THE APP AND IS TRACKED IN GIT. Don't edit it: a `git pull`
+#  overwrites it, and that is the point — it is how a board added upstream reaches an
+#  install that already exists. (config.toml.example can't do that job: you copied it
+#  once, months ago, and it never speaks to you again.)
+#
+#  To change the list, make it yours:
+#
+#      ./ingest.sh --forkaggregators
+#
+#  That writes `aggregators.toml` beside this file — a copy you own, gitignored like
+#  every other *.toml, and from then on YOUR file is the whole list. Wholesale, not
+#  merged: a board you delete from it stops being treated as an aggregator, which is
+#  the point of being able to fork at all. The trade is that new boards added upstream
+#  no longer reach you — diff the two files when you pull if you care.
+#
+#  Found a board that isn't here? It is worth more upstream than in your fork: send it
+#  in and everyone gets the badge, the filter and the working lookup, instead of each
+#  person re-deriving a regex from a page they have to find first.
+#
+#  The suffix is `.toml.DEFAULT` rather than `.toml` on purpose: .gitignore blanket-
+#  ignores `*.toml` so no personal config can ever be staged by accident, and this file
+#  has to be tracked. Naming it out of the way of that glob beats poking a hole in it.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Some job boards repost other companies' roles under their OWN name: the posting
+# says "Haystack" where the employer is really Human Interest, and the description
+# is rewritten to avoid naming them ("a retirement benefits fintech"). Listing one
+# here does three things: its postings get a "masked employer" badge and a filter in
+# the UI, the scorer stops reading "(posted via <board>)" as a staffing arrangement,
+# and — if it has extraction patterns — the preview panel can read the real employer
+# off a URL you paste.
+#
+# This list ships ACTIVE, unlike the user-specific lists in config.toml: whether
+# Haystack is an aggregator is true for everyone, so you get the badge, the filter and
+# the Haystack lookup working out of the box. Fork it if you disagree.
+#
+# Why you paste the URL rather than the app finding it: nothing in the feed points at
+# the aggregator's own page. The LinkedIn scraper stopped returning apply URLs in June
+# 2026, LinkedIn itself withholds the offsite apply link from anything not signed in,
+# and matching by job title picks the wrong employer (several companies post the same
+# title). You are already on that page when you click Apply, so you paste it and the
+# app does the parsing.
+#
+# SHARED, never per-search: whether a posting is an aggregator repost is a fact about
+# the posting, not a per-search judgement, so this file is read once and every lens sees
+# the same list. `name` (the employer-of-record as scraped) is the only required key; an
+# entry with nothing else is still worth having (see Jobgether).
+
+[[aggregators]]
+name = "Haystack"
+
+  # One block per host; an aggregator may run several country sites needing different
+  # patterns. Host matching is subdomain-aware and most-specific-first, so
+  # "haystackapp.io" also covers "us.haystackapp.io" unless that host has its own
+  # block. Each field takes one regex or a list, and every pattern must capture the
+  # answer in a group named `value`.
+  #
+  # ALL patterns are run and compared, not just the first to match. A list is both a
+  # fallback (a site tweak breaks one selector, the other still works) and a
+  # cross-check: if they disagree the UI shows you both rather than silently picking
+  # one that may have started matching the wrong element. If a pair disagrees every
+  # time, drop the one you trust less instead of living with the prompt.
+  [[aggregators.extract]]
+  host = "haystackapp.io"
+  company_actual = [
+    '<a href="/companies/[^"]*"[^>]*>(?P<value>[^<]+)</a>',
+    '<title>[^<]*? at (?P<value>[^<|]+?)\s*\|\s*Haystack</title>',
+  ]
+  # Worth extracting because Haystack RETITLES roles: a job fed to us as "Creative
+  # Project Manager" is "Senior Creative Project Manager" on its own page, and the
+  # title is one of the things the scorer reads. Note the greedy `.+` before " at ":
+  # it takes the LAST one, so a title that contains " at " ("Engineer at Scale at
+  # Acme") still splits in the right place.
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '<title[^>]*>[^<]*?Auto Apply:\s*(?P<value>.+)\s+at\s+[^<|]+\|\s*Haystack</title>',
+  ]
+
+[[aggregators]]
+name = "Dice"
+
+  # Dice emits a proper schema.org JobPosting, so the BUILT-IN fallbacks would already
+  # read both of these from a name-only entry. They are spelled out anyway to get the
+  # cross-check: each field is read twice, once from the rendered page and once from the
+  # JSON-LD, so a layout change shows up as a disagreement you get asked about instead
+  # of a wrong value you never see. Host is "dice.com", which also covers www.dice.com.
+  [[aggregators.extract]]
+  host = "dice.com"
+  company_actual = [
+    'data-wa-click="djv-job-company-profile-click"[^>]*>\s*(?P<value>[^<]+?)\s*</a>',
+    '"hiringOrganization"\s*:\s*\{[^}]*?"name"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '"@type"\s*:\s*"JobPosting".*?"title"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+
+# Known aggregators with no extraction (yet). Still worth listing: the badge, the
+# filter and the scorer fix all work from the name alone.
+#
+# `name` is a MATCHING KEY, not a display string — it is never shown anywhere. It is
+# compared case-, space- and punctuation-insensitively, so one entry covers every
+# respelling of the same board: "RemoteHunter", "Remote Hunter" and "remotehunter" are
+# all the same key. Don't chase a feed's spelling changes; boards rename themselves
+# without notice (RemoteHunter became "Remote Hunter" in Nov 2026) and the whole point
+# of matching this way is that you don't have to notice when they do.
+
+[[aggregators]]
+name = "Jobgether"        # posts to its OWN Lever board and says only "a partner
+                          # company" — there is nothing on the page to extract.
+
+[[aggregators]]
+name = "Ladders"          # not yet inspected: no apply URL in the data to work from.
+
+[[aggregators]]
+name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — one entry
+                          # matches both, see the note above.)
+# Worth knowing before you work this one's backlog: it is technically an aggregator, but its
+# signal-to-noise ratio is effectively zero. Every posting is anonymized ("About Our Client:
+# This organization operates within…"), carries no apply URL, and LinkedIn shows all of them
+# as "No longer accepting applications" — so there is nothing to extract and nothing to apply
+# to. Consider putting it in `reject_companies` instead — that key lives under [viability],
+# which is a PER-SEARCH stanza: it goes in each search's own file under searches/, one copy
+# per lens.
+#
+# Doing that is safe, and specifically does NOT hide the underlying jobs: a reject is decided
+# per POSTING, not per job. A role you'd actually want still arrives from the employer's own
+# ATS or another board as a separate row, and if the two are fuzzy-matched into one group the
+# listing simply fronts a surviving member — you see the job under the real employer's name,
+# just not this board's copy of it.
+#
+# One asymmetry to get right: `name` above is matched loosely (one entry covers every
+# respelling), but `reject_companies` is matched EXACTLY, whole-field. So a reject list needs
+# BOTH spellings — ["Remote Hunter", "RemoteHunter"] — or the entry silently misses every row
+# that arrived under the other one.
+
+[[aggregators]]
+name = "TalentHop"        # Name-only ON PURPOSE: its page needs a JavaScript renderer, which
+                          # the unmask fetch deliberately isn't. Findings, so nobody re-derives
+                          # them (all verified Dec 2026):
+                          #
+                          #  * The apply page (talenthop.com/apply-with-ai/<uuid>) is a Next.js
+                          #    shell that server-renders ZERO job content — no <title>, no
+                          #    JSON-LD, no og: tags, no visible text, and the streamed RSC
+                          #    payload carries no employer. This is NOT user-agent sniffing: a
+                          #    real Chrome UA and Googlebot both get the identical empty shell,
+                          #    so no header makes the content appear.
+                          #  * The data route the page's own JS calls is
+                          #    www.talenthop.com/api/jobs/<uuid> (NOT api.talenthop.com, whose
+                          #    /api/jobs/<uuid> 404s; only its .../logo sub-route exists). Asked
+                          #    directly it answers 403 {"message":"Direct API access not
+                          #    allowed"} — the server declining non-browser access. Don't try to
+                          #    forge a Referer past that: it defeats a stated access control,
+                          #    and it breaks silently the day they tighten the check.
+                          #  * Headless Chrome DOES render everything (employer, title, salary,
+                          #    work arrangement). So extraction here is possible, but only with
+                          #    a real renderer — which would make Chrome a RUNTIME dependency of
+                          #    the web app and turn a ~1s lookup into ~5-15s. Not built.
+                          #
+                          # If that ever gets built, these patterns work against the rendered
+                          # DOM (there is no JSON-LD or <title> even after rendering, so the
+                          # built-in fallbacks cannot help and patterns are mandatory):
+                          #   company_actual = '<img alt="(?P<value>[^"]+)"[^>]*api\.talenthop\.com/api/jobs/[^"]*/logo'
+                          #   title_actual   = '<h1[^>]*>(?P<value>[^<]+)</h1>'
+                          #
+                          # Listing the name alone is still worth it — see the note above: it
+                          # is what stops the scorer reading "RealCo (posted via TalentHop)" as
+                          # a staffing arrangement on every posting you unmask by hand.
+
+# Aggregators CHAIN: a Haystack posting's apply link can land on Dice, and only the
+# Dice page names the employer. That works — paste whichever page actually names them,
+# and the rule is chosen by the URL's host, not by the posting's own employer. What is
+# refused is storing one aggregator's name as another's employer: if a lookup comes back
+# holding "Dice" for a Haystack posting, you are told to follow the next hop instead.
+# That is also why a posting whose override names an aggregator still counts as masked.
+
+# Fields `extract` may target: company_actual, title_actual, description_actual,
+# work_arrangement_actual, salary_min_actual, salary_max_actual,
+# salary_currency_actual, geo_fit_actual. company_actual and title_actual can be
+# applied from the preview panel today; the rest are reported there as "found,
+# nowhere to put it yet" (the salary/geo ones are per-LENS overrides, so applying
+# them needs an answer to "which lens?" first). An unrecognized field name is a
+# startup error, so a typo can't become a rule that never fires.

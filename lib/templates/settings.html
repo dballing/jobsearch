@@ -271,11 +271,22 @@
            search expressions that read its pages is a job for whoever maintains the app: the
            list travels in config.toml.example precisely so everyone gets a working rule
            instead of each person re-deriving a regex from a page they have to find first. #}
+        {% if aggregators_forked %}
         <p class="small text-muted">
-          This list ships with the app. If you run into a board that isn't here, pass it along
+          This list is <strong>yours</strong> — it comes from
+          <span class="font-monospace">{{ aggregators_file }}</span>, a copy you took of the
+          one that ships with the app. Yours is the whole list, so boards added upstream
+          won't reach you until you merge them in; delete that file to go back to the
+          shipped one.
+        </p>
+        {% else %}
+        <p class="small text-muted">
+          This list ships with the app{% if aggregators_file %} (<span class="font-monospace">{{ aggregators_file }}</span>){% endif %}
+          and updates when you pull. If you run into a board that isn't here, pass it along
           so it can be added for everyone — writing the search expressions below is a job for
           whoever maintains the app, not something you should have to do.
         </p>
+        {% endif %}
         {% if aggregators %}
         <details>
           <summary class="small text-muted" style="cursor:pointer">
