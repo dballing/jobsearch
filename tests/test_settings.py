@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+import ai_config
 import settings_schema as ss
 from config import EXTRACTABLE_FIELDS, load_config, load_shipped_defaults
 
@@ -671,3 +672,124 @@ def test_settings_rejects_writes(tmp_path, monkeypatch, method):
     _arm(monkeypatch, _path_b(tmp_path))
     resp = getattr(app.app.test_client(), method)("/settings")
     assert resp.status_code == 405
+
+
+# ── the `inherited` badge: unset here, supplied by a parent key ────────────────
+#
+# Three mutually-exclusive states, in precedence order: a value you set (no badge), a value
+# from config.toml.DEFAULT (`default`), a value from another key (`inherited`). Only when all
+# three miss is a field really `not set`. The distinction is not cosmetic — four of these
+# resolve to the user's own [ai].api_key, and calling that a `default` would name
+# config.toml.DEFAULT as the source of a credential that file deliberately never contains.
+
+_AI_SHARED = {"ai": {"model": "claude-opus-5", "effort": "high", "api_key": "sk-ant-parent"}}
+
+
+def _labels(effective):
+    """ai_config's (value, parent-path) map rendered the way app.py renders it. These tests
+    are about settings_schema's three badge states, not about how a parent path is spelled."""
+    return {k: (v, f"[{parent.split('.')[0]}].{parent.split('.', 1)[1]}")
+            for k, (v, parent) in ai_config.inherited_settings(effective).items()}
+
+
+def _field(dotted):
+    for sec in ss.SECTIONS:
+        for f in sec.fields():
+            if f.dotted == dotted:
+                return f
+    raise AssertionError(f"no catalogued field {dotted!r}")
+
+
+def test_an_unset_field_names_the_parent_it_inherits_from():
+    r = ss.resolve_field(_field("descriptions.model"), {}, None,
+                         _labels(_AI_SHARED))
+    assert (r.is_inherited, r.is_default, r.is_set) == (True, False, False)
+    assert r.inherited_from == "[ai].model"
+    assert r.display == "claude-opus-5"      # the value actually in effect, not a blank
+
+
+def test_an_explicit_value_beats_an_inherited_one():
+    raw = {"descriptions": {"model": "claude-haiku-5-5"}}
+    r = ss.resolve_field(_field("descriptions.model"), raw, None,
+                         _labels({**_AI_SHARED, **raw}))
+    assert (r.is_set, r.is_inherited) == (True, False)
+    assert r.display == "claude-haiku-5-5"
+
+
+def test_a_shipped_default_beats_an_inherited_one():
+    """`default` and `inherited` must never both fire. A key the shipped file answers never
+    falls through to a parent — which is why [descriptions].effort reads `default`, not
+    `inherited`, now that config.toml.DEFAULT ships it live."""
+    f = _field("descriptions.effort")
+    r = ss.resolve_field(f, {}, {"descriptions": {"effort": "low"}},
+                         _labels(_AI_SHARED))
+    assert (r.is_default, r.is_inherited) == (True, False)
+    assert r.display == "low"                # the shipped low, NOT the parent's "high"
+
+
+def test_an_inherited_secret_is_masked_like_an_owned_one():
+    """The inherited path must not become a way to read a credential out of the page. The
+    reveal endpoint stays the only route to plaintext."""
+    r = ss.resolve_field(_field("descriptions.api_key"), {}, None,
+                         _labels(_AI_SHARED))
+    assert r.is_inherited and r.inherited_from == "[ai].api_key"
+    assert "sk-ant-parent" not in r.display
+    assert r.raw is None                     # nothing for a template to reach past the mask
+
+
+def test_nothing_is_inherited_when_the_parent_is_unset_too():
+    """With no [ai].api_key anywhere, the feature override inherits *nothing* — the row has to
+    stay `not set`, because claiming an inheritance that resolves to None would tell the user
+    a credential is in effect when none is."""
+    r = ss.resolve_field(_field("descriptions.api_key"), {}, None,
+                         _labels({"ai": {"model": "m"}}))
+    assert (r.is_set, r.is_default, r.is_inherited) == (False, False, False)
+    assert r.inherited_from is None
+
+
+def test_every_badge_state_is_mutually_exclusive_across_the_whole_catalog():
+    """Belt and braces for the template, which chains if/elif on these three."""
+    inherited = _labels(_AI_SHARED)
+    for sec in ss.SECTIONS:
+        for f in sec.fields():
+            r = ss.resolve_field(f, {}, {"descriptions": {"effort": "low"}}, inherited)
+            assert sum((r.is_set, r.is_default, r.is_inherited)) <= 1, f.dotted
+
+
+# ── the second hop: where the PARENT's value came from ────────────────────────
+
+def test_the_label_says_when_the_parent_is_itself_the_shipped_default():
+    """"Inherits [ai].model" is only half an answer when [ai].model is a value the user never
+    chose either. The chain usually ends in config.toml.DEFAULT, and for a lens field the
+    parent lives on a different tab, so making the reader go and look is a poor answer."""
+    labels = app._inherited_labels(
+        {"ai": {"model": "claude-haiku-5-5"}},     # effective
+        {},                                        # canonical file says nothing
+        {"ai": {"model": "claude-haiku-5-5"}})     # ...so it came from the shipped file
+    assert labels["descriptions.model"] == ("claude-haiku-5-5",
+                                            "[ai].model, itself from config.toml.DEFAULT")
+
+
+def test_the_label_stops_at_one_hop_when_the_parent_is_the_users_own():
+    """No suffix when the user DID set the parent — naming config.toml.DEFAULT there would be
+    a plain lie, and it is the api_key rows (never shipped) that this protects."""
+    labels = app._inherited_labels(
+        {"ai": {"model": "claude-opus-5", "api_key": "k"}},
+        {"ai": {"model": "claude-opus-5", "api_key": "k"}},
+        {"ai": {"model": "claude-haiku-5-5"}})
+    assert labels["descriptions.model"] == ("claude-opus-5", "[ai].model")
+    assert labels["descriptions.api_key"] == ("k", "[ai].api_key")
+
+
+def test_a_lens_parent_is_looked_up_in_the_lens_file_not_the_canonical():
+    """[viability].model is a per-search stanza, so "did the user set it" is a question about
+    the LENS file. Reading it from the canonical would answer about a file that cannot legally
+    contain it, and every lens would then claim the parent was shipped."""
+    effective = {"ai": {"model": "haiku"}, "viability": {"model": "sonnet"}}
+    labels = app._inherited_labels(effective, {}, {"ai": {"model": "haiku"}},
+                                   {"viability": {"model": "sonnet"}})
+    # location_model inherits the viability model (the description toggle defaults on), and
+    # that model is the lens's own — no shipped-default suffix.
+    assert labels["viability.location_model"] == ("sonnet", "[viability].model")
+    # ...while its api_key still reaches the canonical [ai], which here IS shipped-sourced.
+    assert labels["viability.effort"][1].endswith("itself from config.toml.DEFAULT") is False

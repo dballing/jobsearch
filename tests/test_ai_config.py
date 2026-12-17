@@ -3,6 +3,7 @@ location sub-call to a capable model when it reads job descriptions — plus the
 
 import pytest
 
+import ai_config
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError, base_model_id,
                        configured_models, describe_model_change, effective_effort, estimate_cost,
                        is_reasoning_model,
@@ -284,3 +285,56 @@ def test_advice_points_at_the_comparison_harness_by_base_id():
     build the models API hands back."""
     lines = describe_model_change("claude-sonnet-4-6", "claude-sonnet-5-5-20260929")
     assert lines[-1].endswith("./tools/compare_scoring.sh --model claude-sonnet-5-5")
+
+
+# ── inherited_settings: what the settings page's `inherited` badge reports ─────
+
+def test_inherited_settings_reports_the_ai_parents():
+    cfg = {"ai": {"model": "claude-opus-5", "effort": "high", "api_key": "k"}}
+    got = ai_config.inherited_settings(cfg)
+    assert got["descriptions.model"] == ("claude-opus-5", "ai.model")
+    assert got["viability.effort"] == ("high", "ai.effort")
+    assert got["viability.api_key"] == ("k", "ai.api_key")
+
+
+def test_inherited_settings_tracks_a_feature_override_rather_than_the_parent():
+    """It answers "what WOULD this resolve to", so a section that overrides its parent reports
+    its own value — the caller only consults the entry for a key the file leaves unset, and an
+    override elsewhere in the same section still moves the answer (e.g. location_* below)."""
+    cfg = {"ai": {"model": "a", "effort": "low"},
+           "viability": {"model": "b", "effort": "max"}}
+    got = ai_config.inherited_settings(cfg)
+    assert got["viability.model"] == ("b", "ai.model")   # parent path, not where it won from
+    assert got["descriptions.model"] == ("a", "ai.model")
+
+
+def test_the_location_pair_follows_the_description_toggle():
+    """The reason this is computed by the real resolvers rather than declared as a fixed parent
+    in the catalog: the location sub-call escalates to the VIABILITY model when it reads the
+    description, and falls back to the cheap [ai] model when it doesn't. A static
+    "inherits from [ai].model" would be wrong half the time."""
+    base = {"ai": {"model": "haiku", "effort": "low"},
+            "viability": {"model": "sonnet", "effort": "max"}}
+
+    on = ai_config.inherited_settings(
+        {**base, "viability": {**base["viability"], "location_use_description": True}})
+    assert on["viability.location_model"] == ("sonnet", "viability.model")
+    assert on["viability.location_effort"] == ("max", "viability.effort")
+
+    off = ai_config.inherited_settings(
+        {**base, "viability": {**base["viability"], "location_use_description": False}})
+    assert off["viability.location_model"] == ("haiku", "ai.model")
+    assert off["viability.location_effort"] == ("low", "ai.effort")
+
+
+def test_the_location_toggle_defaults_to_on_like_every_real_call_site():
+    cfg = {"ai": {"model": "haiku"}, "viability": {"model": "sonnet"}}
+    assert ai_config.inherited_settings(cfg)["viability.location_model"][0] == "sonnet"
+
+
+def test_inherited_settings_reports_none_when_the_parent_is_unset():
+    """A missing credential must come back as None so the page can say "not set" instead of
+    claiming an inheritance that resolves to nothing."""
+    got = ai_config.inherited_settings({"ai": {"model": "m"}})
+    assert got["viability.api_key"][0] is None
+    assert got["descriptions.api_key"][0] is None

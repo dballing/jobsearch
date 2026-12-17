@@ -482,9 +482,23 @@ class Resolved:
     # does not read — so "is there a default?" is answerable only from what was resolved.
     has_default: bool = False
 
+    # Where an unset-and-undefaulted value came from instead — a dotted source like
+    # "[ai].model", supplied by the caller (ai_config.inherited_settings). Kept as the
+    # caller's string rather than derived here: this module declares the schema and does not
+    # know the cascades, and guessing one would be a claim the resolvers might not honour.
+    inherited_from: str | None = None
+
     @property
     def is_default(self) -> bool:
+        """A real value is in effect that the user didn't choose, taken from the shipped file."""
         return not self.is_set and self.has_default
+
+    @property
+    def is_inherited(self) -> bool:
+        """Unset here, but another key supplies it — a different thing from `default`, and the
+        two are mutually exclusive by construction (a key with a shipped default never falls
+        through to a parent)."""
+        return not self.is_set and not self.has_default and self.inherited_from is not None
 
 
 def _as_display(value: object) -> str:
@@ -497,7 +511,8 @@ def _as_display(value: object) -> str:
     return str(value)
 
 
-def resolve_field(f: Field, raw: dict, defaults: dict | None = None) -> Resolved:
+def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
+                  inherited: "dict[str, tuple[object, str]] | None" = None) -> Resolved:
     """Pair a field with the value ``raw`` gives it, falling back to the shipped default.
 
     Falling back here rather than in the template is what lets the page say "180 days
@@ -513,14 +528,27 @@ def resolve_field(f: Field, raw: dict, defaults: dict | None = None) -> Resolved
     is_set = value is not None
     shown = value if is_set else default_for(f, defaults)
     has_default = not is_set and shown is not None
+    # Only now, with nothing from the file and nothing shipped, does a parent key get a look
+    # in — so an explicit value and a shipped default both still win, and the badge states
+    # stay mutually exclusive.
+    source = None
+    if not is_set and not has_default and inherited:
+        inherited_value, source = inherited.get(f.dotted, (None, None))
+        if inherited_value is None:
+            source = None            # the parent is unset too: genuinely nothing in effect
+        else:
+            shown = inherited_value
     if f.kind == "secret":
         # Never carry the plaintext past this point: `raw` is what a template reaches for
-        # when it wants a checkbox state or a list, and a secret has no such use.
-        return Resolved(f, None, is_set, mask_secret(shown), has_default)
-    return Resolved(f, shown, is_set, _as_display(shown), has_default)
+        # when it wants a checkbox state or a list, and a secret has no such use. An inherited
+        # credential is masked exactly like an owned one — the reveal endpoint is the only way
+        # to the plaintext either way.
+        return Resolved(f, None, is_set, mask_secret(shown), has_default, source)
+    return Resolved(f, shown, is_set, _as_display(shown), has_default, source)
 
 
-def resolve_section(section: Section, raw: dict,
-                    defaults: dict | None = None) -> tuple[Resolved, ...]:
+def resolve_section(section: Section, raw: dict, defaults: dict | None = None,
+                    inherited: "dict[str, tuple[object, str]] | None" = None
+                    ) -> tuple[Resolved, ...]:
     """Every field of a section, resolved against one raw config dict."""
-    return tuple(resolve_field(f, raw, defaults) for f in section.fields())
+    return tuple(resolve_field(f, raw, defaults, inherited) for f in section.fields())

@@ -510,6 +510,48 @@ def resolve_geo_model(config: dict, geo_uses_description: bool) -> str:
     return (config.get("ai", {}) or {}).get("model") or DEFAULT_MODEL
 
 
+def inherited_settings(config: dict) -> dict[str, tuple[object, str]]:
+    """What each per-feature override would resolve to if left unset, and where from.
+
+    Drives the settings page's `inherited` badge. These keys are the ones that fall back to
+    ANOTHER KEY rather than to a shipped default, so "not set" understates them — something is
+    very much in effect, it just lives elsewhere. Four of them land on the user's own
+    `[ai].api_key`, which is why the page must not call them `default`: `config.toml.DEFAULT`
+    ships no credentials, so that badge would name the wrong file.
+
+    Resolved by calling the SAME functions the scorer and the reformatter call. A second
+    implementation here would be free to claim an inheritance the code doesn't honour, and the
+    location pair below is exactly where that would happen — its source depends on a runtime
+    toggle, not on a fixed parent.
+
+    Keyed by the settings catalog's dotted path, valued ``(effective value, parent's dotted
+    path)``. The parent is a PATH rather than a display label so the caller can look it up and
+    say where *it* came from in turn — "inherits [ai].model, which is itself the shipped
+    default" is the common case and is two hops from anything the row shows. Returns an entry
+    for every inheritable key regardless of whether it is set; deciding that is the caller's
+    job, since only it has read the raw file.
+    """
+    out: dict[str, tuple[object, str]] = {}
+
+    for section in ("descriptions", "viability"):
+        api_key, model = resolve_ai_settings(config, section)
+        out[f"{section}.model"] = (model, "ai.model")
+        out[f"{section}.api_key"] = (api_key, "ai.api_key")
+        out[f"{section}.effort"] = (resolve_effort(config, section)[0], "ai.effort")
+
+    # Same literal the three real call sites use (app.py, rescore_viability.py, viability.py)
+    # when they decide whether the location sub-call reads the description.
+    viability = config.get("viability", {}) or {}
+    geo_uses_description = bool(viability.get("location_use_description", True))
+    out["viability.location_model"] = (
+        resolve_geo_model(config, geo_uses_description),
+        "viability.model" if geo_uses_description else "ai.model")
+    out["viability.location_effort"] = (
+        resolve_geo_effort(config, geo_uses_description)[0],
+        "viability.effort" if geo_uses_description else "ai.effort")
+    return out
+
+
 class UnpricedModelError(Exception):
     """A configured model has no pricing entry, so its calls would ledger at $0.
 

@@ -26,12 +26,13 @@ from pathlib import Path
 from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
                    render_template, request, send_file, url_for)
 from werkzeug.utils import secure_filename
+import ai_config
 import settings_schema
 import spend
 import fx_rates
 import unmask
-from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, AppConfig, ConfigError,
-                    load_config, toml_basic_string)
+from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
+                    ConfigError, load_config, toml_basic_string)
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -2468,7 +2469,36 @@ def _config_file_view(path: "Path | None", secrets: "frozenset[str]") -> dict:
     return view
 
 
-def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "") -> dict:
+def _inherited_labels(effective: dict, canonical_raw: dict, shipped: dict,
+                      lens_raw: dict | None = None) -> dict:
+    """ai_config.inherited_settings, with each parent turned into something a row can print.
+
+    Two hops, not one. "not set" on [descriptions].model was already understating things —
+    something IS in effect — but so is a bare "inherits [ai].model" when [ai].model is itself
+    a value the user never chose. The chain commonly ends in config.toml.DEFAULT, and for a
+    LENS field the parent sits on a different tab entirely, so "go look" is a poor answer.
+
+    Which file a parent would live in is decided by its stanza: a per-search stanza is read
+    from the lens's own file, anything else from the canonical. Kept here rather than in
+    settings_schema because it is a question about FILES, which that module deliberately
+    cannot see.
+    """
+    out = {}
+    for dotted, (value, parent) in ai_config.inherited_settings(effective).items():
+        stanza = parent.split(".")[0]
+        owner = lens_raw if (lens_raw is not None and stanza in SEARCH_STANZAS) \
+            else canonical_raw
+        label = f"[{stanza}].{parent.split('.', 1)[1]}"
+        if (settings_schema.value_in(owner or {}, tuple(parent.split("."))) is None
+                and settings_schema.value_in(shipped or {}, tuple(parent.split("."))) is not None):
+            label += f", itself from {DEFAULTS_SHIPPED}"
+        out[dotted] = (value, label)
+    return out
+
+
+def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
+                        canonical_raw: dict | None = None,
+                        shipped: dict | None = None) -> dict:
     """One search ("lens") as the settings page shows it.
 
     Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
@@ -2478,6 +2508,9 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "") -> d
     what they wrote."""
     own = search.own or {}
     vcfg = (search.config or {}).get("viability") or {}
+    # A lens's per-feature override falls back to [ai] in the CANONICAL file, so naming the
+    # parent's own origin needs both halves — the lens file alone cannot answer it.
+    inherited = _inherited_labels(search.config or {}, canonical_raw or {}, shipped or {}, own)
     resume_text = vcfg.get("resume_text")
     return {
         "id": search.id,
@@ -2488,7 +2521,11 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "") -> d
         "color": color,
         "file": _config_file_view(search.path, secrets),
         "adopts_legacy": search.adopts_legacy,
-        "sections": [(sec, settings_schema.resolve_section(sec, own))
+        # `own` decides what this FILE says (see the Search.own/.config split); the inherited
+        # map is built from `.config`, the effective merge, because a lens's per-feature
+        # override falls back to [ai] in the shared file — which `own` cannot see.
+        "sections": [(sec, settings_schema.resolve_section(
+                          sec, own, None, inherited))
                      for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
         "tasks": list(own.get("tasks") or []),
         "labels": dict(own.get("labels") or {}),
@@ -2511,10 +2548,13 @@ def settings():
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
         global_sections=[(sec, settings_schema.resolve_section(
-                             sec, cfg.raw_canonical, cfg.shipped_defaults))
+                             sec, cfg.raw_canonical, cfg.shipped_defaults,
+                             _inherited_labels(cfg.shared, cfg.raw_canonical,
+                                               cfg.shipped_defaults)))
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
-        lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""))
+        lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""),
+                                    cfg.raw_canonical, cfg.shipped_defaults)
                 for s in cfg.searches],
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,

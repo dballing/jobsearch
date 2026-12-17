@@ -24,10 +24,13 @@
        means nothing is. #}
     {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal"
            title="Not set in your config — this value comes from {{ defaults_file or 'the built-in defaults' }}">default</span>
+    {% elif r.is_inherited %}<span class="badge text-bg-secondary ms-1 fw-normal"
+           title="Not set here — this feature falls back to {{ r.inherited_from }}, and the value shown is what it resolves to">inherited</span>
     {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
     <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
     <div class="text-muted" style="font-size:.75em">
       <code>{{ f.dotted }}</code>
+      {% if r.is_inherited %}<span class="ms-1">↳ from <code>{{ r.inherited_from }}</code></span>{% endif %}
       {% if f.doc_anchor %}
       <a href="https://github.com/dballing/jobsearch/blob/main/docs/configuration.md#{{ f.doc_anchor }}"
          target="_blank" rel="noopener" class="ms-1" title="Full reference for this setting">docs</a>

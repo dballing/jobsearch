@@ -338,11 +338,22 @@ What it covers:
   hand-written into one person's config. The card says which file the list came from, and
   warns you when it's your own fork (which is why upstream boards would stop arriving).
 
-A value your file doesn't mention shows the shipped default, marked `default`, rather than
-appearing blank — so "I never set this" and "this is set to nothing" are distinguishable.
-That badge names a real file you can open: global defaults live in `config.toml.DEFAULT`,
-which ships with the app and which `config.toml` is laid over. See
-[Configuration → Defaults and overrides](configuration.md#defaults-and-overrides).
+A value your file doesn't mention still shows what's actually in effect, badged with where
+it came from — so "I never set this" and "this is set to nothing" are distinguishable, and
+the page never leaves you asking "then what *is* it using?". Three states:
+
+- **`default`** — from `config.toml.DEFAULT`, the shipped file your `config.toml` is laid
+  over. See [Configuration → Defaults and overrides](configuration.md#defaults-and-overrides).
+- **`inherited`** — from another key, named underneath (`↳ from [ai].model`). The per-feature
+  overrides work this way: leave `[descriptions].model` alone and reformatting uses `[ai]`'s.
+  Where the parent is *itself* unset, the line says so (`↳ from [ai].model, itself from
+  config.toml.DEFAULT`), because for a per-search setting the parent lives on another tab.
+- **`not set`** — nothing is in effect, from any source.
+
+The badges are mutually exclusive and resolved in that order. `inherited` values come from
+the same functions the scorer and reformatter call, so the page can't claim a fallback the
+code doesn't honour — which matters most for the location sub-call, whose parent depends on
+whether it reads the description.
 
 The settings catalog lives in `lib/settings_schema.py`; a test keeps it in step with
 `config.toml.example` and `search.toml.example`, so a newly added setting can't silently go
