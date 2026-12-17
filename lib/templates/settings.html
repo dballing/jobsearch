@@ -141,17 +141,17 @@
         <tbody>
           <tr>
             <td class="font-monospace small">{{ canonical.path }}</td>
-            <td class="small">Settings shared by every search{% if is_multi_search %}, and the list of searches{% endif %}</td>
+            <td class="small">Settings shared by every search, and the list of searches</td>
             <td class="small text-nowrap">{{ canonical.mtime or '—' }}</td>
           </tr>
+          {# Every search has its own file now — including the only one, in a single-search
+             install — so there is no "the canonical IS the lens file" case to skip. #}
           {% for lens in lenses %}
-          {% if lens.file.path != canonical.path %}
           <tr>
             <td class="font-monospace small">{{ lens.file.path }}</td>
             <td class="small">The “{{ lens.name }}” search</td>
             <td class="small text-nowrap">{{ lens.file.mtime or '—' }}</td>
           </tr>
-          {% endif %}
           {% endfor %}
         </tbody>
       </table>
@@ -183,17 +183,15 @@
   {% for lens in lenses %}
   <div class="card mb-4">
     <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
-      <span>
-        {% if is_multi_search %}Search: {{ lens.name }}{% else %}Your job search{% endif %}
-      </span>
+      <span>Search: {{ lens.name }}</span>
       <span class="text-muted small fw-normal font-monospace">{{ lens.file.name }}</span>
     </div>
     <div class="card-body">
 
-      {% if is_multi_search %}
       {# The id is shown because it explains the DB and the ?search= URLs — and warned about
          because renaming it doesn't move anything: it orphans every stored row (status,
-         scores, notes) and silently re-ingests the whole backlog. See config.Search. #}
+         scores, notes) and silently re-ingests the whole backlog. See config.Search. Shown
+         even for a lone search: the warning is exactly as true with one as with three. #}
       <div class="row mb-3 align-items-center">
         <label class="col-lg-4 col-form-label col-form-label-sm">
           <span class="fw-semibold">Internal name</span>
@@ -207,7 +205,6 @@
                  value="{{ lens.id }}">
         </div>
       </div>
-      {% endif %}
 
       {% for sec, resolved in lens.sections %}
       <p class="small text-muted">{{ sec.blurb }}</p>

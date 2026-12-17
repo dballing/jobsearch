@@ -96,7 +96,7 @@ def test_never_writes_unparseable(config_file, monkeypatch):
     p = config_file(BASE)
     before = p.read_text()
     # Force the quoter to emit something that breaks TOML; the guard must refuse.
-    monkeypatch.setattr(app, "_toml_basic_string", lambda s: f'"{s}')  # missing close quote
+    monkeypatch.setattr(app, "toml_basic_string", lambda s: f'"{s}')  # missing close quote
     added, err = app.add_company_alias("Bad", "Value")
     assert added is False and err and "parse" in err.lower()
     assert p.read_text() == before

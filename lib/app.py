@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import sqlite3
+import sys
 import time
 import tomllib
 import uuid
@@ -29,7 +30,7 @@ import settings_schema
 import spend
 import fx_rates
 import unmask
-from config import AppConfig, ConfigError, DEFAULT_SEARCH_ID, load_config
+from config import AppConfig, ConfigError, load_config, toml_basic_string
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -62,7 +63,14 @@ _config_path = Path(os.environ.get("JOBSEARCH_CONFIG", "config.toml"))
 # an mtime change, keeps the last-good config if a (half-)saved file doesn't parse, and snapshots
 # per request so one request never sees a torn read. The deliberate exceptions that do NOT
 # hot-reload are _PINNED_CONFIG_FIELDS (below); config_drift() surfaces when one was edited.
-_active_config: AppConfig = load_config(_config_path)
+try:
+    _active_config: AppConfig = load_config(_config_path)
+except ConfigError as _e:
+    # There is no last-good config to fall back on at import, so the app genuinely cannot
+    # start. Report the one line that says what to fix, not a traceback through the loader:
+    # every install upgrading from the single-file layout lands here exactly once, and the
+    # message already names the migrator.
+    sys.exit(f"Cannot start: {_e}")
 _active_mtime: float = max((p.stat().st_mtime for p in _active_config.source_files), default=0.0)
 
 
@@ -792,8 +800,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # A one-time, structural migration — reads the startup config (current_config() equals it at
     # import time, before any request); legacy adoption can't be reconfigured live anyway.
     cfg = current_config()
-    if cfg.is_multi_search:
-        adopt_legacy(conn, cfg.adopter.id if cfg.adopter else None)
+    # One-time pre-split→per-file transition: fold leftover __default__ state into
+    # the search that declared adopts_legacy. Unconditional now — it used to be
+    # gated on is_multi_search, which meant "this is the multi-FILE shape"; now that
+    # every search lives in its own file, a SINGLE-lens install migrating from the
+    # old shape has exactly the same legacy rows to re-tag. Gated + idempotent on a
+    # read, so it is a no-op on an install that never had any.
+    adopt_legacy(conn, cfg.adopter.id if cfg.adopter else None)
 
 
 def _init_db() -> None:
@@ -2491,7 +2504,6 @@ def settings():
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
         lenses=[_lens_settings_view(s, secrets) for s in cfg.searches],
-        is_multi_search=cfg.is_multi_search,
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,
         drift=config_drift(),
@@ -3114,14 +3126,6 @@ def set_work_arrangement(job_id: str):
     return "", 204
 
 
-def _toml_basic_string(s: str) -> str:
-    """Encode s as a TOML basic (double-quoted) string with the standard escapes —
-    needed because company names contain spaces/commas/quotes and can't be bare keys."""
-    out = (s.replace("\\", "\\\\").replace('"', '\\"')
-            .replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r"))
-    return f'"{out}"'
-
-
 # One `key = value  # comment` line in [company_aliases]: quoted-or-bare key, quoted-or-
 # bare value, optional trailing comment. Used to re-align the block on insert.
 _ALIAS_LINE_RE = re.compile(
@@ -3158,7 +3162,7 @@ def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
             return False, (f"'{variant}' already maps to '{val}' in config.toml; "
                            "edit it there to change the target.")
 
-    new_key, new_val = _toml_basic_string(variant), _toml_basic_string(canonical)
+    new_key, new_val = toml_basic_string(variant), toml_basic_string(canonical)
     new_comment = f"# Added {datetime.now().strftime('%Y-%m-%d')} via web app."
     lines = original.splitlines(keepends=True)
     nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
@@ -3774,7 +3778,7 @@ def jobs_autocomplete():
 
 
 def adopt_company_from_root(db: sqlite3.Connection, job_ids: list[str], target_root: str, ts: str,
-                            search_id: str = DEFAULT_SEARCH_ID) -> tuple[str | None, list[str]]:
+                            search_id: str) -> tuple[str | None, list[str]]:
     """Give each of `job_ids` a `company_actual` override naming the root's *effective* employer.
 
     The manual twin of the adoption ingest does when fuzzy dedup auto-links a repost: a
@@ -3812,7 +3816,7 @@ def adopt_company_from_root(db: sqlite3.Connection, job_ids: list[str], target_r
 
 
 def _merge_group_into(db: sqlite3.Connection, job_id: str, target_root: str, ts: str,
-                      search_id: str = DEFAULT_SEARCH_ID, adopt_company: bool = False) -> int:
+                      search_id: str, adopt_company: bool = False) -> int:
     """Merge job_id's ENTIRE current group into the group rooted at target_root.
 
     Re-points the source group's root and every member at target_root (preserving the

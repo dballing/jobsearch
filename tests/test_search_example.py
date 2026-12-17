@@ -1,10 +1,10 @@
 """The shipped per-search ("lens") example must stay loadable.
 
-`search.toml.example` is the only copy-pasteable illustration of a Path B lens file, and the
-failure mode of an example is that it rots quietly: a key gets renamed, the file still parses
-as TOML, and the next person's first run dies on a config they copied from us. So these parse
-it through the REAL loader, in the real shape -- paired with a globals-only canonical config,
-because a Path B canonical no longer declares the per-search stanzas itself.
+`search.toml.example` is the only copy-pasteable illustration of a lens file, and the failure
+mode of an example is that it rots quietly: a key gets renamed, the file still parses as TOML,
+and the next person's first run dies on a config they copied from us. So these parse it through
+the REAL loader, in the real shape -- paired with a globals-only canonical config, since the
+canonical never declares the per-search stanzas itself.
 """
 import tomllib
 from pathlib import Path
@@ -17,7 +17,7 @@ from config import ConfigError, load_config
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "search.toml.example"
 
-# A Path B canonical: shared globals + a manifest, and none of the per-search stanzas.
+# The system config: shared globals + a manifest, and none of the per-search stanzas.
 CANONICAL = """
 [basics]
 apify_token = "x"
@@ -71,7 +71,7 @@ def test_redeclaring_a_global_is_still_a_loud_error(tmp_path):
     canonical.write_text(
         CANONICAL.replace("SEARCHFILE", "searches/tpm.toml")
         + '\n[company_aliases]\n"Bar Inc" = "Bar"\n', encoding="utf-8")
-    with pytest.raises(ConfigError, match="redeclares global stanza"):
+    with pytest.raises(ConfigError, match="which belong in config.toml"):
         load_config(str(canonical))
 
 

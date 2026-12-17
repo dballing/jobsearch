@@ -225,11 +225,11 @@ _LOW_THRESHOLD = rv.VIABILITY_RANK["low"]      # auto_skip_confidence="low" → 
 
 
 def _insert(conn, job_id, status, viability, phash):
-    # Per-lens status/viability/history live on the __default__ state row now.
+    # Per-lens status/viability/history live on the default state row now.
     conn.execute("INSERT INTO jobs (job_id, title, raw) VALUES (?, 'T', '{}')", (job_id,))
     conn.execute(
         "INSERT INTO job_search_state (job_id, search_id, status, viability, "
-        "viability_prompt_hash, history) VALUES (?, '__default__', ?, ?, ?, '[]')",
+        "viability_prompt_hash, history) VALUES (?, 'default', ?, ?, ?, '[]')",
         (job_id, status, viability, phash))
 
 
@@ -241,7 +241,7 @@ def test_reconcile_flips_only_current_above_threshold_autoskipped(jobs_db):
     _insert(jobs_db, "e", "skipped",     "high",   _CUR)    # stay: manual skip, not autoskipped
     _insert(jobs_db, "f", "new",         "high",   _CUR)    # stay: already active
 
-    reset = rv.reconcile_autoskipped(jobs_db, _CUR, _LOW_THRESHOLD)
+    reset = rv.reconcile_autoskipped(jobs_db, _CUR, _LOW_THRESHOLD, search_id="default")
     assert sorted(j for j, _ in reset) == ["a", "b"]
     statuses = {r["job_id"]: r["status"]
                 for r in jobs_db.execute("SELECT job_id, status FROM job_search_state")}
@@ -255,7 +255,7 @@ def test_reconcile_flips_only_current_above_threshold_autoskipped(jobs_db):
 
 def test_reconcile_dry_run_reports_without_writing(jobs_db):
     _insert(jobs_db, "a", "autoskipped", "high", _CUR)
-    reset = rv.reconcile_autoskipped(jobs_db, _CUR, _LOW_THRESHOLD, dry_run=True)
+    reset = rv.reconcile_autoskipped(jobs_db, _CUR, _LOW_THRESHOLD, dry_run=True, search_id="default")
     assert reset == [("a", "high")]                      # reported…
     row = jobs_db.execute(
         "SELECT status, history FROM job_search_state WHERE job_id='a'").fetchone()
@@ -267,5 +267,5 @@ def test_reconcile_respects_a_medium_threshold(jobs_db):
     high clears it."""
     _insert(jobs_db, "m", "autoskipped", "medium", _CUR)
     _insert(jobs_db, "h", "autoskipped", "high",   _CUR)
-    reset = rv.reconcile_autoskipped(jobs_db, _CUR, rv.VIABILITY_RANK["medium"])
+    reset = rv.reconcile_autoskipped(jobs_db, _CUR, rv.VIABILITY_RANK["medium"], search_id="default")
     assert [j for j, _ in reset] == ["h"]

@@ -70,7 +70,7 @@ from ai_config import (UnpricedModelError, base_model_id, describe_model_change,
                        resolve_geo_model, warn_effort_ignored)
 from spend import ensure_spend_ledger, record_usage
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
-                    DEFAULT_SEARCH_ID, ensure_job_search_state)
+                    ensure_job_search_state)
 from runlock import acquire_run_lock
 from viability import (
     REJECT_DENYABLE_STATUSES, _job_locations, _work_arrangement, assess_location_fit,
@@ -371,7 +371,7 @@ def canonical_promotion_applies(
 
 def reconcile_autoskipped(conn, current_hash: str, auto_skip_threshold: int,
                           *, dry_run: bool = False,
-                          search_id: str = DEFAULT_SEARCH_ID) -> "list[tuple[str, str]]":
+                          search_id: str) -> "list[tuple[str, str]]":
     """One-off repair: flip any 'autoskipped' job whose CURRENT-version score is already above
     the auto-skip threshold back to 'new'.
 
@@ -763,8 +763,13 @@ def main() -> None:
         "jss.salary_currency_actual AS salary_currency_actual, jss.geo_fit_actual AS geo_fit_actual"
     )
     conn = open_db(db_path)
-    # One-time single→multi adoption (Path B only). Gated + idempotent.
-    if not args.dry_run and app_cfg.is_multi_search:
+    # One-time pre-split→per-file transition: fold leftover __default__ state into
+    # the search that declared adopts_legacy. Unconditional now — it used to be
+    # gated on is_multi_search, which meant "this is the multi-FILE shape"; now that
+    # every search lives in its own file, a SINGLE-lens install migrating from the
+    # old shape has exactly the same legacy rows to re-tag. Gated + idempotent on a
+    # read, so it is a no-op on an install that never had any.
+    if not args.dry_run:
         adopt_legacy(conn, app_cfg.adopter.id if app_cfg.adopter else None)
 
     # One-off reconciliation: flip autoskipped jobs whose CURRENT-version score is already above

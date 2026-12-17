@@ -9,6 +9,7 @@ locations_count, and the template died on it ('dict object' has no attribute 'lo
 """
 import app
 import ingest
+from conftest import TEST_SEARCH_ID
 
 
 def _header(group_key="root", n=1):
@@ -51,9 +52,13 @@ def test_build_grouped_jobs_drops_vanished_groups(jobs_db):
     jobs_db.execute(
         "INSERT INTO jobs (job_id, title, company, location, first_seen, raw) "
         "VALUES ('live', 'Engineer', 'Acme', 'NYC', '2026-09-01', '{}')")
-    # Creates the per-lens table and backfills a __default__ row for the job above, which is
-    # what makes 'live' a member of the search the listing queries join against.
+    # Creates the per-lens table; the membership row is written explicitly rather than left
+    # to the backfill, which tags pre-split rows __default__ (the legacy id adopt_legacy()
+    # re-points) — not the id this suite's config declares.
     ingest.ensure_job_search_state(jobs_db)
+    jobs_db.execute(
+        "INSERT INTO job_search_state (job_id, search_id, status) VALUES (?,?,'new')",
+        ("live", TEST_SEARCH_ID))
     jobs_db.commit()
 
     # 'gone' has no row at all — the same end state as a member that got relinked or filtered

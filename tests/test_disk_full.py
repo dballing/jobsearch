@@ -147,13 +147,17 @@ def test_apify_cost_row_survives_the_end_of_an_ingest_run(tmp_path, monkeypatch,
     lens's unattributed overhead row — the same code path, with no feed-item shape to mock.
     """
     cfg = tmp_path / "config.toml"
+    # [[tasks]] is a per-search stanza, so it lives in the lens file and the canonical
+    # carries the manifest pointing at it.
+    (tmp_path / "searches").mkdir(exist_ok=True)
+    (tmp_path / "searches" / "default.toml").write_text(
+        '[[tasks]]\nname = "derek-career-site-generic"\nlabel = "test"\n')
     cfg.write_text(
         'api_token = "x"\n'
         'username = "u"\n'
         f'db_path = "{tmp_path / "jobs.db"}"\n'
-        "[[tasks]]\n"
-        'name = "derek-career-site-generic"\n'
-        'label = "test"\n'
+        '\n[[searches]]\nsearch_id = "default"\n'
+        'search_config_file = "searches/default.toml"\n'
     )
     run = {"id": "run-1", "startedAt": "2026-10-08T00:00:00.000Z",
            "defaultDatasetId": "ds-1", "usageTotalUsd": 0.04}

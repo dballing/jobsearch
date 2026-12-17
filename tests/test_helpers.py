@@ -30,10 +30,10 @@ def test_company_url_ignores_none_and_empty():
     assert ingest.extract_company_url({}) is None
 
 
-# ── app._toml_basic_string ────────────────────────────────────────────────────
+# ── config.toml_basic_string (re-exported into app) ────────────────────────────────────────────────────
 def test_toml_basic_string_escapes():
-    assert app._toml_basic_string("Acme") == '"Acme"'
-    assert app._toml_basic_string('a"b\\c') == '"a\\"b\\\\c"'
+    assert app.toml_basic_string("Acme") == '"Acme"'
+    assert app.toml_basic_string('a"b\\c') == '"a\\"b\\\\c"'
 
 
 # ── app._parse_salary_field ───────────────────────────────────────────────────

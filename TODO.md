@@ -74,3 +74,51 @@ model never is), so a change wouldn't invalidate scores. Decide how it should ti
 `effort` into `prompt_hash` (so editing it marks every score stale, like the candidate prompt),
 or treat it like the `_SCORING_INPUT_VERSION` re-bump discipline. Either way the intent is: change
 the effort setting → next rescore re-runs everything under it. Discussed: 2026-08-17.
+
+## "Import from URL" in the manual Add-job modal
+
+`tools/import_linkedin.py` was deleted on 2026-12-17 (see below). The capability worth keeping
+from it was: *paste a URL for a job you applied to outside your feeds, and have the fields
+filled in for you* — today **Add job** makes you type title, company, job URL and company URL
+by hand, which is the friction that made a CLI importer attractive in the first place.
+
+The shape: a URL box at the top of the modal with a **Look up** button that populates the form
+fields, leaving them editable before you save. Nothing new is needed on the write side — the
+existing `/jobs/manual` route already mints the `manual_` id, writes the `job_search_state`
+row for the current lens and optionally scores inline.
+
+The fetch side already half exists: `lib/unmask.py:fetch_and_extract` reads
+**any** field off a pasted page (it is generic over fields, with `_BUILTINS` reading
+schema.org `JobPosting` — which is how a Dice posting works with no configured patterns at
+all). So this is mostly a matter of pointing the existing extractor at the Add-job form
+instead of only at the preview panel's override fields, and widening `_BUILTINS` to cover the
+remaining form fields (salary, location, posted date).
+
+Open questions:
+- **LinkedIn specifically won't work this way** — it withholds the posting from anything not
+  signed in, which is precisely why the old tool paid Apify for a detail-actor call. So either
+  accept "works for ATS/career-site/aggregator URLs, not LinkedIn", or keep an Apify path for
+  `linkedin.com/jobs/view/*` only. Leaning toward the former: it's free, synchronous, and the
+  LinkedIn jobs you actually apply to generally arrive via ingest anyway.
+- Whether a lookup that finds nothing should block the save or just leave the form blank
+  (should be the latter — the form is the product, the lookup is an accelerant).
+- Whether to keep the CLI's bulk/stdin path at all. It was used exactly once in the project's
+  life (11 jobs, 2026-05-30), which is the evidence that says no.
+
+Discussed: 2026-12-17.
+
+## Deleted: tools/import_linkedin.py (2026-12-17)
+
+Recorded here because the deletion is a decision, not just a cleanup. The tool bulk-imported
+LinkedIn postings by URL/id via a second Apify actor (`apimaestro~linkedin-job-detail`). It was
+run **once**, on 2026-05-30, importing 11 jobs — identifiable in the DB by their nested
+`job_info`/`company_info` raw payload, a shape no other code path writes. Those 11 rows are
+healthy and stay: they were swept into `midatl_tpm` by the one-time legacy adoption.
+
+It had also been silently broken since the per-lens migration: it wrote `jobs.status` (the
+dormant rollback copy nothing reads) and never created a `job_search_state` row, so any
+post-lens import would have landed a job belonging to no search — invisible in every listing
+while the tool printed `Inserted … → applied`. Repairing it was possible and briefly done, but
+~600 lines plus a drift-locked status vocabulary plus a second Apify actor is a lot of surface
+for a workflow used once; the manual **Add job** route now covers the one-off case, and the
+item above covers the part that was genuinely better.

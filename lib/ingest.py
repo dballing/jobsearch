@@ -26,7 +26,7 @@ from pathlib import Path
 import requests
 
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
-from config import ConfigError, load_config, migrate_config_to_basics
+from config import ConfigError, load_config, migrate_config_to_basics, split_lenses
 
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        describe_pricing_overrides,
@@ -739,12 +739,16 @@ def _now_iso() -> str:
 
 
 def append_history(conn: sqlite3.Connection, job_id: str, entry: dict,
-                   search_id: str = DEFAULT_SEARCH_ID) -> None:
+                   search_id: str) -> None:
     """Append one event dict to a job's per-lens history JSON array (atomic, no
     read-modify-write). History is per-(job, search): it lives on job_search_state, so a
-    status change under one lens doesn't interleave with another's. Defaults to the single
-    ``__default__`` search, so single-search callers need no change. Requires the (job,
-    search) membership row to exist (ingest creates it before its first append)."""
+    status change under one lens doesn't interleave with another's. Requires the (job,
+    search) membership row to exist (ingest creates it before its first append).
+
+    A required argument, not a defaulted one: it used to default to the single
+    ``__default__`` search, which no longer exists as a live lens — every search is
+    configured and named now, and ``__default__`` means only "pre-split rows awaiting
+    adoption". Defaulting to it would silently write into a lens nothing displays."""
     conn.execute(
         "UPDATE job_search_state SET history = json_insert(COALESCE(history, '[]'), '$[#]', json(?)) "
         "WHERE job_id = ? AND search_id = ?",
@@ -990,7 +994,7 @@ def should_take_over_canonical(conn: sqlite3.Connection, joining: dict, root: di
 
 def take_over_canonical(conn: sqlite3.Connection, job_id: str, company: str | None,
                         demoted_company: str | None, counters: dict,
-                        search_id: str = DEFAULT_SEARCH_ID) -> bool:
+                        search_id: str) -> bool:
     """Re-root a group onto `job_id` and unmask the posting it demotes.
 
     Both of ingest's join paths need the identical three steps, and splitting them was how
@@ -1028,7 +1032,7 @@ def take_over_canonical(conn: sqlite3.Connection, job_id: str, company: str | No
 
 
 def promote_to_canonical(db: sqlite3.Connection, job_id: str, ts: str,
-                         search_id: str = DEFAULT_SEARCH_ID,
+                         search_id: str,
                          event: str = "promoted_canonical") -> tuple[bool, str]:
     """Make `job_id` the canonical (root) of its fuzzy-match group.
 
@@ -1560,7 +1564,7 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
            reject_set: "frozenset" = frozenset(),
            reject_domain_set: "frozenset" = frozenset(),
            formatter: "DescriptionFormatter | None" = None,
-           search_id: str = DEFAULT_SEARCH_ID,
+           search_id: str = "",
            item_job_ids: "list | None" = None) -> Counter:
     """Process one run's items for one search. Returns a Counter with these keys:
         inserted_clean / inserted_grouped / inserted_expired  — new postings, by kind
@@ -1579,6 +1583,13 @@ def ingest(conn: sqlite3.Connection, items: list[dict], label: str,
     out-param rather than a second return value so existing callers/tests keep their shape; the
     run loop uses it to pro-rate that Apify run's charge over the items it paid for.
     """
+    # search_id sits mid-signature among defaulted keyword params, so it can't be made
+    # positionally required without reordering every caller. Guarded instead — and loudly,
+    # because the old default was DEFAULT_SEARCH_ID: an unspecified search used to mean "the
+    # single implicit one", and now means rows tagged to a lens nothing displays.
+    if not search_id:
+        raise ValueError("ingest() requires an explicit search_id")
+
     c: Counter = Counter()
 
     def seen(job_id: str | None) -> None:
@@ -2108,6 +2119,13 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Show pending run counts without fetching items or writing to the database")
     parser.add_argument("--fixbasics", action="store_true",
                         help="Migrate the config's bare top-level settings under a [basics] table and exit")
+    parser.add_argument("--splitlenses", metavar="SEARCH_ID",
+                        help="Migrate a pre-split config: move [viability]/[[tasks]]/[labels] out of "
+                             "config.toml into searches/SEARCH_ID.toml and register it under "
+                             "[[searches]]. SEARCH_ID is permanent (it tags every row this search "
+                             "owns) — your existing jobs and statuses carry over. Exits after.")
+    parser.add_argument("--lens-name", metavar="NAME",
+                        help="Display name for the search created by --splitlenses (default: its id)")
     parser.add_argument("--seed", metavar="SEARCH_ID",
                         help="Mark all current runs of SEARCH_ID's tasks as already-seen (no ingest), "
                              "so a newly added search starts fresh from now instead of backfilling the "
@@ -2120,6 +2138,16 @@ def main() -> None:
         _changed, msg = migrate_config_to_basics(args.config)
         print(msg)
         sys.exit(0)
+
+    # One-shot config maintenance: split the pre-split single-file shape into config.toml +
+    # searches/<id>.toml. Like --fixbasics it runs before any DB or network work and exits.
+    # Exit status is meaningful here (unlike --fixbasics, whose no-op is benign): a refusal
+    # means nothing was written, and a cron or script chaining onto this must not continue as
+    # though the migration happened.
+    if args.splitlenses:
+        changed, msg = split_lenses(args.config, args.splitlenses, args.lens_name)
+        print(msg)
+        sys.exit(0 if changed else 1)
 
     # Line-buffer stdout so each line is flushed on its newline. When output is
     # redirected to a file (e.g. cron `>> ingest.log`), Python block-buffers stdout,
@@ -2218,9 +2246,13 @@ def main() -> None:
         _run_lock = acquire_run_lock(db_path, label="ingest")  # noqa: F841 (held for lifetime)
 
     conn = open_db(db_path)
-    # One-time single→multi transition: fold pre-split __default__ state into the search that
-    # declared adopts_legacy. Path B only (a single __default__ search needs no adoption).
-    if not args.dry_run and app_cfg.is_multi_search:
+    # One-time pre-split→per-file transition: fold leftover __default__ state into
+    # the search that declared adopts_legacy. Unconditional now — it used to be
+    # gated on is_multi_search, which meant "this is the multi-FILE shape"; now that
+    # every search lives in its own file, a SINGLE-lens install migrating from the
+    # old shape has exactly the same legacy rows to re-tag. Gated + idempotent on a
+    # read, so it is a no-op on an install that never had any.
+    if not args.dry_run:
         adopt_legacy(conn, app_cfg.adopter.id if app_cfg.adopter else None)
     grand_total: Counter = Counter()
     grand_cost = 0.0            # total Apify charge across every task this run

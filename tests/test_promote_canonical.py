@@ -14,9 +14,9 @@ def _insert(db, job_id, canonical_id=None, title="T"):
         "INSERT INTO jobs (job_id, title, canonical_id, raw) VALUES (?, ?, ?, '{}')",
         (job_id, title, canonical_id),
     )
-    # Per-lens history lives on the __default__ state row now.
+    # Per-lens history lives on the default state row now.
     db.execute(
-        "INSERT INTO job_search_state (job_id, search_id, status) VALUES (?, '__default__', 'new')",
+        "INSERT INTO job_search_state (job_id, search_id, status) VALUES (?, 'default', 'new')",
         (job_id,),
     )
 
@@ -43,7 +43,7 @@ def test_promote_member_repoints_whole_group(jobs_db):
     for m in ("A", "B", "X"):
         _insert(jobs_db, m, canonical_id="R")
 
-    ok, old_root = app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z")
+    ok, old_root = app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z", search_id="default")
     assert ok and old_root == "R"
 
     links = {r["job_id"]: r["canonical_id"]
@@ -57,7 +57,7 @@ def test_promote_preserves_single_root_no_chain(jobs_db):
     _insert(jobs_db, "R")
     for m in ("A", "B", "X"):
         _insert(jobs_db, m, canonical_id="R")
-    app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z")
+    app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z", search_id="default")
 
     all_links = {r["job_id"]: r["canonical_id"]
                  for r in jobs_db.execute("SELECT job_id, canonical_id FROM jobs").fetchall()}
@@ -72,7 +72,7 @@ def test_promote_preserves_single_root_no_chain(jobs_db):
 def test_promote_logs_history_on_both_ends(jobs_db):
     _insert(jobs_db, "R")
     _insert(jobs_db, "X", canonical_id="R")
-    app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z")
+    app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z", search_id="default")
     assert "promoted_canonical" in _history_events(jobs_db, "X")
     assert "canonical_demoted" in _history_events(jobs_db, "R")
 
@@ -81,7 +81,7 @@ def test_promote_two_job_group(jobs_db):
     # Minimal group: just root + one member. Promoting the member swaps the roles.
     _insert(jobs_db, "R")
     _insert(jobs_db, "X", canonical_id="R")
-    ok, old_root = app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z")
+    ok, old_root = app.promote_to_canonical(jobs_db, "X", "2026-07-13T00:00:00Z", search_id="default")
     assert ok and old_root == "R"
     links = {r["job_id"]: r["canonical_id"]
              for r in jobs_db.execute("SELECT job_id, canonical_id FROM jobs").fetchall()}
@@ -92,12 +92,12 @@ def test_promote_rejects_existing_root(jobs_db):
     # R is already the canonical (canonical_id IS NULL) — nothing to promote.
     _insert(jobs_db, "R")
     _insert(jobs_db, "X", canonical_id="R")
-    ok, msg = app.promote_to_canonical(jobs_db, "R", "2026-07-13T00:00:00Z")
+    ok, msg = app.promote_to_canonical(jobs_db, "R", "2026-07-13T00:00:00Z", search_id="default")
     assert ok is False and "already the canonical" in msg
     # State untouched.
     assert jobs_db.execute("SELECT canonical_id FROM jobs WHERE job_id='X'").fetchone()[0] == "R"
 
 
 def test_promote_rejects_missing_job(jobs_db):
-    ok, msg = app.promote_to_canonical(jobs_db, "nope", "2026-07-13T00:00:00Z")
+    ok, msg = app.promote_to_canonical(jobs_db, "nope", "2026-07-13T00:00:00Z", search_id="default")
     assert ok is False and msg == "Job not found."

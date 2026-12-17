@@ -22,6 +22,12 @@ _TMP = pathlib.Path(tempfile.mkdtemp(prefix="jobsearch-tests-"))
 # Raw: this is TOML holding REGEXES, so backslash escapes (\s, \|) must reach the parser
 # literally rather than being interpreted as Python string escapes (which is also a
 # SyntaxWarning on first compile — invisible afterwards, since the .pyc is cached).
+# The ambient search id for the whole suite. A real id, not config.DEFAULT_SEARCH_ID:
+# "default" is reserved for pre-split rows awaiting adoption and is rejected in a
+# [[searches]] manifest, so a test fixture must not claim it. Tests that exercise legacy
+# adoption use the real constant deliberately.
+TEST_SEARCH_ID = "default"
+
 _AGGREGATORS = r"""
 [[aggregators]]
 name = "Haystack"
@@ -56,9 +62,17 @@ name = "Ladders"
 name = "RemoteHunter"
 """
 
+# Every search lives in its own file now, single-search installs included, so the suite's
+# throwaway config is the two-file shape: system settings here, the search's own stanzas in
+# searches/default.toml. The suite's ambient search id is TEST_SEARCH_ID (below), which is
+# what app._current_search_id() resolves to and what every job_search_state row carries.
+(_TMP / "searches").mkdir(exist_ok=True)
+(_TMP / "searches" / "default.toml").write_text('[viability]\nenabled = false\n')
 (_TMP / "config.toml").write_text(
     f'[basics]\ndb_path = "{_TMP / "jobs.db"}"\nuploads_dir = "{_TMP / "uploads"}"\n'
     + _AGGREGATORS
+    + f'\n[[searches]]\nsearch_id = "{TEST_SEARCH_ID}"\n'
+      f'search_name = "default"\nsearch_config_file = "searches/default.toml"\n'
 )
 os.environ["JOBSEARCH_CONFIG"] = str(_TMP / "config.toml")
 os.environ["JOBSEARCH_DB"] = str(_TMP / "jobs.db")
@@ -181,13 +195,52 @@ def config_file(tmp_path, monkeypatch):
 
     Usage: `path = config_file('[ai]\\napi_key = "x"\\n')` → subsequent app config
     reads/writes (e.g. add_company_alias) operate on that file, never the real one.
+
+    Pass `lens=` for per-search stanzas ([viability]/[[tasks]]/[labels]): those no longer
+    load from the canonical file, so they're written to searches/<id>.toml and a [[searches]]
+    entry pointing at it is appended here. Callers that only need system settings (aliases,
+    [ai]) pass `contents` alone and get a manifest-less file, which is what the writer tests
+    want — they rewrite the file by hand and never load it.
     """
     import app
 
-    def _make(contents: str) -> pathlib.Path:
+    def _make(contents: str, lens: str | None = None,
+              *, search_id: str = TEST_SEARCH_ID) -> pathlib.Path:
         p = tmp_path / "config.toml"
+        if lens is not None:
+            (tmp_path / "searches").mkdir(exist_ok=True)
+            (tmp_path / "searches" / f"{search_id}.toml").write_text(lens, encoding="utf-8")
+            contents += (f'\n[[searches]]\nsearch_id = "{search_id}"\n'
+                         f'search_name = "{search_id}"\n'
+                         f'search_config_file = "searches/{search_id}.toml"\n')
         p.write_text(contents, encoding="utf-8")
         monkeypatch.setattr(app, "_config_path", p)
         return p
 
+    return _make
+
+
+@pytest.fixture
+def lens_config(tmp_path):
+    """Write a two-file config (system file + one search file) and return the canonical path.
+
+    Every search lives in its own file now, so a test that needs a loadable config needs two
+    of them. This keeps that shape in one place: `lens_config(system="...", lens="...")`.
+    Both halves default to the minimum that loads, so a test asserting on one half doesn't
+    have to spell out the other.
+    """
+    def _make(system: str = "", lens: str = "", *, search_id: str = TEST_SEARCH_ID,
+              lens_name: str | None = None, adopts_legacy: bool = False,
+              manifest: bool = True) -> pathlib.Path:
+        (tmp_path / "searches").mkdir(exist_ok=True)
+        (tmp_path / "searches" / f"{search_id}.toml").write_text(lens, encoding="utf-8")
+        text = system
+        if manifest:
+            text += (f'\n[[searches]]\nsearch_id = "{search_id}"\n'
+                     f'search_name = "{lens_name or search_id}"\n'
+                     f'search_config_file = "searches/{search_id}.toml"\n'
+                     + ("adopts_legacy = true\n" if adopts_legacy else ""))
+        path = tmp_path / "config.toml"
+        path.write_text(text, encoding="utf-8")
+        return path
     return _make

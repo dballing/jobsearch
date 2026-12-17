@@ -74,8 +74,8 @@ def test_view_id_all_only_when_multi_search(monkeypatch):
 def test_view_id_concrete_lens_in_multi_search(monkeypatch):
     # A concrete ?search= in a multi-search setup resolves to that lens, not the combined view.
     monkeypatch.setattr(AppConfig, "is_multi_search", property(lambda self: True))
-    with app.app.test_request_context("/?search=__default__"):
-        assert app._current_view_id() == "__default__"
+    with app.app.test_request_context("/?search=default"):
+        assert app._current_view_id() == "default"
 
 
 # ── write-target guard: ALL_SEARCHES is never a mutation target ──────────────
@@ -102,7 +102,7 @@ def test_write_target_honors_explicit_valid_search():
 def test_combined_view_route_renders_all_lenses(sample_app_db, monkeypatch):
     """GET /?search=__all__ in a (monkeypatched) multi-search setup renders a 200 with the Search
     column and rows from more than one lens. Membership is the point: a sample job additionally
-    placed under a second lens shows up alongside every __default__ posting."""
+    placed under a second lens shows up alongside every default posting."""
     import os
     import sqlite3
 

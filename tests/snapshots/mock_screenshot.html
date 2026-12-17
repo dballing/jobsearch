@@ -112,7 +112,7 @@
         <ul class="nav nav-tabs px-3 mt-2" role="tablist" id="statsTabs">
           
           <li class="nav-item" role="presentation">
-            <button class="nav-link" type="button" role="tab" data-stats-tab="__default__"
+            <button class="nav-link" type="button" role="tab" data-stats-tab="default"
                     aria-controls="statsPaneLens" aria-selected="false">default</button>
           </li>
           
@@ -3449,7 +3449,7 @@ Solid fit; re-score pending.">medium</span>
   // Tab keys are lens ids plus this sentinel for "All lenses" (the combined-view id, so the page's
   // current view id selects the right initial tab directly).
   const _STATS_ALL      = "__all__";
-  const _statsViewId    = "__default__";
+  const _statsViewId    = "default";
   const _STATS_SPINNER  = '<div class="text-center py-4"><div class="spinner-border text-secondary" role="status"></div></div>';
   let _statsTab         = null;  // key of the selected tab
   // Per-open caches: each lens's fetched [stats, history, viability] and whether the global tab has

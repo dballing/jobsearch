@@ -1,3 +1,24 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Example SYSTEM config — "how the app works".
+#
+# There are two kinds of config file and the split is by question:
+#
+#   THIS file (config.toml)  = how the system works. Credentials, the database, the
+#                              AI engine, company-name normalization, which job boards
+#                              mask the employer, and the list of your searches.
+#   searches/<id>.toml       = how ONE search works. [viability], [[tasks]], [labels].
+#                              See `search.toml.example` for a complete, working one.
+#
+# That split is enforced in both directions as a hard startup error: a [viability]
+# stanza in this file is an error, and a [basics] stanza in a search file is too. (If
+# you have a pre-split config.toml with [viability] inline, run
+# `./ingest.sh --splitlenses <search_id>` — it moves those stanzas into a search file
+# and carries your existing jobs, statuses and scores onto the named search.)
+#
+# Every job search lives in its own file, including the first: a single-search install
+# is the multi-search case with one [[searches]] entry, not a separate shape.
+# ─────────────────────────────────────────────────────────────────────────────
+
 # ── Shared basics ─────────────────────────────────────────────────────────────
 # App/DB-wide settings, shared across every job search. Live under [basics] (an
 # older layout put these bare at the top level — still accepted with a deprecation
@@ -20,116 +41,6 @@ uploads_dir = "uploads"
 #                                           # ONLY applies to reasoning models (Claude 4.6+/5,
 #                                           # incl. Haiku 5.5) — thrown away on Haiku 4.5/older.
 #                                           # Each feature may override.
-
-# Viability scoring — uses the Anthropic API to rate each job high/medium/low.
-# Run `rescore_viability.sh` after ingestion to score new/updated jobs (excludes closed).
-# api_key/model are inherited from [ai] (an api_key/model set here still wins as an override).
-# RECOMMENDED: set `model` below to a capable model like claude-sonnet-5. The [ai] default is
-# cheap Haiku (right for high-volume reformatting), but viability is a real judgment call AND it
-# sets the description-aware geo sub-call's model — Haiku there false-POORs remote jobs. The cost
-# delta is small (the candidate profile is prompt-cached). See docs/configuration.md for why.
-# [viability]
-# enabled = true
-# model   = "claude-sonnet-5"               # optional per-feature override of [ai].model for scoring (recommended)
-# effort  = "medium"                        # thinking effort for the scorer (overrides [ai].effort);
-#                                           # applies only on a reasoning model. Changing it re-scores.
-# auto_skip            = false              # auto-set low/medium jobs to 'autoskipped' during rescore
-# auto_skip_confidence = "low"             # threshold: "low" (only low) or "medium" (low + medium)
-# Company reject-list: employers you will NEVER work for. Their jobs are forced to viability=low +
-# status=autoskipped WITHOUT an AI call (no tokens spent) — a hard human decision, not a judgment.
-# Matching is exact + case-insensitive on the WHOLE company field (not substring), and runs AFTER
-# [company_aliases], so list the CANONICAL name once and it catches every alias-folded variant.
-# Only affects pre-decision jobs (new/reviewing/deferred) and autoskipped ones; a job you've
-# already applied to / are interviewing for is left alone and still scored normally. Not folded
-# into the re-score hash: adding a name denies that employer's existing jobs on the next rescore;
-# removing one takes effect on the next `rescore_viability.sh --autoskipped` (which gives its jobs
-# a real score again). One name per line reads best when the list grows (the inline form
-# ["Initech", "Globex"] is equivalent — TOML parses both identically):
-# reject_companies = [
-#     "Initech",
-#     "Globex",
-# ]
-# Domain reject-list: posting CHANNELS you no longer trust — an ATS or job board whose listings
-# have burned you (weak identity verification, so a fabricated posting can wear a real company's
-# name). Same machinery as reject_companies above (forced low/autoskipped, no AI call, pre-decision
-# statuses only, not folded into the re-score hash), but it answers a different question: the
-# company list can't blocklist an employer you've never heard of, and a fake posting's "employer"
-# is exactly that. Matching is host-suffix at a LABEL boundary, checked against both the posting
-# URL and the apply URL: "join.com" catches join.com and www.join.com but NEVER notjoin.com. Write
-# a bare host — a pasted URL or a leading dot is normalized to the same thing. Remember this is
-# per-search, so a domain that's noise in one lens can stay live in another.
-# reject_domains = [
-#     "join.com",
-# ]
-# prompt  = """
-# Describe yourself as a candidate. Be specific: background, skills, years of
-# experience, preferred role types, company stage, and any deal-breakers.
-# Example: "I am a senior software engineer with 12 years of Python/cloud
-# experience. I want IC or tech-lead roles at Series A–C startups. No Java-only
-# shops, no more than 10% travel."
-# """
-#
-# Optional: a resume file. When set, its text is folded into the candidate profile above as
-# authoritative, ground-truth evidence of your ACTUAL experience — so the scorer judges
-# `role_requirements_fit` against your real background (not just the self-description), and adds
-# a REQUIRED `application_competitiveness` factor: the employer's-eye view of how likely you are
-# to get a positive response (a screen/callback) rather than be filtered out. That's a distinct
-# question from whether the role fits YOU, and its signed −2..+2 contribution shows how much it
-# moved the rating. Path is resolved relative to THIS file (so in a multi-search setup it lives
-# beside the per-search config); an absolute path works too. Formats: .md/.txt (read directly),
-# .pdf (needs `pypdf`), .docx (needs `python-docx`) — the last two are only required if you use
-# them. The resume's TEXT is part of the staleness hash, so editing it re-scores; a missing or
-# unreadable file is a loud config error (not silently ignored). Per-search: each lens can point
-# at a resume tailored to that kind of role. Common "letter-spaced" PDF headers (e.g. a title
-# stored as "P R O F E S S I O N A L  S U M M A R Y") are auto-repaired; other garble (multi-column
-# layouts, tables) may survive — run `./tools/preview_resume.sh <file>` to see the exact text the scorer
-# will use.
-# resume_file = "resume.md"
-#
-# Optional: geographic preferences. When set, each job's location(s) are matched
-# against this by a focused, single-purpose AI call, and only the resulting verdict
-# ("Geographic fit: PREFERRED/GOOD/ACCEPTABLE/POOR", best→worst) is fed to the main
-# scorer — which scores geography far more reliably than making the main call parse a
-# multi-city list itself. The four tiers are generic ordinal rungs; YOUR prompt decides
-# which locations earn which tier. Put ALL location/remote judgments here (nothing is
-# assumed in code), and keep geography OUT of the `prompt` above so it isn't double-judged.
-# A POOR verdict (the bottom tier — no location/remote option the candidate can work) forces
-# the overall viability to `low`; the other three tiers are advisory to the main scorer.
-#
-# Include WHERE YOU LIVE: the sub-call also reads each job's description, so it can honor
-# eligibility conditions in the prose — e.g. a "remote" role that only accepts residents of
-# certain states. It needs your residence to know whether such conditions include you.
-#
-# Tip: if your ingest tasks already restrict searches to specific geographies (locationSearch),
-# a posting whose only stated location is a bare country ("United States") almost certainly
-# still falls within one of your target areas — the feed wouldn't have returned it otherwise.
-# You can encode that so such vague postings don't get dinged as out-of-area (see below).
-# location_prompt = """
-# I currently reside in Alexandria, Virginia.
-# PREFERRED: DC Metro / Northern Virginia; also fully remote.
-# GOOD: Raleigh/RTP and elsewhere in North Carolina.
-# ACCEPTABLE: South Carolina.
-# POOR: on-site/hybrid whose only locations are outside VA/DC/NC/SC, unless fully remote.
-# If a posting's ONLY location is an entire country (e.g. "United States") with no state or
-# city, assume it falls within my target areas (my searches are already geographically
-# pre-filtered to the tiers above) and treat it as at least ACCEPTABLE.
-# """
-# location_effort = "low"                    # optional; thinking effort for the location sub-call
-#   (applies only on a reasoning model). Unset: mirrors location_model's source — the viability
-#   effort when the sub-call reads descriptions, else [ai].effort.
-# location_model = "claude-haiku-5-5"        # optional; overrides the auto-selected sub-call model.
-#   When unset: with location_use_description OFF the sub-call is a cheap location match and uses
-#   [ai].model. With it ON, reading descriptions needs comprehension, so it uses whatever model
-#   viability scoring itself uses — the `model` in this [viability] section if you set one (above),
-#   otherwise [ai].model. So if your scoring runs on a capable model (e.g. sonnet) the sub-call
-#   inherits it; if your whole setup is on a cheap model, it stays cheap and will false-POOR remote
-#   jobs whose descriptions merely mention other regions — set location_model here to fix that.
-# location_use_description = true             # optional (default true). When true, the location
-#   sub-call also reads each job's description to honor eligibility conditions in the prose
-#   (state-restricted remote, relocation) — and needs a capable model (see location_model; the
-#   default auto-escalates to your viability model). Set false to skip it: the sub-call then dedups
-#   hard by location set (cheaper, fewer calls, a cheap model is fine) but can't see those
-#   conditions. Flipping it re-scores.
 
 # AI description reformatting (optional) — at ingest time, hand each description to
 # the model and store a cleaned Markdown version that the UI shows instead of the
@@ -160,83 +71,6 @@ uploads_dir = "uploads"
 # fuzzy_title_word_threshold = 0.6 # min title word-overlap (Jaccard); keeps distinct roles sharing a tail phrase apart (0–1, default: 0.6)
 # fuzzy_title_id_gate = true       # differing req/posting IDs in titles ([AQ-14258] vs [AQ-15000]) never merge (default: true)
 # inherit_canonical_status = true  # new duplicate inherits the canonical job's status (default: true)
-
-# Map label keys to display names shown in the UI filter bar.
-# If a label has no entry here it is shown uppercased.
-[labels]
-dc = "DC/DMV"
-nc = "NC"
-
-[[tasks]]
-name  = "my-dc-va-search"
-label = "dc"             # short key stored in the database; shown in the UI filter bar
-# actor = "linkedin"    # optional: "linkedin" (default) or "careersite"
-# exclude_ats_duplicates = true  # optional: skip results already covered by a career-site task
-# reset_on_change = true         # optional: overrides global default for this task
-# fuzzy_dedup = true             # optional: overrides global default for this task
-# schedule_name = "my-schedule"  # optional: ingest only runs this Apify schedule triggered
-#                                # a LIST works too, for one search spread across sibling
-#                                # schedules when one hits Apify's per-schedule task cap:
-#                                #   schedule_name = ["sched-usa", "sched-usa-2"]
-#                                # never add a 2nd [[tasks]] entry for the same task to do
-#                                # this — the two share one history scope and one starves.
-#                                #   (see "one task, two schedules" note below)
-
-[[tasks]]
-name  = "my-dc-va-search-career-sites"
-label = "dc"             # same label — career-site results join the same filter group
-actor = "careersite"     # use fantastic-jobs/career-site-job-listing-api
-
-[[tasks]]
-name  = "my-nc-search"
-label = "nc"
-
-# ── Alternative: one generic task + per-schedule label overrides ──────────────
-# Instead of one task per region, create a single generic task and configure
-# multiple Apify schedules, each with an input override that names the label:
-#
-#   Apify schedule override (JSON):
-#     { "location": "Washington DC, Maryland, Virginia", "_jobsearch_label": "dc" }
-#
-# Then set label_from_input to the field name. `label` is used as a fallback
-# if the field is absent from the run input.
-#
-# [[tasks]]
-# name             = "my-generic-linkedin"
-# label            = "unknown"          # fallback if _jobsearch_label missing
-# label_from_input = "_jobsearch_label" # read label from this run input field
-#
-# [[tasks]]
-# name             = "my-generic-careersite"
-# label            = "unknown"
-# label_from_input = "_jobsearch_label"
-# actor            = "careersite"
-
-# ── One Apify task, two schedules (per-search scoping) ────────────────────────
-# When two SEARCHES (lenses) share a single Apify task definition — same scraper,
-# but invoked by two different Apify schedules that pass different parameters
-# (e.g. US vs. Europe location limiters) — set `schedule_name` on each search's task
-# entry to the schedule that feeds it. Apify lists runs per task, not per schedule,
-# so both schedules' runs come back mixed; `schedule_name` filters each search down to
-# only its own schedule's runs. Without it, both searches would ingest both schedules'
-# postings.
-#
-# `schedule_name` is the schedule's name as shown in the Apify console (an opaque
-# schedule id also works). Ingest resolves the name to the id Apify stamps on each run
-# (meta.scheduleId) and matches on that. If a dry run reports `0 of N run(s)`, it also
-# lists the schedule ids actually present on the task's runs so you can spot a mismatch.
-#
-#   # searches/midatl_tpm.toml
-#   [[tasks]]
-#   name          = "derek-tpm-scraper"          # the SHARED Apify task
-#   label         = "tpm"
-#   schedule_name = "job-search-schedule-usa"    # only this search's schedule
-#
-#   # searches/europe_tpm.toml
-#   [[tasks]]
-#   name          = "derek-tpm-scraper"          # same Apify task
-#   label         = "tpm"
-#   schedule_name = "job-search-schedule-europe" # only this search's schedule
 
 # ── Company-name normalization (optional) ─────────────────────────────────────
 # Job feeds spell the same employer inconsistently (e.g. "Sirius XM" vs
@@ -412,26 +246,31 @@ name = "TalentHop"        # Name-only ON PURPOSE: its page needs a JavaScript re
 # them needs an answer to "which lens?" first). An unrecognized field name is a
 # startup error, so a typo can't become a rule that never fires.
 
-# ── Multiple job searches (optional) ──────────────────────────────────────────
-# Everything above describes ONE search (the default). To run several distinct
-# searches — each with its own [viability] criteria and its own feeds — in one app
-# and one DB, add a [[searches]] manifest here and move the PER-SEARCH stanzas
-# ([viability], [[tasks]], [labels]) out of this file into a per-search file. The
-# SHARED globals ([basics], [company_aliases], and optionally [ai]/[descriptions])
-# stay HERE, in the canonical config. Each per-search file inherits them; a
-# per-search file may not redeclare a global stanza.
+# ── Your job searches (REQUIRED) ──────────────────────────────────────────────
+# One entry per search ("lens"), each naming a file that holds that search's own
+# [viability] criteria, [[tasks]] feeds and [labels]. Several searches share one app
+# and one database, scored independently; the UI's search selector switches between
+# them. At least one entry is required — with none, there is nothing to ingest for.
 #
-# `search.toml.example` in the repo root is a complete, working example of such a
-# file — copy it to searches/<id>.toml and edit. (It lives in the root because
-# searches/ is gitignored: a real lens file is as personal as this one.)
-#
-# [[searches]]
-# search_id          = "tpm"                 # stable key stored in the DB (don't rename lightly)
-# search_name        = "TPM / Program Mgmt"  # shown in the UI search selector
-# search_config_file = "searches/tpm.toml"   # holds [viability], [[tasks]], [labels]
-# adopts_legacy      = true                  # one-time: this search absorbs the pre-split jobs
-#                                            # from a database that started as a single search
+# Copy `search.toml.example` (repo root) to searches/<id>.toml and edit it. It lives
+# in the root because searches/ is gitignored: a real lens file is as personal as this
+# one — your criteria, your reject lists, a path to your resume.
+
+[[searches]]
+search_id          = "tpm"                 # stable key stored in the DB (see the warning below)
+search_name        = "TPM / Program Mgmt"  # shown in the UI search selector
+search_config_file = "searches/tpm.toml"   # holds [viability], [[tasks]], [labels]
+# adopts_legacy    = true                  # ONE-TIME, at most one search: absorb the jobs a
+#                                          # pre-split database tracked before searches had
+#                                          # ids. `--splitlenses` sets this for you; leave it
+#                                          # off for a search you are adding fresh.
+
 # [[searches]]
 # search_id          = "director"
 # search_name        = "Director of Eng/IT"
 # search_config_file = "searches/director.toml"
+
+# `search_id` is PERMANENT in practice: it tags every row that search owns — status,
+# viability, notes, applied dates, ingest bookmarks. Renaming it orphans all of them
+# (the jobs stay in the database but stop appearing in any search). `search_name` is
+# display-only and safe to change at any time.

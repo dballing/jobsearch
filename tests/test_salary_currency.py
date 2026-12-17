@@ -19,7 +19,7 @@ def _jss(job_id: str):
     row = con.execute(
         "SELECT salary_min_actual, salary_max_actual, salary_currency_actual, "
         "needs_rescored, history FROM job_search_state "
-        "WHERE job_id = ? AND search_id = '__default__'", (job_id,)
+        "WHERE job_id = ? AND search_id = 'default'", (job_id,)
     ).fetchone()
     con.close()
     return row

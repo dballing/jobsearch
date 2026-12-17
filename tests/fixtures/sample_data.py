@@ -190,7 +190,7 @@ def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
     for over in kept:
         row = {**_DEFAULTS, **over}
         conn.execute(f"INSERT INTO jobs ({cols}) VALUES ({placeholders})", row)
-    # Per-lens state: mirror each job's status/viability/overrides/history into its __default__
+    # Per-lens state: mirror each job's status/viability/overrides/history into its default
     # job_search_state row (what the app now reads). Un-gated (INSERT OR REPLACE) so it always
     # repopulates, even against an app DB whose table already has rows from a prior test.
     _jss_cols = ("status, viability, viability_reason, viability_factors, viability_prompt_hash, "
@@ -198,7 +198,7 @@ def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
                  "applied_at, history, first_seen")
     conn.execute(
         f"INSERT OR REPLACE INTO job_search_state (job_id, search_id, {_jss_cols}) "
-        f"SELECT job_id, '__default__', {_jss_cols} FROM jobs"
+        f"SELECT job_id, 'default', {_jss_cols} FROM jobs"
     )
     # Fixed ingest timestamps so the navbar renders deterministically.
     conn.execute(
@@ -211,7 +211,7 @@ def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
     # score of a new High job. Explicit cost_usd keeps them independent of pricing-table changes.
     conn.executemany(
         "INSERT INTO spend_ledger (ts, search_id, job_id, feature, model, input_tokens, output_tokens, "
-        "cost_usd) VALUES (?, '__default__', ?, ?, 'claude-haiku-4-5', ?, ?, ?)",
+        "cost_usd) VALUES (?, 'default', ?, ?, 'claude-haiku-4-5', ?, ?, ?)",
         [
             ("2026-06-10 08:05:00", "ln_root",    "reformat",  2000, 800, 0.006),
             ("2026-06-10 08:10:00", "ln_root",    "viability", 3000, 100, 0.0035),
@@ -223,7 +223,7 @@ def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
     # (runs that returned nothing), so the cost table exercises both shapes.
     conn.executemany(
         "INSERT INTO spend_ledger (ts, search_id, job_id, feature, model, cost_usd) "
-        "VALUES (?, '__default__', ?, 'apify', 'sample-task', ?)",
+        "VALUES (?, 'default', ?, 'apify', 'sample-task', ?)",
         [
             ("2026-06-10 08:00:00", "ln_root", 0.0020),
             ("2026-06-15 23:59:00", None,      0.0008),

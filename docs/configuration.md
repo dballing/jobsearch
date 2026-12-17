@@ -1,6 +1,17 @@
 # Configuration Reference
 
-All configuration lives in `config.toml` (gitignored — never committed). Copy `config.toml.example` to get started.
+Configuration lives in **two kinds of file**, split by question:
+
+| File | Answers | Stanzas |
+|------|---------|---------|
+| `config.toml` | *How does the system work?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[aggregators]]`, `[[searches]]` |
+| `searches/<id>.toml` | *How does **this** search work?* | `[viability]`, `[[tasks]]`, `[labels]` |
+
+Both are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started.
+
+The split is **enforced in both directions**, as a hard startup error rather than a silent merge: a `[viability]` stanza in `config.toml` is an error, and a `[basics]` stanza in a search file is too. Shared settings are *inherited*, not copied — a search file never restates `[basics]` or `[ai]`, but the search still uses them.
+
+**Every search lives in its own file, including the first.** A single-search install is the multi-search case with one `[[searches]]` entry, not a separate shape. (Earlier versions let one search keep everything inline in `config.toml`; see [Migrating a pre-split config](#migrating-a-pre-split-config).)
 
 **Live reload.** The running web app re-reads `config.toml` (and any per-search files) whenever you save an edit — changes take effect on the **next request**, no restart needed. This covers everything display- and scoring-related: search names, labels, viability prompts, feeds, aliases, AI settings. A half-saved or malformed file is ignored (the app keeps serving the last good config and picks up your fix automatically once it parses). **Two exceptions need a restart:** `db_path` and `uploads_dir` — they bind the running process to an open database and attachment directory that can't be swapped mid-flight. Edit one of those and the app shows a **sticky banner** telling you to restart; the banner clears itself once you do (or once you revert the value). Batch tools (`ingest.sh`, `rescore_viability.sh`) read the config fresh on every run, so reload doesn't apply to them.
 
@@ -29,9 +40,9 @@ db_path     = "jobs.db"                        # path to SQLite database (defaul
 uploads_dir = "uploads"                        # dir for job file attachments (default: uploads)
 ```
 
-## Multiple job searches (`[[searches]]`)
+## Your job searches (`[[searches]]`)
 
-By default `config.toml` describes **one** search. To run several distinct searches — each with its own `[viability]` criteria and its own feeds — in one app and one database, add a `[[searches]]` manifest and move the **per-search** stanzas (`[viability]`, `[[tasks]]`, `[labels]`) into per-search files. The **shared** stanzas (`[basics]`, `[company_aliases]`, and optionally `[ai]`/`[descriptions]`) stay in the canonical `config.toml`; each per-search file inherits them and may not redeclare a global stanza.
+`config.toml` must carry a `[[searches]]` manifest with **at least one** entry. Each entry names a file holding that search's own `[viability]` criteria, `[[tasks]]` feeds and `[labels]`. Several searches ("lenses") share one app and one database, scored independently.
 
 **`search.toml.example`** in the repo root is a complete, working lens file — copy it to `searches/<id>.toml` and edit. It sits in the root rather than in `searches/` because that directory is gitignored: a real lens file is as personal as `config.toml` (your criteria, your reject lists, a path to your resume).
 
@@ -73,15 +84,31 @@ Behavior:
 - **The UI** shows one search ("lens") at a time — a selector appears in the navbar; switching sets `?search=<id>` (and a sticky cookie). The selector also offers **"All searches"**, a read-only combined view of every lens at once: a flat, un-grouped list with a **Search** column tagging each row's lens with a stable, color-coded badge (each search keeps its own hue). Because status/viability are per-lens, a posting tracked under two searches appears **once per search** — the row unit is the `(job, search)` tuple, so the same job can read *applied* in one row and *skipped* in another. Per-row status changes and preview-panel edits still work and target that row's own lens; page-wide actions with no single target lens (manual **Add job**, the **bulk-skip**) are hidden until you pick a concrete search. The sentinel is a view only — it is never a write target.
 - **Scoring:** `./rescore_viability.sh` scores **every** search (each under its own criteria, in its own child process — the writer lock is process-scoped, so it fans out rather than looping in-process). `--search <id>` narrows to one. `./ingest.sh` already ingests all searches in one run.
 - **Dedup:** automatic near-duplicate grouping never crosses searches; a manual merge/promote in the UI may.
-- **Going from one search to many:** set `adopts_legacy = true` on the search that should inherit your existing (pre-split) jobs; the next ingest/rescore/app start folds them in automatically (idempotent).
+- **Inheriting a pre-split database:** set `adopts_legacy = true` on the search that should inherit jobs stored before searches had ids; the next ingest/rescore/app start folds them in automatically (idempotent). At most one search may claim them. See below.
 - **`search_id` is permanent; never rename it.** It's the primary key stored in every `job_search_state` row and prefixed onto every run-tracking key. Renaming it in config does **not** migrate those rows — it orphans them: the search then shows up empty (its status, viability, overrides, and history all gone) and every task re-ingests its full backlog. If you truly must change one, it's a manual DB migration (`UPDATE`ing `job_search_state.search_id` plus the `ingest_state`/`ingest_history` key prefixes), not a config edit. `search_name` (the display label) is free to change anytime.
 - **Task `name`s, by contrast, are safe to rename** — including renaming on the Apify side, renaming back, or reusing an old name for a new task. Run-tracking keys off the immutable Apify run_id, not the task name, so an already-processed run is never re-ingested and a genuinely new run always is. (One consequence: within a single search, the same run is processed once regardless of which task name it arrived under.)
 
+### Migrating a pre-split config
+
+A `config.toml` written before the two-file layout keeps `[viability]`, `[[tasks]]` and `[labels]` inline and has no `[[searches]]` manifest. That shape no longer loads; the error says so and names the fix:
+
+```bash
+./ingest.sh --splitlenses tpm                  # or any id: letters, digits, _ and -
+./ingest.sh --splitlenses tpm --lens-name "TPM / Program Mgmt"
+```
+
+It moves those stanzas — comments, banners and layout intact — into `searches/tpm.toml`, appends a `[[searches]]` entry for them marked `adopts_legacy = true`, and leaves the system settings where they are. The `adopts_legacy` flag is what carries your **existing jobs** onto the new search: statuses, viability scores, notes, applied dates and ingest bookmarks all re-tag onto `tpm` on the next ingest or app start, so nothing re-scores and no backlog re-ingests.
+
+Pick a real name for the search — it's permanent (see below) and it's what the UI's selector shows. The migrator refuses rather than half-finishing: it writes nothing unless both files re-parse *and* the search's effective config comes out identical to the old flattened one, key for key. It also refuses to overwrite an existing lens file, to run twice, or to accept a `search_id` that isn't usable as a filename and database key.
+
 ## Labels
+
+*Lives in a per-search file (`searches/<id>.toml`).*
 
 Map short label keys to display names shown in the UI filter bar. Any label without an entry is shown uppercased.
 
 ```toml
+# searches/<id>.toml
 [labels]
 dc = "DC/DMV"
 nc = "NC"
@@ -89,9 +116,12 @@ nc = "NC"
 
 ## Tasks
 
-Each `[[tasks]]` entry defines one Apify task to ingest from.
+*Lives in a per-search file (`searches/<id>.toml`).*
+
+Each `[[tasks]]` entry defines one Apify task this search ingests from.
 
 ```toml
+# searches/<id>.toml
 [[tasks]]
 name  = "my-job-search-dc-dmv"   # Apify task name (short form)
 label = "dc"                      # label key stored in the database
@@ -376,6 +406,8 @@ scoring, and is a no-op on a Haiku config.
 
 ## Viability scoring (`[viability]`)
 
+*Lives in a per-search file (`searches/<id>.toml`).*
+
 Each score is a `high`/`medium`/`low` rating plus a one-sentence reason and a self-reported **factor breakdown** (a signed −2…+2 contribution, where 0 = no effect, for six fixed dimensions — *role requirements fit*, *role interest fit*, *seniority fit*, *company fit*, *compensation*, *location* — plus any extra axes the model surfaces). The breakdown is always produced when scoring runs — there's no config key for it — and is shown in the job preview panel. Note that *role interest fit* and *seniority fit* read your candidate `prompt` for intangibles (e.g. "I don't want to be farmed out as a consultant") and level tolerance ("open to a small step down"), so state those preferences there. Wording matters: an **absolute** dealbreaker ("won't", "not interested in", "refuse") acts as a **veto** that forces the rating to `low` regardless of other factors, whereas a soft preference ("prefer to avoid", "ideally") is weighted as a strong negative but won't by itself disqualify. See [Features → Viability scoring](features.md#viability-scoring) and, before adopting a prompt edit, the `tools/compare_scoring.sh` stability check described there.
 
 ```toml
@@ -465,7 +497,7 @@ reject_companies = [
 | `model` | *(from `[ai]`)* | Optional per-feature override of the model. |
 | `effort` | *(from `[ai]`)* | Thinking effort for the scorer, applied only on a reasoning `model` (see `[ai].effort`). Its effective value is in the staleness hash, so changing it re-scores. |
 | `prompt` | *(required)* | Your candidate description. Be specific: background, target roles, deal-breakers. |
-| `resume_file` | *(none)* | Path to a resume file, folded into `prompt` as **authoritative, ground-truth** evidence of your **actual** experience — so `role_requirements_fit` is judged against your real background, not just the self-description. It also **mandates** an extra `application_competitiveness` factor: the **employer's-eye** view of how likely you are to get a positive response (a screen/callback) rather than be filtered out — a distinct question from whether the role fits *you*, with its own signed −2…+2 contribution shown in the breakdown. Resolved **relative to the file that declares `[viability]`** (the canonical config in single-search mode, the per-search file in multi-search — so each lens can point at a resume tailored to that kind of role); an absolute path works too. Formats: **`.md`/`.txt`** (read directly), **`.pdf`** (needs `pypdf`), **`.docx`** (needs `python-docx`) — those two libraries are only required if you actually use those formats. The resume's **text** is folded into the staleness hash (via `prompt`), so **editing the resume re-scores** the jobs that see it, while a rename or a byte-identical copy churns nothing. A configured-but-unreadable resume (missing file, empty/image-only PDF, unsupported format, or a missing extractor library) is a **loud config error** — not silently ignored, since a silent skip would leave scores looking resume-informed when they never saw it. **Tip:** PDF/DOCX text extraction can garble multi-column layouts, tables, or headers. Common **letter-spaced** headers (a title stored with wide tracking that extracts as `P R O F E S S I O N A L  S U M M A R Y`) are **auto-repaired** back to real words; other garble may survive, so run **`./tools/preview_resume.sh <file>`** to print the exact text the scorer will see and sanity-check it before relying on a run. |
+| `resume_file` | *(none)* | Path to a resume file, folded into `prompt` as **authoritative, ground-truth** evidence of your **actual** experience — so `role_requirements_fit` is judged against your real background, not just the self-description. It also **mandates** an extra `application_competitiveness` factor: the **employer's-eye** view of how likely you are to get a positive response (a screen/callback) rather than be filtered out — a distinct question from whether the role fits *you*, with its own signed −2…+2 contribution shown in the breakdown. Resolved **relative to the search file that declares `[viability]`** — so `searches/resume.pdf`, or `../resume.pdf` for one in the repo root, and each lens can point at a resume tailored to that kind of role; an absolute path works too. Formats: **`.md`/`.txt`** (read directly), **`.pdf`** (needs `pypdf`), **`.docx`** (needs `python-docx`) — those two libraries are only required if you actually use those formats. The resume's **text** is folded into the staleness hash (via `prompt`), so **editing the resume re-scores** the jobs that see it, while a rename or a byte-identical copy churns nothing. A configured-but-unreadable resume (missing file, empty/image-only PDF, unsupported format, or a missing extractor library) is a **loud config error** — not silently ignored, since a silent skip would leave scores looking resume-informed when they never saw it. **Tip:** PDF/DOCX text extraction can garble multi-column layouts, tables, or headers. Common **letter-spaced** headers (a title stored with wide tracking that extracts as `P R O F E S S I O N A L  S U M M A R Y`) are **auto-repaired** back to real words; other garble may survive, so run **`./tools/preview_resume.sh <file>`** to print the exact text the scorer will see and sanity-check it before relying on a run. |
 | `location_prompt` | *(none)* | Your geographic/remote preferences. When set, a focused single-purpose AI call matches each job's location(s) against this and feeds only the verdict — one of four ordinal tiers `PREFERRED` > `GOOD` > `ACCEPTABLE` > `POOR` — to the main scorer, which reads geography far more reliably than parsing a multi-city list inline. The tier names are generic; **your** prompt decides which locations earn which tier. Put **all** location/remote judgments here and keep geography out of `prompt` so it isn't double-judged. Editing it re-scores every job (it's folded into the staleness hash). The sub-call also reads each job's **description**, so it honors eligibility conditions in the prose (e.g. a "remote" role that only accepts residents of certain states) — **include where you live** so it can tell whether such conditions include you. A **`POOR`** verdict — the bottom tier, meaning no listed location or remote option the candidate can actually work — **deterministically forces the overall viability to `low`** (geography is a hard disqualifier); the main scorer would otherwise discount it and still return `medium`. The other three tiers flow to the scorer as advisory context. When this override fires, the score's reason keeps the model's own explanation with a bracketed `[Forced to LOW: …]` note appended. *Tip:* if your ingest tasks already restrict searches by geography, you can tell the prompt to assume a bare-country location (`"United States"`) is in-area — the feed wouldn't have surfaced it otherwise. |
 | `location_effort` | *(auto)* | Thinking effort for the location sub-call (reasoning models only). Mirrors `location_model`'s source when unset: the viability effort when the sub-call reads descriptions, else `[ai].effort`. On a reasoning model the sub-call now runs adaptive thinking at this effort (it used to always run thinking-disabled). Folded into the staleness hash. |
 | `location_model` | *(auto)* | Optional model for the location sub-call. When set, it always wins. When unset, the default **depends on `location_use_description`**: with the description off, the sub-call is a trivial location match, so it uses the cheap `[ai]` model even when `model` above is pricier; with the description on, reading the prose to tell a real eligibility restriction from incidental office/regional wording is a comprehension task the cheap model gets wrong (it false-`POOR`s fully-remote roles), so it **escalates to the model viability scoring uses** — i.e. `[viability].model` if set, else `[ai].model` (so the escalation only buys a better sub-call when your scoring model is more capable than `[ai].model`; if your whole setup is on one cheap model, set `location_model` here). Set this explicitly to override either default. |

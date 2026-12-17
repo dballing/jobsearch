@@ -1,14 +1,12 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Example PER-SEARCH ("lens") config file.
 #
-# You only need this if you run SEVERAL job searches in one app and one database —
-# that is, if `config.toml` carries a [[searches]] manifest (Path B). With a single
-# search (Path A) the stanzas below live directly in `config.toml` instead, and this
-# file is irrelevant; see the commented blocks in `config.toml.example`.
+# Every job search lives in a file like this one, including the first — a single-
+# search install is the multi-search case with one entry, not a separate shape. So:
 #
 #   cp search.toml.example searches/tpm.toml
 #
-# and point a [[searches]] entry at it:
+# and point a [[searches]] entry in `config.toml` at it:
 #
 #   [[searches]]
 #   search_id          = "tpm"
@@ -19,41 +17,43 @@
 # it holds your criteria, your reject lists, and a path to your resume. That is why
 # this example sits in the repo root rather than in `searches/`.
 #
-# WHAT GOES IN HERE vs. config.toml. In practice a lens file holds the three
-# per-search stanzas below: [viability], [[tasks]], [labels]. The shared globals
-# ([basics], [company_aliases], and usually [ai], [descriptions], [[aggregators]])
-# stay in the canonical config, declared exactly once.
+# WHAT GOES IN HERE vs. config.toml — the split is by QUESTION, and it is enforced
+# in both directions as a hard startup error rather than a silent merge:
 #
-# Two rules are actually ENFORCED, both as hard startup errors rather than a silent
-# merge: [[searches]] and [basics] may never appear in a lens file, and a lens file
-# may not redeclare any stanza the canonical config already declares (the error names
-# the clash). So the split is checked against YOUR config, not a fixed allowlist —
-# which is why a setting like [ai] can be either shared or per-lens, as long as it is
-# declared in only one of the two places.
+#   config.toml  = "how the system works"  — [basics], [ai], [descriptions],
+#                  [company_aliases], [[aggregators]], [[searches]]
+#   THIS file    = "how THIS search works" — [viability], [[tasks]], [labels]
 #
-# Every key below is documented in full in `config.toml.example` (which shows them in
-# their single-search position) and in `docs/configuration.md`. This file is kept
-# deliberately thin so there is one place to read about each key, not two that drift.
+# A lens file holding a system stanza is an error, and so is a system config holding
+# a search stanza. (If you have a pre-split config.toml with [viability] inline, run
+# `./ingest.sh --splitlenses <search_id>` — it moves them here and carries your
+# existing jobs, statuses and scores onto the named search.)
+#
+# Shared settings are INHERITED, not copied: this file never restates [basics] or
+# [ai], but the search still uses them. Every key below is also documented in
+# `docs/configuration.md`.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── What this lens is looking for ────────────────────────────────────────────
+# Viability scoring — uses the Anthropic API to rate each job high/medium/low.
+# Run `rescore_viability.sh` after ingestion to score new/updated jobs (excludes closed).
+# api_key/model are inherited from [ai] in config.toml (a model set here wins as an override).
 [viability]
 enabled = true
-model   = "claude-sonnet-5"   # recommended: [ai]'s default is cheap Haiku, which is right for
-                              # high-volume reformatting but under-judges a real hiring decision
-                              # (and it sets the geo sub-call's model, where Haiku false-POORs
-                              # remote jobs). The candidate profile is prompt-cached, so the
-                              # cost delta is small.
 
-# Optional: fold your resume into the candidate profile the scorer sees. Accepts .md/.txt/
-# .pdf/.docx. NOTE THE PATH — in a per-search file this is resolved relative to THIS FILE'S
-# OWN directory (so `searches/resume.pdf`, or `../resume.pdf` for one in the repo root), not
-# the repo root. Each lens can point at a resume tailored to that kind of role. Run
-# `./tools/preview_resume.sh <file>` first to see exactly what the scorer will read — PDF
-# extraction garbles more often than you'd expect.
-# resume_file = "../resume.pdf"
+# RECOMMENDED. [ai]'s default is cheap Haiku, which is right for high-volume reformatting but
+# under-judges a real hiring decision — and it also sets the description-aware geo sub-call's
+# model, where Haiku false-POORs remote jobs. The candidate profile is prompt-cached, so the
+# cost delta is small. See docs/configuration.md for why.
+model   = "claude-sonnet-5"
+
+# effort = "medium"       # thinking effort for the scorer (overrides [ai].effort); applies only
+#                         # on a reasoning model. Changing it re-scores every job in this lens.
 
 # The candidate profile. This is the main thing that makes one lens differ from another.
+# Be specific: background, skills, years of experience, preferred role types, company stage,
+# and any deal-breakers. Keep geography OUT of it — that is location_prompt's job, below, and
+# describing it twice gets it double-judged.
 prompt = """
 I am a technical program manager with 15 years of experience shipping infrastructure
 and developer-platform work at scale. I am looking for TPM or program-management roles
@@ -65,29 +65,101 @@ if it is primarily people-management, an individual-contributor engineering role
 requires a clearance I do not hold.
 """
 
-# Geography is scored by a separate sub-call, so describe it here rather than in `prompt`.
+# Optional: a resume file. When set, its text is folded into the candidate profile above as
+# authoritative, ground-truth evidence of your ACTUAL experience — so the scorer judges
+# `role_requirements_fit` against your real background (not just the self-description), and adds
+# a REQUIRED `application_competitiveness` factor: the employer's-eye view of how likely you are
+# to get a positive response (a screen/callback) rather than be filtered out. That's a distinct
+# question from whether the role fits YOU, and its signed −2..+2 contribution shows how much it
+# moved the rating.
+#
+# NOTE THE PATH — it is resolved relative to THIS FILE'S OWN directory (so `searches/resume.pdf`,
+# or `../resume.pdf` for one in the repo root), not the repo root. An absolute path works too.
+# Each lens can point at a resume tailored to that kind of role.
+#
+# Formats: .md/.txt (read directly), .pdf (needs `pypdf`), .docx (needs `python-docx`) — the
+# last two are only required if you use them. The resume's TEXT is part of the staleness hash,
+# so editing it re-scores; a missing or unreadable file is a loud config error, not silently
+# ignored. Common "letter-spaced" PDF headers (e.g. a title stored as "P R O F E S S I O N A L
+# S U M M A R Y") are auto-repaired; other garble (multi-column layouts, tables) may survive —
+# run `./tools/preview_resume.sh <file>` to see the exact text the scorer will use.
+# resume_file = "../resume.pdf"
+
+# Geographic preferences. Each job's location(s) are matched against this by a focused,
+# single-purpose AI call, and only the resulting verdict ("Geographic fit: PREFERRED/GOOD/
+# ACCEPTABLE/POOR", best→worst) is fed to the main scorer — which scores geography far more
+# reliably than making the main call parse a multi-city list itself. The four tiers are generic
+# ordinal rungs; YOUR prompt decides which locations earn which tier. Nothing is assumed in code.
+# A POOR verdict (no location/remote option you can work) forces the overall viability to `low`;
+# the other three tiers are advisory to the main scorer.
+#
+# Include WHERE YOU LIVE: the sub-call also reads each job's description, so it can honor
+# eligibility conditions in the prose — e.g. a "remote" role that only accepts residents of
+# certain states. It needs your residence to know whether such conditions include you.
+#
+# Tip: if this lens's tasks already restrict searches to specific geographies (locationSearch),
+# a posting whose only stated location is a bare country ("United States") almost certainly
+# still falls within one of your target areas — the feed wouldn't have returned it otherwise.
+# You can encode that so such vague postings don't get dinged as out-of-area.
 location_prompt = """
 I presently live in Alexandria, Virginia, United States.
 My geographic preferences, in tiers:
 - PREFERRED: DC Metro / Northern Virginia. "Washington, District of Columbia" means
   Washington DC and is preferred — not "Washington" state.
 - GOOD: fully remote within the United States.
-- UNACCEPTABLE: roles requiring relocation outside the US, or onsite elsewhere.
+- ACCEPTABLE: Raleigh/RTP and elsewhere in North Carolina.
+- POOR: roles requiring relocation outside the US, or onsite elsewhere.
+If a posting's ONLY location is an entire country (e.g. "United States") with no state or
+city, assume it falls within my target areas (my searches are already geographically
+pre-filtered to the tiers above) and treat it as at least ACCEPTABLE.
 """
 
 # Employers you will NEVER work for: forced to viability=low + status=autoskipped with NO AI
-# call. Matching is exact and case-insensitive on the WHOLE company field — NOT a substring,
-# and NOT normalized the way [[aggregators]] names are. So a board that renamed itself needs
-# BOTH spellings listed, or the entry silently misses every row that arrived under the other.
+# call (no tokens spent) — a hard human decision, not a judgment. Matching is exact and
+# case-insensitive on the WHOLE company field (NOT a substring), and runs AFTER
+# [company_aliases], so list the CANONICAL name once and it catches every alias-folded
+# variant. It is NOT normalized the way [[aggregators]] names are, so a board that renamed
+# itself needs BOTH spellings listed, or the entry silently misses every row that arrived
+# under the other. Only affects pre-decision jobs (new/reviewing/deferred) and autoskipped
+# ones; a job you've already applied to is left alone and still scored normally. Not folded
+# into the re-score hash: adding a name denies that employer's existing jobs on the next
+# rescore; removing one takes effect on the next `rescore_viability.sh --autoskipped`.
 # Per-lens: a name you want rejected everywhere goes in every search file.
 reject_companies = [
     "Initech",
     "Globex",
 ]
 
-# Posting CHANNELS you no longer trust (the host of a job's URL), same no-AI-call treatment.
-# Matched on label boundaries, so "join.com" does not catch "notjoin.com".
+# Posting CHANNELS you no longer trust — an ATS or job board whose listings have burned you
+# (weak identity verification, so a fabricated posting can wear a real company's name). Same
+# machinery as reject_companies above, but it answers a different question: the company list
+# can't blocklist an employer you've never heard of, and a fake posting's "employer" is exactly
+# that. Matching is host-suffix at a LABEL boundary, checked against both the posting URL and
+# the apply URL: "join.com" catches join.com and www.join.com but NEVER notjoin.com. Write a
+# bare host — a pasted URL or a leading dot is normalized to the same thing. Per-lens, so a
+# domain that's noise in one search can stay live in another.
 reject_domains = ["join.com"]
+
+# Auto-skip: during a rescore, move low (or low+medium) jobs straight to 'autoskipped' so the
+# backlog stays readable. They are still scored and still revisitable via the Autoskipped filter.
+# auto_skip            = false
+# auto_skip_confidence = "low"    # "low" (only low) or "medium" (low + medium)
+
+# ── Advanced: the geography sub-call ─────────────────────────────────────────
+# location_model = "claude-haiku-5-5"   # overrides the auto-selected sub-call model. Unset:
+#   with location_use_description OFF the sub-call is a cheap location match and uses [ai].model.
+#   With it ON, reading descriptions needs comprehension, so it uses whatever model viability
+#   scoring itself uses — the `model` above if set, otherwise [ai].model. So if scoring runs on a
+#   capable model the sub-call inherits it; if your whole setup is on a cheap model it stays
+#   cheap and will false-POOR remote jobs whose descriptions merely mention other regions.
+# location_effort = "low"               # thinking effort for the sub-call (reasoning models
+#   only). Unset: mirrors location_model's source — the viability effort when the sub-call reads
+#   descriptions, else [ai].effort.
+# location_use_description = true       # (default true) the sub-call also reads each job's
+#   description to honor eligibility conditions in the prose (state-restricted remote,
+#   relocation) — and needs a capable model (see location_model). Set false to skip it: the
+#   sub-call then dedups hard by location set (cheaper, fewer calls, a cheap model is fine) but
+#   can't see those conditions. Flipping it re-scores.
 
 # ── This lens's feeds ────────────────────────────────────────────────────────
 # One entry per Apify task. `label` is the short key stored in the DB and shown in the UI
@@ -98,14 +170,61 @@ reject_domains = ["join.com"]
 [[tasks]]
 name  = "my-tpm-search"
 label = "dc"
-# actor         = "linkedin"       # "linkedin" (default) or "careersite"
-# schedule_name = "dc-schedule"    # ingest only runs this Apify schedule triggered;
-                                   # a list works too: ["dc-schedule", "dc-schedule-2"]
+# actor                  = "linkedin"   # "linkedin" (default) or "careersite"
+# exclude_ats_duplicates = true         # skip results already covered by a career-site task
+# reset_on_change        = true         # overrides the global default for this task
+# fuzzy_dedup            = true         # overrides the global default for this task
+# schedule_name          = "dc-schedule"   # ingest only runs this Apify schedule triggered;
+#                                          # a list works too: ["dc-schedule", "dc-schedule-2"]
 
 [[tasks]]
 name  = "my-tpm-search-career-sites"
 label = "dc"                       # same label — career-site results join the same filter group
 actor = "careersite"
+
+# ── Alternative: one generic task + per-schedule label overrides ─────────────
+# Instead of one task per region, create a single generic task and configure multiple Apify
+# schedules, each with an input override that names the label:
+#
+#   Apify schedule override (JSON):
+#     { "location": "Washington DC, Maryland, Virginia", "_jobsearch_label": "dc" }
+#
+# Then set label_from_input to the field name. `label` is used as a fallback if the field is
+# absent from the run input.
+#
+# [[tasks]]
+# name             = "my-generic-linkedin"
+# label            = "unknown"          # fallback if _jobsearch_label missing
+# label_from_input = "_jobsearch_label" # read label from this run input field
+
+# ── One Apify task, two schedules (per-search scoping) ───────────────────────
+# When two SEARCHES share a single Apify task definition — same scraper, but invoked by two
+# different Apify schedules that pass different parameters (e.g. US vs. Europe location
+# limiters) — set `schedule_name` on each search's task entry to the schedule that feeds it.
+# Apify lists runs per task, not per schedule, so both schedules' runs come back mixed;
+# `schedule_name` filters each search down to only its own schedule's runs. Without it, both
+# searches would ingest both schedules' postings.
+#
+# `schedule_name` is the schedule's name as shown in the Apify console (an opaque schedule id
+# also works). Ingest resolves the name to the id Apify stamps on each run (meta.scheduleId)
+# and matches on that. If a dry run reports `0 of N run(s)`, it also lists the schedule ids
+# actually present on the task's runs so you can spot a mismatch.
+#
+#   # searches/midatl_tpm.toml
+#   [[tasks]]
+#   name          = "derek-tpm-scraper"          # the SHARED Apify task
+#   label         = "tpm"
+#   schedule_name = "job-search-schedule-usa"    # only this search's schedule
+#
+#   # searches/europe_tpm.toml
+#   [[tasks]]
+#   name          = "derek-tpm-scraper"          # same Apify task
+#   label         = "tpm"
+#   schedule_name = "job-search-schedule-europe" # only this search's schedule
+#
+# A brand-new scoped search has no ingest history, so its first run would probe the whole
+# backlog one run at a time. `./ingest.sh --seed <search_id>` marks the current runs all-seen
+# so it starts fresh from now.
 
 # ── Display names for this lens's labels ─────────────────────────────────────
 # A label with no entry here is shown uppercased.

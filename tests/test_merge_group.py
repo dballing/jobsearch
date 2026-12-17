@@ -12,7 +12,7 @@ import sqlite3
 import app
 
 
-_SID = "__default__"
+_SID = "default"
 
 
 def _insert(db, job_id, canonical_id=None, status="new", applied_at=None,
@@ -22,7 +22,7 @@ def _insert(db, job_id, canonical_id=None, status="new", applied_at=None,
         "VALUES (?, 'T', ?, ?, ?, '{}')",
         (job_id, canonical_id, company, company_actual),
     )
-    # Per-lens status/applied_at/history live on the __default__ state row now.
+    # Per-lens status/applied_at/history live on the default state row now.
     db.execute(
         "INSERT INTO job_search_state (job_id, search_id, status, applied_at) VALUES (?, ?, ?, ?)",
         (job_id, _SID, status, applied_at),
@@ -46,7 +46,7 @@ def test_merge_moves_whole_source_group_from_a_member(jobs_db):
     for j in ("B", "b1", "b2"):
         _insert(jobs_db, j, canonical_id=None if j == "B" else "B")
 
-    moved = app._merge_group_into(jobs_db, "b1", "A", "2026-07-16T00:00:00Z")
+    moved = app._merge_group_into(jobs_db, "b1", "A", "2026-07-16T00:00:00Z", search_id=_SID)
     assert moved == 3                         # B, b1, b2
 
     links = _links(jobs_db)
@@ -59,7 +59,7 @@ def test_merge_from_the_source_root_also_works(jobs_db):
     _insert(jobs_db, "A")
     _insert(jobs_db, "B")
     _insert(jobs_db, "b1", canonical_id="B")
-    moved = app._merge_group_into(jobs_db, "B", "A", "t")
+    moved = app._merge_group_into(jobs_db, "B", "A", "t", search_id=_SID)
     assert moved == 2
     links = _links(jobs_db)
     assert links["A"] is None and links["B"] == "A" and links["b1"] == "A"
@@ -70,7 +70,7 @@ def test_merge_preserves_single_root_no_chain(jobs_db):
         _insert(jobs_db, j, canonical_id=None if j == "A" else "A")
     for j in ("B", "b1", "b2"):
         _insert(jobs_db, j, canonical_id=None if j == "B" else "B")
-    app._merge_group_into(jobs_db, "b2", "A", "t")
+    app._merge_group_into(jobs_db, "b2", "A", "t", search_id=_SID)
     links = _links(jobs_db)
     roots = [j for j, c in links.items() if c is None]
     assert roots == ["A"]                      # exactly one root
@@ -85,7 +85,7 @@ def test_merge_inherits_status_for_early_members(jobs_db):
     _insert(jobs_db, "B", status="new")
     _insert(jobs_db, "b1", canonical_id="B", status="reviewing")
     _insert(jobs_db, "b2", canonical_id="B", status="rejected")   # terminal → NOT overwritten
-    app._merge_group_into(jobs_db, "B", "A", "t")
+    app._merge_group_into(jobs_db, "B", "A", "t", search_id=_SID)
     stat = {r["job_id"]: (r["status"], r["applied_at"])
             for r in jobs_db.execute(
                 "SELECT job_id, status, applied_at FROM job_search_state").fetchall()}
@@ -98,7 +98,7 @@ def test_merge_logs_history_on_source_root(jobs_db):
     _insert(jobs_db, "A")
     _insert(jobs_db, "B")
     _insert(jobs_db, "b1", canonical_id="B")
-    app._merge_group_into(jobs_db, "b1", "A", "t")
+    app._merge_group_into(jobs_db, "b1", "A", "t", search_id=_SID)
     hist = json.loads(jobs_db.execute(
         "SELECT history FROM job_search_state WHERE job_id='B'").fetchone()["history"])
     linked = [e for e in hist if e["event"] == "linked"]
@@ -109,7 +109,7 @@ def test_merge_excludes_target_from_repoint(jobs_db):
     # Degenerate guard: target must never be re-pointed onto itself.
     _insert(jobs_db, "A")
     _insert(jobs_db, "B")
-    app._merge_group_into(jobs_db, "B", "A", "t")
+    app._merge_group_into(jobs_db, "B", "A", "t", search_id=_SID)
     assert _links(jobs_db)["A"] is None
 
 
@@ -118,7 +118,7 @@ def test_adopt_company_overrides_moved_postings_only(jobs_db):
     _insert(jobs_db, "A", company="Foo, Inc.")
     _insert(jobs_db, "B", company="Headhunter Site")
     _insert(jobs_db, "b1", canonical_id="B", company="Other Recruiter")
-    company, changed = app.adopt_company_from_root(jobs_db, ["B", "b1"], "A", "t")
+    company, changed = app.adopt_company_from_root(jobs_db, ["B", "b1"], "A", "t", search_id=_SID)
     assert company == "Foo, Inc." and set(changed) == {"B", "b1"}
     comps = _companies(jobs_db)
     assert comps["B"] == ("Headhunter Site", "Foo, Inc.")   # feed value kept, override added
@@ -130,7 +130,7 @@ def test_adopt_company_prefers_the_roots_own_override(jobs_db):
     # The root may itself be an aggregator posting corrected by hand — adopt its *effective* name.
     _insert(jobs_db, "A", company="Jobgether", company_actual="Foo, Inc.")
     _insert(jobs_db, "B", company="Headhunter Site")
-    company, changed = app.adopt_company_from_root(jobs_db, ["B"], "A", "t")
+    company, changed = app.adopt_company_from_root(jobs_db, ["B"], "A", "t", search_id=_SID)
     assert company == "Foo, Inc." and changed == ["B"]
     assert _companies(jobs_db)["B"][1] == "Foo, Inc."
 
@@ -139,7 +139,7 @@ def test_adopt_company_skips_postings_already_naming_the_employer(jobs_db):
     # No point writing an override that says what the feed already says (case/space-insensitive).
     _insert(jobs_db, "A", company="Foo, Inc.")
     _insert(jobs_db, "B", company=" foo, inc. ")
-    company, changed = app.adopt_company_from_root(jobs_db, ["B"], "A", "t")
+    company, changed = app.adopt_company_from_root(jobs_db, ["B"], "A", "t", search_id=_SID)
     assert company == "Foo, Inc." and changed == []
     assert _companies(jobs_db)["B"][1] is None
 
@@ -147,14 +147,14 @@ def test_adopt_company_skips_postings_already_naming_the_employer(jobs_db):
 def test_adopt_company_noop_when_root_has_no_name(jobs_db):
     _insert(jobs_db, "A", company=None)
     _insert(jobs_db, "B", company="Headhunter Site")
-    assert app.adopt_company_from_root(jobs_db, ["B"], "A", "t") == (None, [])
+    assert app.adopt_company_from_root(jobs_db, ["B"], "A", "t", search_id=_SID) == (None, [])
     assert _companies(jobs_db)["B"][1] is None
 
 
 def test_adopt_company_flags_rescore_and_logs_history(jobs_db):
     _insert(jobs_db, "A", company="Foo, Inc.")
     _insert(jobs_db, "B", company="Headhunter Site")
-    app.adopt_company_from_root(jobs_db, ["B"], "A", "t")
+    app.adopt_company_from_root(jobs_db, ["B"], "A", "t", search_id=_SID)
     row = jobs_db.execute("SELECT needs_rescored, history FROM job_search_state "
                           "WHERE job_id = 'B'").fetchone()
     assert row["needs_rescored"] == 1               # employer feeds the scorer

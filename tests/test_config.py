@@ -1,8 +1,8 @@
 """Tests for the central config loader (config.py).
 
 Pure, hermetic: every case writes throwaway TOML under pytest's tmp_path and loads it.
-Covers Path A (single-search back-compat), Path B (multi-search composition), the
-[basics]/bare-key fallback + --fixbasics migrator, and all the validation errors.
+Covers the two-file layout (system config + one file per search), the [basics]/bare-key
+fallback + --fixbasics migrator, the --splitlenses migrator, and all the validation errors.
 """
 import pytest
 
@@ -15,9 +15,12 @@ def _write(path, text):
     return path
 
 
-# ── Path A: single-search back-compat ─────────────────────────────────────────
+# ── The old single-file shape is now an error with a migration pointer ────────
 
-def test_path_a_single_default_search(tmp_path):
+def test_single_file_shape_is_rejected_and_points_at_the_migrator(tmp_path):
+    """The pre-split layout (search stanzas inline, no manifest) must not silently keep
+    working: that is the shape --splitlenses exists to convert, and loading it would leave
+    the install in the half-state where only one of the two layouts is supported."""
     p = _write(tmp_path / "config.toml", """
 [basics]
 db_path = "jobs.db"
@@ -30,22 +33,29 @@ prompt = "hi"
 name = "t1"
 label = "dc"
 """)
-    cfg = load_config(p)
-    assert [s.id for s in cfg.searches] == [config.DEFAULT_SEARCH_ID]
-    only = cfg.default_search()
-    # The single search's config is the flattened canonical: [basics] merged to top level.
-    assert only.config["db_path"] == "jobs.db"
-    assert only.config["viability"]["prompt"] == "hi"
-    assert only.tasks == [{"name": "t1", "label": "dc"}]
-    assert cfg.db_path == "jobs.db"
-    assert cfg.uploads_dir == "up"
-    assert cfg.aliases_path == p
-    assert cfg.source_files == [p]
+    with pytest.raises(ConfigError, match="belong in a per-search file"):
+        load_config(p)
+    # The message names the fix, not just the problem — the stanzas have to MOVE, and the
+    # user is unlikely to work out where to from "no [[searches]]".
+    with pytest.raises(ConfigError, match="--splitlenses"):
+        load_config(p)
+
+
+def test_no_manifest_at_all_is_rejected(tmp_path):
+    """Nothing to move, but still nothing to load: a system-settings-only config declares no
+    searches, so there is no lens for the app to show."""
+    p = _write(tmp_path / "config.toml", '[basics]\ndb_path = "jobs.db"\n')
+    with pytest.raises(ConfigError, match=r"no \[\[searches\]\]"):
+        load_config(p)
 
 
 def test_missing_basics_bare_key_fallback_warns(tmp_path, capsys):
     # No [basics] table — bare top-level scalars must still load, with a deprecation nudge.
-    p = _write(tmp_path / "config.toml", 'db_path = "jobs.db"\nuploads_dir = "up"\n')
+    (tmp_path / "searches").mkdir()
+    _write(tmp_path / "searches" / "s.toml", '[viability]\nprompt = "p"\n')
+    p = _write(tmp_path / "config.toml",
+               'db_path = "jobs.db"\nuploads_dir = "up"\n'
+               '[[searches]]\nsearch_id = "s"\nsearch_config_file = "searches/s.toml"\n')
     cfg = load_config(p)
     assert cfg.db_path == "jobs.db"
     assert cfg.uploads_dir == "up"
@@ -60,7 +70,7 @@ def test_basics_and_bare_duplicate_errors(tmp_path):
         load_config(p)
 
 
-# ── Path B: multi-search composition ──────────────────────────────────────────
+# ── Composition: system globals + per-search files ────────────────────────────
 
 def _multi(tmp_path):
     (tmp_path / "searches").mkdir()
@@ -107,7 +117,7 @@ search_config_file = "searches/dir.toml"
 """)
 
 
-def test_path_b_composition(tmp_path):
+def test_composition(tmp_path):
     cfg = load_config(_multi(tmp_path))
     assert [s.id for s in cfg.searches] == ["tpm", "director"]
     tpm = cfg.get_search("tpm")
@@ -120,12 +130,12 @@ def test_path_b_composition(tmp_path):
     assert cfg.get_search("director").config["viability"]["prompt"] == "director candidate"
 
 
-def test_path_b_label_union(tmp_path):
+def test_label_union(tmp_path):
     cfg = load_config(_multi(tmp_path))
     assert cfg.label_names == {"dc": "DC/DMV", "nc": "NC"}
 
 
-def test_path_b_source_files_and_adopter(tmp_path):
+def test_source_files_and_adopter(tmp_path):
     cfg = load_config(_multi(tmp_path))
     assert cfg.source_files == [
         tmp_path / "config.toml",
@@ -148,7 +158,7 @@ db_path = "jobs.db"
 search_id = "s"
 search_config_file = "searches/s.toml"
 """)
-    with pytest.raises(ConfigError, match="redeclares global stanza"):
+    with pytest.raises(ConfigError, match="which belong in config.toml"):
         load_config(p)
 
 
@@ -162,7 +172,25 @@ db_path = "jobs.db"
 search_id = "s"
 search_config_file = "searches/s.toml"
 """)
-    with pytest.raises(ConfigError, match="must not contain"):
+    with pytest.raises(ConfigError, match="which belong in config.toml"):
+        load_config(p)
+
+
+def test_a_system_stanza_the_canonical_doesnt_use_is_still_a_stray(tmp_path):
+    """The boundary is the tier list, not the other file's contents. The old check compared a
+    search file against whatever the canonical happened to declare, so a lens could quietly own
+    [ai] as long as nobody else did — the rule moved around instead of being a property of the
+    layout, and the settings page then had no stable answer to "whose setting is this?"."""
+    (tmp_path / "searches").mkdir()
+    _write(tmp_path / "searches" / "s.toml", '[viability]\nprompt="p"\n[ai]\nmodel = "m"\n')
+    p = _write(tmp_path / "config.toml", """
+[basics]
+db_path = "jobs.db"
+[[searches]]
+search_id = "s"
+search_config_file = "searches/s.toml"
+""")
+    with pytest.raises(ConfigError, match=r"declares \['ai'\]"):
         load_config(p)
 
 
@@ -279,12 +307,15 @@ def test_per_search_scoring_hash_differs(tmp_path):
 # ── --fixbasics migrator ──────────────────────────────────────────────────────
 
 def test_fixbasics_moves_bare_keys_preserving_comments(tmp_path):
+    (tmp_path / "searches").mkdir()
+    _write(tmp_path / "searches" / "s.toml", '[labels]\ndc = "DC/DMV"\n')
     p = _write(tmp_path / "config.toml", """# my config
 api_token = "tok"   # apify token
 db_path = "jobs.db"
 
-[labels]
-dc = "DC/DMV"
+[[searches]]
+search_id = "s"
+search_config_file = "searches/s.toml"
 """)
     changed, msg = migrate_config_to_basics(p)
     assert changed and "under [basics]" in msg

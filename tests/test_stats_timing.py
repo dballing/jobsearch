@@ -132,9 +132,9 @@ def test_viability_by_day_label_filter():
     con.executemany(
         "INSERT INTO jobs (job_id, labels, raw) VALUES (?, ?, '{}')",
         [("vt_nc", '["nc"]'), ("vt_sc", '["sc"]')])
-    # Viability is per-lens now → seed the __default__ state rows.
+    # Viability is per-lens now → seed the default state rows.
     con.executemany(
-        "INSERT INTO job_search_state (job_id, search_id, viability) VALUES (?, '__default__', ?)",
+        "INSERT INTO job_search_state (job_id, search_id, viability) VALUES (?, 'default', ?)",
         [("vt_nc", "high"), ("vt_sc", "low")])
     con.commit(); con.close()
     try:

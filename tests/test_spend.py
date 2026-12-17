@@ -179,7 +179,8 @@ def test_ingest_reports_item_job_ids(jobs_db):
     items = [{"id": "1", "title": "A", "organization": "Acme", "url": "http://x/1"},
              {"id": "2", "title": "B", "organization": "Acme", "url": "http://x/2"}]
     seen: list = []
-    ing.ingest(jobs_db, items, "label", "careersite", fuzzy_dedup=False, item_job_ids=seen)
+    ing.ingest(jobs_db, items, "label", "careersite", fuzzy_dedup=False,
+               item_job_ids=seen, search_id="default")
     assert len(seen) == 2 and all(seen)
 
 
@@ -347,7 +348,7 @@ def test_stats_cost_route(sample_app_db):
     data = resp.get_json()
     assert set(data) >= {"daily", "lenses", "trend", "names", "colors", "current"}
     assert set(data["lenses"]) == {"all", "90", "30"}
-    lens = data["lenses"]["all"]["__default__"]
+    lens = data["lenses"]["all"]["default"]
     # Sample ledger: ln_root (interviewing, high) has initial + rescore spend; ln_new_hot is high;
     # plus one pro-rated Apify share and a day of Apify overhead.
     assert lens["ai_usd"] == pytest.approx(0.0166)

@@ -212,7 +212,7 @@ def test_unpriced_models_flags_only_the_unpriced():
 
 
 def test_require_priced_models_passes_when_all_priced():
-    require_priced_models([("__default__", {"viability": {"model": "claude-sonnet-5"}})])
+    require_priced_models([("default", {"viability": {"model": "claude-sonnet-5"}})])
 
 
 def test_require_priced_models_names_model_search_and_remediation():

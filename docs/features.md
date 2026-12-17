@@ -568,31 +568,16 @@ Once any jobs are scored:
 
 ## Importing existing applications
 
-`tools/import_linkedin.sh` bulk-imports LinkedIn jobs by URL or numeric ID.
+Use **[Add job](#add-a-job-manually)** in the toolbar — the green button in the jobs toolbar
+opens a form for an application that didn't come through a feed. It writes into whichever
+search you're currently viewing.
 
-```bash
-./tools/import_linkedin.sh --status applied \
-  "https://www.linkedin.com/jobs/view/1234567890" \
-  4383359492
-```
-
-URLs/IDs can also be piped via stdin:
-```bash
-cat my_urls.txt | ./tools/import_linkedin.sh --status applied
-```
-
-| Flag | Effect |
-|------|--------|
-| `--status STATUS` | Initial status (default: `applied`) |
-| `--label LABEL` | Label key to apply |
-| `--dry-run` | Print what would be imported without writing |
-| `--debug` | Print the raw Apify response |
-| `--config PATH` | Use a different config file |
-
-**Notes:**
-- Dead postings (no longer on LinkedIn) create a stub record (URL + status) so the application remains trackable.
-- Jobs already in the database have their status updated to the specified value.
-- Fuzzy dedup runs normally, linking imports to matching existing jobs.
+> A CLI bulk-importer (`tools/import_linkedin.sh`) used to live here, fetching LinkedIn
+> postings by URL or id through a second Apify actor. It was removed on 2026-12-17: it had
+> been run once in the project's life, and had been silently broken since status moved
+> per-lens (it wrote the dormant `jobs.status` and created no search-membership row, so an
+> import reported success and was invisible). The part worth keeping — paste a URL, get the
+> fields filled in — is tracked in `TODO.md` as an addition to the Add-job dialog.
 
 ---
 

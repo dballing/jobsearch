@@ -171,13 +171,13 @@ def _db_with_jobs(rows):
     for job_id, company, job_url, apply_url, status, viability, phash, nr in rows:
         con.execute("INSERT INTO jobs VALUES (?,?,?,?,'2026-08-01')",
                     (job_id, company, job_url, apply_url))
-        con.execute("INSERT INTO job_search_state VALUES (?, '__default__', ?, ?, ?, ?)",
+        con.execute("INSERT INTO job_search_state VALUES (?, 'default', ?, ?, ?, ?)",
                     (job_id, status, viability, phash, nr))
     return con
 
 
 _JSS_JOIN = ("JOIN job_search_state jss ON jss.job_id = jobs.job_id "
-             "AND jss.search_id = '__default__'")
+             "AND jss.search_id = 'default'")
 
 
 def _selected(con, **kwargs):

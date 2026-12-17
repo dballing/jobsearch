@@ -73,13 +73,13 @@ def _db_with_jobs(rows):
     )
     for job_id, company, status, viability, phash, nr, first_seen in rows:
         con.execute("INSERT INTO jobs VALUES (?,?,?)", (job_id, company, first_seen))
-        con.execute("INSERT INTO job_search_state VALUES (?, '__default__', ?, ?, ?, ?)",
+        con.execute("INSERT INTO job_search_state VALUES (?, 'default', ?, ?, ?, ?)",
                     (job_id, status, viability, phash, nr))
     return con
 
 
 _JSS_JOIN = ("JOIN job_search_state jss ON jss.job_id = jobs.job_id "
-             "AND jss.search_id = '__default__'")
+             "AND jss.search_id = 'default'")
 
 
 def _selected(con, **kwargs):
@@ -139,20 +139,20 @@ def test_score_one_job_denies_listed_company_without_ai(jobs_db, config_file):
     # employer, so this exercises the real persist path (viability→low, reason, status→autoskipped,
     # history, current hash stamped) with no network — the api_key below is never used.
     import app
-    config_file(
+    config_file('', lens=(
         '[viability]\n'
         'enabled = true\n'
         'api_key = "sk-ant-test"\n'
         'prompt = "candidate profile"\n'
         'reject_companies = ["Initech"]\n'
-    )
+    ))
     jobs_db.execute(
         "INSERT INTO jobs (job_id, title, company, raw) VALUES (?,?,?,?)",
         ("j1", "Engineer", "Initech", "{}"),
     )
     # Per-lens state row (status/viability now live here) under the default search.
     jobs_db.execute(
-        "INSERT INTO job_search_state (job_id, search_id, status) VALUES ('j1', '__default__', 'new')"
+        "INSERT INTO job_search_state (job_id, search_id, status) VALUES ('j1', 'default', 'new')"
     )
     jobs_db.commit()
 
@@ -161,7 +161,7 @@ def test_score_one_job_denies_listed_company_without_ai(jobs_db, config_file):
 
     row = jobs_db.execute(
         "SELECT viability, viability_reason, status, viability_prompt_hash "
-        "FROM job_search_state WHERE job_id = 'j1' AND search_id = '__default__'"
+        "FROM job_search_state WHERE job_id = 'j1' AND search_id = 'default'"
     ).fetchone()
     assert row["viability"] == "low"
     assert "reject-list" in row["viability_reason"]

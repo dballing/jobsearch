@@ -13,7 +13,6 @@ import pytest
 
 import app
 import ingest
-import import_linkedin as il
 import rescore_viability as rv
 
 
@@ -56,7 +55,7 @@ def test_catchup_where_is_the_new_status_filter_clause():
 
 # ── the route ────────────────────────────────────────────────────────────────
 
-def _status(job_id, search_id="__default__"):
+def _status(job_id, search_id="default"):
     con = sqlite3.connect(app.DB_PATH)
     row = con.execute("SELECT status FROM job_search_state WHERE job_id = ? AND search_id = ?",
                       (job_id, search_id)).fetchone()
@@ -67,7 +66,7 @@ def _status(job_id, search_id="__default__"):
 def _history(job_id):
     con = sqlite3.connect(app.DB_PATH)
     row = con.execute("SELECT history FROM job_search_state WHERE job_id = ? "
-                      "AND search_id = '__default__'", (job_id,)).fetchone()
+                      "AND search_id = 'default'", (job_id,)).fetchone()
     con.close()
     import json
     return json.loads(row[0] or "[]")
@@ -171,7 +170,7 @@ def test_the_counted_set_is_exactly_the_written_set(sample_app_db):
     con = sqlite3.connect(app.DB_PATH)
     where, params = app.catchup_where("", viability="high")
     counted = con.execute(
-        app.FLAT_COUNT.format(join=app._jss_join("__default__"), where=where),
+        app.FLAT_COUNT.format(join=app._jss_join("default"), where=where),
         params).fetchone()[0]
     con.close()
     assert _catchup(viability="high").get_json() == {"updated": counted}
@@ -186,7 +185,7 @@ def test_index_still_renders_with_the_button_present(sample_app_db):
 
 def test_catchup_is_scoped_to_one_lens(sample_app_db, monkeypatch):
     """A posting that's 'new' in two lenses is buried only in the one being caught up."""
-    monkeypatch.setattr(app, "_valid_search_ids", lambda: {"__default__", "other"})
+    monkeypatch.setattr(app, "_valid_search_ids", lambda: {"default", "other"})
     con = sqlite3.connect(app.DB_PATH)
     con.execute("INSERT INTO job_search_state (job_id, search_id, status, viability) "
                 "VALUES ('cs_stale', 'other', 'new', 'medium')")
@@ -194,7 +193,7 @@ def test_catchup_is_scoped_to_one_lens(sample_app_db, monkeypatch):
 
     assert _catchup(search="other").get_json() == {"updated": 1}
     assert _status("cs_stale", "other") == "bulkskipped"
-    assert _status("cs_stale", "__default__") == "new"       # the sibling lens is untouched
+    assert _status("cs_stale", "default") == "new"       # the sibling lens is untouched
 
 
 def test_catchup_refuses_the_combined_all_searches_view(sample_app_db, monkeypatch):
@@ -224,12 +223,12 @@ def test_bulkskipped_is_an_early_status():
 def test_transition_into_bulkskipped_clears_applied_at(sample_app_db):
     con = sqlite3.connect(app.DB_PATH)
     con.execute("UPDATE job_search_state SET status = 'applied', applied_at = '2026-07-01 09:00:00' "
-                "WHERE job_id = 'cs_stale' AND search_id = '__default__'")
+                "WHERE job_id = 'cs_stale' AND search_id = 'default'")
     con.commit(); con.close()
     app.app.test_client().post("/job/cs_stale/status", data={"status": "bulkskipped"})
     con = sqlite3.connect(app.DB_PATH)
     assert con.execute("SELECT applied_at FROM job_search_state WHERE job_id = 'cs_stale' "
-                       "AND search_id = '__default__'").fetchone()[0] is None
+                       "AND search_id = 'default'").fetchone()[0] is None
     con.close()
 
 
@@ -293,12 +292,8 @@ def test_reset_on_change_leaves_parked_and_acted_on_statuses_alone():
 
 # ── mirrored vocabularies ───────────────────────────────────────────────────
 
-def test_import_linkedin_statuses_match_app():
-    """import_linkedin duplicates the vocabulary to stay standalone (importing app would spin up
-    a Flask app), so it needs a drift lock like rescore_viability's — without one a real status is
-    silently rejected by --status, which is how 'deferred' went missing here."""
-    assert set(il.VALID_STATUSES) == set(app.STATUSES)
-
-
 def test_rescore_statuses_match_app():
+    """rescore_viability duplicates the vocabulary to stay standalone (importing app would spin
+    up a Flask app), so it needs a drift lock — without one a real status is silently rejected
+    by --status, which is how 'deferred' once went missing from the sibling importer."""
     assert set(rv.VALID_STATUSES) == set(app.STATUSES)

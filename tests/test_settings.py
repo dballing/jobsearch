@@ -83,16 +83,20 @@ def _path_b(tmp_path, *, secrets=True) -> Path:
     return canonical
 
 
-def _path_a(tmp_path) -> Path:
-    """A single-file Path A config — everything inline, no [[searches]]."""
+def _single_lens(tmp_path, *, lens: str = '[viability]\nenabled = true\n'
+                                           'prompt = "I am a sysadmin."\n') -> Path:
+    """A one-search install — still two files, which is the whole point of the layout: the
+    single-search case is the multi-search case with one entry, not a separate shape."""
+    (tmp_path / "searches").mkdir(exist_ok=True)
+    (tmp_path / "searches" / "solo.toml").write_text(lens, encoding="utf-8")
     p = tmp_path / "config.toml"
     p.write_text(
         "[basics]\n"
         f'api_token = "{FAKE_APIFY}"\n'
         f'db_path = "{tmp_path / "jobs.db"}"\nuploads_dir = "{tmp_path / "up"}"\n\n'
-        "[viability]\n"
-        "enabled = true\n"
-        'prompt = "I am a sysadmin."\n',
+        "[[searches]]\n"
+        'search_id = "solo"\nsearch_name = "My job search"\n'
+        'search_config_file = "searches/solo.toml"\n',
         encoding="utf-8")
     return p
 
@@ -308,15 +312,18 @@ def test_raw_canonical_keeps_basics_nested(tmp_path):
     assert "api_token" in cfg.shared                 # flattened there
 
 
-def test_path_a_search_owns_the_canonical_file(tmp_path):
-    """In Path A the one search declares everything, so `own` is the canonical file itself —
-    which keeps the settings page's lookup uniform across both shapes."""
-    p = _path_a(tmp_path)
+def test_a_lone_search_still_owns_its_own_file(tmp_path):
+    """A one-search install is not a special case: `path` is the lens file (never the system
+    config) and `own` carries no inherited system stanzas. That uniformity is what lets the
+    settings page — and, later, an editor — answer "which file does this setting live in?"
+    without branching on how many searches there are."""
+    p = _single_lens(tmp_path)
     cfg = load_config(p)
     lens = cfg.default_search()
-    assert lens.path == p
+    assert lens.path == p.parent / "searches" / "solo.toml"
     assert lens.own["viability"]["prompt"] == "I am a sysadmin."
-    assert "basics" in lens.own                      # nested, as written
+    assert "basics" not in lens.own                  # inherited, not declared here
+    assert lens.config["api_token"] == FAKE_APIFY    # but still EFFECTIVE for this search
 
 
 def test_own_keeps_the_prompt_the_user_wrote_not_the_resume_composed_one(tmp_path):
@@ -397,17 +404,22 @@ def test_renders_for_a_multi_search_config(tmp_path, monkeypatch):
 
 
 def test_renders_for_a_single_search_config(tmp_path, monkeypatch):
-    _arm(monkeypatch, _path_a(tmp_path))
+    _arm(monkeypatch, _single_lens(tmp_path))
     resp = app.app.test_client().get("/settings")
     assert resp.status_code == 200
     assert "I am a sysadmin." in resp.get_data(as_text=True)
 
 
 def test_renders_for_a_nearly_empty_config(tmp_path, monkeypatch):
-    """The shape a first-time user starts with. It is the one most likely to hit a None, and
-    the one where a 500 would be hardest for them to interpret."""
+    """The shape a first-time user starts with — a db path and one empty lens, which is what
+    `--splitlenses` (or a future wizard) leaves behind. It is the shape most likely to hit a
+    None, and the one where a 500 would be hardest for them to interpret."""
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "solo.toml").write_text("", encoding="utf-8")
     p = tmp_path / "config.toml"
-    p.write_text(f'[basics]\ndb_path = "{tmp_path / "jobs.db"}"\n', encoding="utf-8")
+    p.write_text(f'[basics]\ndb_path = "{tmp_path / "jobs.db"}"\n'
+                 '[[searches]]\nsearch_id = "solo"\n'
+                 'search_config_file = "searches/solo.toml"\n', encoding="utf-8")
     _arm(monkeypatch, p)
     resp = app.app.test_client().get("/settings")
     assert resp.status_code == 200

@@ -78,18 +78,32 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Create `config.toml`
+### 3. Create the config files
+
+There are two: `config.toml` says how the *system* works, and one file per job search says
+what *that search* is looking for.
 
 ```bash
 cp config.toml.example config.toml
+mkdir -p searches && cp search.toml.example searches/dc.toml
 ```
 
-Minimal working config:
+Minimal `config.toml`:
 
 ```toml
+[basics]
 api_token = "apify_api_xxxxxxxxxxxxxxxxxxxx"
 username  = "your-apify-username"
 
+[[searches]]
+search_id          = "dc"
+search_name        = "DC / DMV roles"
+search_config_file = "searches/dc.toml"
+```
+
+Minimal `searches/dc.toml`:
+
+```toml
 [labels]
 dc = "DC/DMV"
 
@@ -98,7 +112,13 @@ name  = "my-job-search-dc-dmv"
 label = "dc"
 ```
 
-→ See **[Configuration reference](docs/configuration.md)** for all available options.
+Add as many `[[searches]]` entries as you have distinct searches; each is scored under its own
+criteria and the UI switches between them.
+
+→ See **[Configuration reference](docs/configuration.md)** for all available options. Upgrading
+an older install whose `config.toml` holds everything in one file? Run
+`./ingest.sh --splitlenses <search_id>` — it splits the files and carries your existing jobs
+and their statuses over.
 
 ### 4. Run the first ingestion
 
@@ -131,7 +151,7 @@ The `&& …/rescore_viability.sh` chained onto the end is what AI-scores newly i
 
 ## Documentation
 
-- **[Configuration reference](docs/configuration.md)** — all `config.toml` keys, tasks, labels, viability config, auto-ghost, generic tasks with per-schedule labels
+- **[Configuration reference](docs/configuration.md)** — both config files, tasks, labels, viability config, auto-ghost, generic tasks with per-schedule labels
 - **[Features](docs/features.md)** — web UI, grouping (matched-jobs & employer), status reference, fuzzy dedup, manual linking, viability scoring, auto-skip, importing existing applications, known limitations
 
 ---
@@ -164,12 +184,13 @@ jobsearch/
 │       └── report_weekly.html   # printable weekly job-hunt-contact report
 ├── tools/                   # occasional one-offs, each with its own venv wrapper
 │   ├── compare_scoring.py/.sh  # before/after scoring-stability check (run before a prompt edit)
-│   ├── import_linkedin.py/.sh  # one-off import of jobs by LinkedIn URL/ID
 │   ├── reprice.py/.sh          # recompute historical ledger costs from the pricing timeline
 │   ├── preview_resume.sh       # print a resume exactly as the scorer will see it
 │   └── make_screenshot.sh      # regenerate docs/screenshot.png from the mock golden (headless Chrome)
-├── config.toml              # your local config (gitignored)
-├── config.toml.example      # template
+├── config.toml              # your local system config (gitignored)
+├── config.toml.example      # template for it
+├── search.toml.example      # template for a per-search file (searches/ is gitignored)
+├── searches/                # one file per job search (gitignored)
 ├── requirements.txt         # Python dependencies
 ├── jobs.db                  # SQLite database (gitignored)
 ├── uploads/                 # attachment files under UUID names (gitignored)

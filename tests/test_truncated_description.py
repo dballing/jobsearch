@@ -118,7 +118,7 @@ def test_backfill_flags_only_truncated_careersite_rows(jobs_db):
 # ── ingest round-trip: flag persists on insert and clears on a fuller re-ingest ──
 def test_ingest_persists_and_clears_truncated_flag(jobs_db):
     item = _careersite_item("Short teaser.")
-    ingest.ingest(jobs_db, [item], "lbl", actor_type="careersite", formatter=None)
+    ingest.ingest(jobs_db, [item], "lbl", actor_type="careersite", formatter=None, search_id="default")
     stored = jobs_db.execute(
         "SELECT description_truncated, status FROM jobs WHERE job_id = 'cs_12345'"
     ).fetchone()
@@ -127,7 +127,7 @@ def test_ingest_persists_and_clears_truncated_flag(jobs_db):
 
     # The same posting later comes back with the full body — the flag must clear.
     full = _careersite_item(_LONG)
-    ingest.ingest(jobs_db, [full], "lbl", actor_type="careersite", formatter=None)
+    ingest.ingest(jobs_db, [full], "lbl", actor_type="careersite", formatter=None, search_id="default")
     assert jobs_db.execute(
         "SELECT description_truncated FROM jobs WHERE job_id = 'cs_12345'"
     ).fetchone()["description_truncated"] == 0

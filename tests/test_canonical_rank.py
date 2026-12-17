@@ -77,11 +77,14 @@ def _db():
     return db
 
 
+SID = "default"   # the suite's ambient lens; see conftest.TEST_SEARCH_ID
+
+
 def _ingest(db, *orgs, start=1001, **kw):
     for jid, org in enumerate(orgs, start=start):
         ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None,
                       aggregator_names=AGGS, reject_set=REJECTS, reject_domain_set=DOMAINS,
-                      **kw)
+                      search_id=kw.pop("search_id", SID), **kw)
 
 
 def _group(db):
@@ -147,7 +150,7 @@ def test_a_manually_promoted_root_is_never_displaced():
     ingest.promote_to_canonical  # the manual path writes "promoted_canonical"
     ingest.append_history(db, "cs_1001",
                           {"ts": "2026-12-16T00:00:00Z", "event": "promoted_canonical",
-                           "from_canonical": "x"}, "__default__")
+                           "from_canonical": "x"}, "default")
     db.commit()
     _ingest(db, "OpenAI", start=1002)
     g = _group(db)
@@ -184,10 +187,12 @@ def test_takeover_is_counted_in_the_run_summary():
     db = _db()
     ingest.ingest(db, [_item(1001, "Remote Hunter")], "t", actor_type="careersite",
                   formatter=None, aggregator_names=AGGS, reject_set=REJECTS,
-                  reject_domain_set=DOMAINS)
+                  reject_domain_set=DOMAINS,
+                  search_id=SID)
     res = ingest.ingest(db, [_item(1002, "OpenAI")], "t", actor_type="careersite",
                         formatter=None, aggregator_names=AGGS, reject_set=REJECTS,
-                        reject_domain_set=DOMAINS)
+                        reject_domain_set=DOMAINS,
+                  search_id=SID)
     assert res["canonical_takeovers"] == 1
     db.close()
 
@@ -198,7 +203,7 @@ def test_the_builtin_job_boards_rank_without_being_configured():
     what makes this protect an installation that never wrote an [[aggregators]] block."""
     db = _db()
     for jid, org in ((1001, "Remote Hunter"), (1002, "OpenAI")):
-        ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None)
+        ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None, search_id=SID)
     g = _group(db)
     assert g["cs_1002"][2] is None, "the real employer should still take the root"
     assert g["cs_1001"][1] == "OpenAI", "and the demoted board still gets unmasked"
@@ -211,7 +216,7 @@ def test_an_unknown_board_is_indistinguishable_from_an_employer():
     name -- the pre-existing behaviour this feature only narrows."""
     db = _db()
     for jid, org in ((1001, "Obscure Reposter LLC"), (1002, "OpenAI")):
-        ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None)
+        ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None, search_id=SID)
     g = _group(db)
     assert g["cs_1001"][2] is None
     assert g["cs_1002"][1] == "Obscure Reposter LLC"
@@ -227,7 +232,8 @@ def test_a_posting_already_stored_takes_over_when_it_later_joins():
     db = _db()
     for jid, org in ((1001, "Remote Hunter"), (1002, "OpenAI")):
         ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None,
-                      fuzzy_dedup=False)
+                      fuzzy_dedup=False,
+                  search_id=SID)
     assert all(v[2] is None for v in _group(db).values()), "precondition: two unlinked roots"
     _ingest(db, "OpenAI", start=1002)
     g = _group(db)
@@ -241,7 +247,8 @@ def test_the_relink_takeover_also_unmasks_the_demoted_root():
     db = _db()
     for jid, org in ((1001, "Remote Hunter"), (1002, "OpenAI")):
         ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None,
-                      fuzzy_dedup=False)
+                      fuzzy_dedup=False,
+                  search_id=SID)
     _ingest(db, "OpenAI", start=1002)
     assert _group(db)["cs_1001"][1] == "OpenAI"
     db.close()
@@ -252,7 +259,8 @@ def test_the_relink_path_leaves_an_ordinary_join_alone():
     db = _db()
     for jid, org in ((1001, "OpenAI"), (1002, "Remote Hunter")):
         ingest.ingest(db, [_item(jid, org)], "t", actor_type="careersite", formatter=None,
-                      fuzzy_dedup=False)
+                      fuzzy_dedup=False,
+                  search_id=SID)
     _ingest(db, "Remote Hunter", start=1002)
     g = _group(db)
     assert g["cs_1001"][2] is None, "the real employer keeps the root"
@@ -279,7 +287,7 @@ def test_find_canonical_does_not_offer_the_job_itself():
     db = _db()
     _ingest(db, "OpenAI", "OpenAI Inc")
     matches = ingest.find_canonical(db, "cs_1001", "Staff Engineer", "OpenAI", DESC, 0.9,
-                                    search_id="__default__")
+                                    search_id="default")
     assert "cs_1001" not in [m["job_id"] for m in matches]
     db.close()
 

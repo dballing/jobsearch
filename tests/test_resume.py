@@ -188,48 +188,37 @@ def _cfg(path, text):
     return path
 
 
-def test_config_folds_resume_into_prompt_and_hash(tmp_path):
+def test_config_folds_resume_into_prompt_and_hash(tmp_path, lens_config):
     from config import load_config
     from viability import scoring_hash_for_config
     _cfg(tmp_path / "resume.md", "# Derek\n30 years infrastructure/TPM experience\n")
-    p = _cfg(tmp_path / "config.toml", """
-[basics]
-db_path = "jobs.db"
-
-[ai]
-model = "claude-haiku-4-5"
-
-[viability]
-enabled = true
-prompt = "base candidate profile"
-resume_file = "resume.md"
-""")
+    # resume_file resolves against the file that declares [viability] — the SEARCH file — so
+    # a resume kept beside the canonical config is reached with "../".
+    p = lens_config('[basics]\ndb_path = "jobs.db"\n\n[ai]\nmodel = "claude-haiku-4-5"\n',
+                    '[viability]\nenabled = true\nprompt = "base candidate profile"\n'
+                    'resume_file = "../resume.md"\n')
     cfg = load_config(p)
     vprompt = cfg.default_search().config["viability"]["prompt"]
     assert vprompt.startswith("base candidate profile")
     assert "30 years infrastructure/TPM experience" in vprompt
     assert "application_competitiveness" in vprompt
-    # The resume path is registered for mtime-based reload.
-    assert (tmp_path / "resume.md") in cfg.source_files
+    # The resume path is registered for mtime-based reload. Compared resolved: the path is
+    # stored as written ("searches/../resume.md"), which stats fine but isn't == the direct
+    # form.
+    assert (tmp_path / "resume.md").resolve() in {f.resolve() for f in cfg.source_files}
 
     # A config with the resume must hash differently from the same config without it.
-    p2 = _cfg(tmp_path / "noresume.toml", """
-[basics]
-db_path = "jobs.db"
-
-[ai]
-model = "claude-haiku-4-5"
-
-[viability]
-enabled = true
-prompt = "base candidate profile"
-""")
+    _cfg(tmp_path / "searches" / "nores.toml",
+         '[viability]\nenabled = true\nprompt = "base candidate profile"\n')
+    p2 = _cfg(tmp_path / "noresume.toml",
+              '[basics]\ndb_path = "jobs.db"\n\n[ai]\nmodel = "claude-haiku-4-5"\n\n'
+              '[[searches]]\nsearch_id = "nores"\nsearch_config_file = "searches/nores.toml"\n')
     cfg2 = load_config(p2)
     assert (scoring_hash_for_config(cfg.default_search().config)
             != scoring_hash_for_config(cfg2.default_search().config))
 
 
-def test_editing_resume_content_changes_scoring_hash(tmp_path):
+def test_editing_resume_content_changes_scoring_hash(tmp_path, lens_config):
     """Editing the resume must mark existing scores stale. Because the resume TEXT is folded into
     the viability prompt (which scoring_hash_for_config hashes), a content change flows straight
     into the staleness hash — no separate file-hash needed, and it's content-based, so a rename or
@@ -237,18 +226,9 @@ def test_editing_resume_content_changes_scoring_hash(tmp_path):
     from config import load_config
     from viability import scoring_hash_for_config
     resume = _cfg(tmp_path / "resume.md", "30 years infrastructure/TPM experience")
-    p = _cfg(tmp_path / "config.toml", """
-[basics]
-db_path = "jobs.db"
-
-[ai]
-model = "claude-haiku-4-5"
-
-[viability]
-enabled = true
-prompt = "profile"
-resume_file = "resume.md"
-""")
+    p = lens_config('[basics]\ndb_path = "jobs.db"\n\n[ai]\nmodel = "claude-haiku-4-5"\n',
+                    '[viability]\nenabled = true\nprompt = "profile"\n'
+                    'resume_file = "../resume.md"\n')
     h_before = scoring_hash_for_config(load_config(p).default_search().config)
     # Edit the resume body; the composed prompt (hence the hash) must change.
     resume.write_text("30 years infrastructure/TPM experience, now AWS-certified", encoding="utf-8")
@@ -256,16 +236,10 @@ resume_file = "resume.md"
     assert h_before != h_after
 
 
-def test_config_missing_resume_file_errors(tmp_path):
+def test_config_missing_resume_file_errors(tmp_path, lens_config):
     from config import ConfigError, load_config
-    p = _cfg(tmp_path / "config.toml", """
-[basics]
-db_path = "jobs.db"
-
-[viability]
-prompt = "profile"
-resume_file = "does-not-exist.md"
-""")
+    p = lens_config('[basics]\ndb_path = "jobs.db"\n',
+                    '[viability]\nprompt = "profile"\nresume_file = "does-not-exist.md"\n')
     with pytest.raises(ConfigError, match="resume_file not found"):
         load_config(p)
 

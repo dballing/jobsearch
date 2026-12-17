@@ -16,13 +16,17 @@ def _run_main_with_task_fetch_raising(exc, tmp_path, monkeypatch, capsys):
     """Drive ingest.main() (dry-run, so no write lock/DB mutation) with a single configured
     task whose run-fetch raises `exc`, and return captured (stdout, stderr)."""
     cfg = tmp_path / "config.toml"
+    # [[tasks]] is a per-search stanza, so it lives in the lens file and the canonical
+    # carries the manifest pointing at it.
+    (tmp_path / "searches").mkdir(exist_ok=True)
+    (tmp_path / "searches" / "default.toml").write_text(
+        '[[tasks]]\nname = "derek-career-site-generic"\nlabel = "test"\n')
     cfg.write_text(
         'api_token = "x"\n'
         'username = "u"\n'
         f'db_path = "{tmp_path / "jobs.db"}"\n'
-        "[[tasks]]\n"
-        'name = "derek-career-site-generic"\n'
-        'label = "test"\n'
+        '\n[[searches]]\nsearch_id = "default"\n'
+        'search_config_file = "searches/default.toml"\n'
     )
     # The first (and, because it raises, only) network call the loop makes per task.
     def _boom(*a, **k):

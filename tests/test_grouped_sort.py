@@ -4,13 +4,13 @@ matches the displayed representative title. Falls back to the group aggregate on
 root is filtered out of the view. Exercises the real GROUPED_HEADERS SQL against a DB."""
 import app
 
-_SID = "__default__"
+_SID = "default"
 
 
 def _insert(db, job_id, title, canonical_id=None, status="new",
             first_seen="2026-01-01 00:00:00", company="Co",
             salary_min=None, salary_max=None):
-    # Shared posting fields on jobs (feed salary stays here); per-lens status on the __default__
+    # Shared posting fields on jobs (feed salary stays here); per-lens status on the default
     # state row (status now lives in job_search_state — see the multi-search refactor).
     db.execute(
         "INSERT INTO jobs (job_id, title, company, canonical_id, first_seen, "
