@@ -181,6 +181,30 @@ CREATE INDEX IF NOT EXISTS idx_jss_search ON job_search_state(search_id, status)
 DEFAULT_SEARCH_ID = "__default__"
 
 
+def inert_task_warnings(task: dict) -> tuple[str, ...]:
+    """Settings on this ``[[tasks]]`` entry that are configured but cannot do anything.
+
+    A key that silently does nothing is worse than a rejected one: it reads as working, and
+    the only way to find out otherwise is to go looking at the actor's payload. So far there
+    is exactly one such pairing, and it is a plausible mistake rather than a contrived
+    one — ``exclude_ats_duplicates`` exists *because* people run a LinkedIn feed and a
+    career-site feed over the same geography, so "set it on both halves of the pair" is the
+    obvious reading. It skips LinkedIn items the LinkedIn actor flagged as reposts of an ATS
+    posting; the career-site actor emits no such flag (measured: 0 of 4000 items carry the
+    key at all), so on that half the condition can never fire.
+
+    Pure, and returns messages rather than printing them, so the rule is unit-testable and
+    the caller decides where they go.
+    """
+    out = []
+    if task.get("exclude_ats_duplicates") and task.get("actor") == "careersite":
+        out.append(
+            "exclude_ats_duplicates is set on a careersite task, where it does nothing — "
+            "the 'ats_duplicate' flag it reads is emitted only by the linkedin actor. "
+            "Set it on the LinkedIn half of the pair (or drop it here).")
+    return tuple(out)
+
+
 def state_key(search_id: str, task_name: str) -> str:
     """Run-tracking key for ingest_state/ingest_history. The default search keys tasks bare
     (preserving single-search history labels exactly); named searches namespace as
@@ -2351,6 +2375,11 @@ def main() -> None:
         # Name the owning search: with a shared Apify task, otherwise-identical lines are ambiguous.
         print(f"[{search_name}] Fetching runs for '{task_name}' "
               f"({label_desc}, actor: {actor_type}{sched_desc}) ...")
+        # Same stance as warn_effort_ignored: a deliberately-configured setting that is being
+        # thrown away says so on stderr, every run. Not fatal — it changes no behaviour, and
+        # failing a 1am cron ingest over a harmless key would be the worse trade.
+        for note in inert_task_warnings(task):
+            print(f"  NOTE: {note}", file=sys.stderr)
         try:
             all_runs = fetch_task_runs(username, task_name, api_token)
             # Rename-proof: selection is keyed on run_id within this search, not the task

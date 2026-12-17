@@ -479,7 +479,10 @@
           </td>
           <td class="small">
             {% if t.get('exclude_ats_duplicates') %}
-            <div>skips LinkedIn reposts of career-site jobs</div>{% endif %}
+            <div>skips LinkedIn reposts of career-site jobs
+              {% if t.get('actor') == 'careersite' %}
+              <span class="text-warning">— no effect on a career-sites feed</span>{% endif %}
+            </div>{% endif %}
             {% if 'reset_on_change' in t %}
             <div>changed postings {{ 'reopen' if t['reset_on_change'] else 'stay put' }}
               <span class="text-muted">(overrides the global)</span></div>{% endif %}
