@@ -199,3 +199,29 @@ def test_a_lens_reports_only_what_its_own_file_declares():
                  "viability": {"auto_skip": False, "auto_skip_confidence": "medium"}}
     assert inert.search_settings(effective, {"viability": {"auto_skip": False}}) == {}
     assert set(inert.search_settings(effective, effective)) == {"viability.auto_skip_confidence"}
+
+
+def test_the_shipped_file_may_pre_set_options_behind_an_off_switch(tmp_path):
+    """`enabler = false` plus a ready-made value for what it enables is the RIGHT shape for
+    config.toml.DEFAULT -- it is how turning a feature on gives you a sensible setting
+    instead of a blank. Two of the three gates ship that way today (auto_ghost off with
+    auto_ghost_days = 180 waiting, tidying off with effort = "low" waiting).
+
+    So an empty user config must produce no notices at all, whatever the shipped file
+    pre-sets. This is the invariant behind the declared/effective split rather than a
+    restatement of it: the split is the mechanism, and this is the thing it must buy. Were
+    it ever lost, a fresh install would open the settings page to "does nothing" badges on
+    settings it had never touched, which reads as a broken install.
+    """
+    shipped = cfg_module.load_shipped_defaults(_REPO)
+    effective = cfg_module.overlay_defaults(
+        cfg_module._flatten_basics(shipped, tmp_path / "config.toml"), {})
+    assert inert.shared_settings(effective, {}) == {}
+
+
+def test_turning_the_switch_on_keeps_the_pre_set_value_live():
+    """The other half of the promise: the value waiting behind the gate is a real one, not a
+    placeholder -- flipping the enabler must not then need a second edit."""
+    effective = {"descriptions": {"use_ai_on_descriptions": True, "effort": "low"}}
+    assert inert.shared_settings(effective, effective) == {}
+    assert effective["descriptions"]["effort"] == "low"

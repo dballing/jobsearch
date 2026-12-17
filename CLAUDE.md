@@ -59,6 +59,13 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
     (commented out, with the cascade explained, if it genuinely has no default — silence
     would read as "this key doesn't exist"). The four per-lens fields still carry theirs in
     code; closing that seam waits on the new-search wizard's starter template.
+  - **A gated key still ships its default, even when the gate ships off.**
+    `use_ai_on_descriptions = false` sits next to a live `effort = "low"`, and
+    `auto_ghost = false` next to `auto_ghost_days = 180`, on purpose: turning a feature on
+    should give you a sensible setting, not a blank to fill in. This is safe precisely
+    because `inert.py` tests membership against the DECLARED file — a fresh install sees no
+    "does nothing" badges for pairs it never wrote, and
+    `test_the_shipped_file_may_pre_set_options_behind_an_off_switch` pins that.
   - **The handful of function-signature defaults that remain in code are deliberate**
     (`ai_config.DEFAULT_MODEL` / `DEFAULT_EFFORT`, `viability._TITLE_WORD_GATE`): they answer
     "what does this function do if you tell it nothing", which only tests ask, and keeping
