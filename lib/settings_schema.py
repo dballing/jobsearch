@@ -314,6 +314,30 @@ SECTIONS: tuple[Section, ...] = (
 )
 
 
+# ── [[tasks]] rendering ───────────────────────────────────────────────────────────────────
+# A feed's keys are collection members, not catalogued Fields, so nothing drift-locks the
+# settings page against them — which is how `label_from_input`, `exclude_ats_duplicates` and
+# `reset_on_change` all ended up configured-but-invisible, readable only in the raw TOML at
+# the bottom of the tab. The table names the keys it renders specially here, and anything it
+# has never heard of is listed verbatim rather than dropped: a page whose whole purpose is
+# "show me what's configured" must not silently omit a line of the file. That also surfaces a
+# MISTYPED key, which is otherwise indistinguishable from one that isn't doing anything.
+TASK_RENDERED_KEYS: frozenset[str] = frozenset({
+    "name", "actor", "label", "label_from_input", "schedule_name",
+    "exclude_ats_duplicates", "reset_on_change", "fuzzy_dedup", "display",
+})
+
+
+def extra_task_keys(task: dict) -> tuple[tuple[str, object], ...]:
+    """Key/value pairs of a ``[[tasks]]`` entry that the feeds table has no column for.
+
+    Sorted for a stable render. Pure, so the "nothing is dropped" promise is testable without
+    going near the template.
+    """
+    return tuple(sorted((k, v) for k, v in (task or {}).items()
+                        if k not in TASK_RENDERED_KEYS))
+
+
 # ── Secrets ───────────────────────────────────────────────────────────────────────────────
 # Derived from the catalog rather than listed twice: a new `kind="secret"` field is masked
 # everywhere automatically, and nothing can be marked secret in one place and plain in

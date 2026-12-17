@@ -51,6 +51,11 @@ from viability import (
 CURRENCY_CHOICES = list(CURRENCY_SYMBOLS.keys())
 
 app = Flask(__name__)
+# The feeds table on the settings page lists any [[tasks]] key it has no column for, so a
+# setting in the file can never be silently absent from the page. Exposed as a filter rather
+# than precomputed per row, which would mean threading a parallel structure through the view
+# just to answer "what else is in this table?".
+app.jinja_env.filters["extra_task_keys"] = settings_schema.extra_task_keys
 PER_PAGE = 25                                  # default page size
 PER_PAGE_OPTIONS = ["25", "50", "100", "200", "all"]  # user-selectable page sizes
 

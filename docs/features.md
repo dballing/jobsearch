@@ -323,7 +323,13 @@ What it covers:
   paperwork, these are two real decisions about how your jobs get judged.
 - **One tab per search** — its internal id (with a warning never to rename it), what it's
   looking for (the candidate and location prompts as *you* wrote them, not with your resume
-  folded in), its reject lists, its feeds, its label names, and its file as raw text.
+  folded in), its reject lists, its feeds, its label names, and its file as raw text. The
+  feeds table shows every key of each `[[tasks]]` entry: where the label comes from (a static
+  one, or the run-input field it's read from, with the static value shown as the fallback it
+  actually is), which schedules it accepts runs from, and any per-feed override of a global
+  setting. A key the table has no column for is listed verbatim rather than dropped — so a
+  setting can't be in the file and absent from the page, and a mistyped key shows up instead
+  of looking like nothing at all.
 - **Employer name corrections**, in the `config.toml` tab — which feed spelling maps to which
   stored name. This one is plain data you own: the app adds to it every time you rename an
   employer in the jobs list.

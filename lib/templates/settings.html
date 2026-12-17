@@ -454,22 +454,47 @@
     </p>
     {% if lens.tasks %}
     <table class="table table-sm align-middle">
-      <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th></tr></thead>
+      <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th>
+                 <th>Overrides</th></tr></thead>
       <tbody>
         {% for t in lens.tasks %}
         <tr>
           <td class="font-monospace small">{{ t.get('name', '—') }}</td>
           <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
           <td class="small">
-            {% if t.get('label') %}<span class="badge bg-secondary">{{ t['label'] }}</span>
-            {% elif t.get('label_from_input') %}<span class="text-muted">from the run’s input</span>
-            {% else %}—{% endif %}
+            {% if t.get('label_from_input') %}
+              from the run’s input, field
+              <code>{{ t['label_from_input'] }}</code>
+              {% if t.get('label') %}<br><span class="text-muted">falls back to
+                <span class="badge bg-secondary fw-normal">{{ t['label'] }}</span>
+                when that field is missing</span>{% endif %}
+            {% elif t.get('label') %}<span class="badge bg-secondary">{{ t['label'] }}</span>
+            {% else %}<span class="text-warning">none — this feed can’t be labelled</span>{% endif %}
           </td>
           <td class="small">
             {% set sched = t.get('schedule_name') %}
             {% if sched is string %}{{ sched }}
             {% elif sched %}{{ sched | join(', ') }}
             {% else %}<span class="text-muted">any</span>{% endif %}
+          </td>
+          <td class="small">
+            {% if t.get('exclude_ats_duplicates') %}
+            <div>skips LinkedIn reposts of career-site jobs</div>{% endif %}
+            {% if 'reset_on_change' in t %}
+            <div>changed postings {{ 'reopen' if t['reset_on_change'] else 'stay put' }}
+              <span class="text-muted">(overrides the global)</span></div>{% endif %}
+            {% if 'fuzzy_dedup' in t %}
+            <div>near-duplicate grouping {{ 'on' if t['fuzzy_dedup'] else 'off' }}
+              <span class="text-muted">(overrides the global)</span></div>{% endif %}
+            {% if t.get('display') %}
+            <div>label shown as “{{ t['display'] }}”
+              <span class="text-muted">(legacy — prefer [labels])</span></div>{% endif %}
+            {% set extras = t | extra_task_keys %}
+            {% for k, v in extras %}
+            <div><code>{{ k }}</code> = <code>{{ v }}</code></div>{% endfor %}
+            {% if not (t.get('exclude_ats_duplicates') or 'reset_on_change' in t
+                       or 'fuzzy_dedup' in t or t.get('display') or extras) %}
+            <span class="text-muted">—</span>{% endif %}
           </td>
         </tr>
         {% endfor %}

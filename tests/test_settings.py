@@ -840,3 +840,43 @@ def test_an_all_advanced_section_has_nothing_left_to_fold():
     for sec in ss.SECTIONS:
         if sec.advanced:
             assert all(f.advanced for f in sec.fields()), sec.key
+
+
+# ── [[tasks]]: nothing in the file may go unrendered ──────────────────────────
+
+def test_an_unknown_task_key_is_surfaced_rather_than_dropped():
+    """A feed's keys are collection members, not catalogued Fields, so no drift lock protects
+    them — which is exactly how label_from_input, exclude_ats_duplicates and reset_on_change
+    ended up configured-but-invisible, readable only in the raw TOML dump. Anything the table
+    has no column for gets listed verbatim instead."""
+    extras = ss.extra_task_keys({"name": "t", "actor": "linkedin",
+                                 "some_future_key": 7, "another": "x"})
+    assert extras == (("another", "x"), ("some_future_key", 7))
+
+
+def test_a_mistyped_task_key_shows_up():
+    """The practical payoff: a typo'd key does nothing at ingest, and before this it also
+    looked like nothing on the page — indistinguishable from a key doing its job."""
+    assert ss.extra_task_keys({"name": "t", "lable": "oops"}) == (("lable", "oops"),)
+
+
+def test_a_fully_known_task_has_no_leftovers():
+    task = {k: "v" for k in ss.TASK_RENDERED_KEYS}
+    assert ss.extra_task_keys(task) == ()
+
+
+def test_every_key_the_table_renders_is_a_known_task_key():
+    """TASK_RENDERED_KEYS is the table's claim about what it handles specially. If it claims a
+    key that isn't a real [[tasks]] key, that key is both unrendered-by-column and excluded
+    from the catch-all — invisible twice over, which is the bug this whole helper exists to
+    make impossible."""
+    assert ss.TASK_RENDERED_KEYS <= ss.COLLECTION_MEMBER_KEYS
+
+
+def test_the_real_configs_feeds_are_fully_rendered():
+    """End-to-end over the shipped examples: no feed in a tracked example carries a key the
+    page would quietly swallow."""
+    import tomllib
+    raw = tomllib.loads(Path("search.toml.example").read_text())
+    for task in raw.get("tasks") or []:
+        assert ss.extra_task_keys(task) == (), task
