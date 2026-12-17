@@ -259,7 +259,16 @@
     {% endfor %}
 
     <div class="card mb-4">
-      <div class="card-header fw-semibold">Sites that hide the employer</div>
+      <div class="card-header fw-semibold d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <span>Sites that hide the employer</span>
+        {% if aggregators_file %}
+        <span class="badge fw-normal {{ 'text-bg-secondary' if aggregators_forked
+                                        else 'bg-body-tertiary border text-body-secondary' }}">
+          {{ 'Your own copy' if aggregators_forked else 'Shipped with the app' }} ·
+          <span class="font-monospace">{{ aggregators_file }}</span>
+        </span>
+        {% endif %}
+      </div>
       <div class="card-body">
         <p class="small text-muted">
           Some job boards repost other companies' jobs under their own name. Listing one here

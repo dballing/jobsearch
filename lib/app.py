@@ -94,7 +94,7 @@ def current_config() -> AppConfig:
 
 
 def _reload_if_stale() -> None:
-    """Reload _active_config if any source file's mtime changed. If the new config won't load
+    """Reload _active_config if any source file's mtime changed, or a watched-for file appeared. If the new config won't load
     (malformed/partially-written TOML, or a semantic ConfigError) keep the last-good config WITHOUT
     advancing _active_mtime, so the next request re-attempts and the fix goes live the moment the
     file parses again (no extra edit needed). An un-stat-able source file (momentarily gone
@@ -104,7 +104,11 @@ def _reload_if_stale() -> None:
         mtime = max((p.stat().st_mtime for p in _active_config.source_files), default=0.0)
     except OSError:
         return
-    if mtime == _active_mtime:
+    # A file APPEARING changes the config without changing any existing file's mtime — see
+    # AppConfig.absent_watch. Creating aggregators.toml replaces the whole board list, so a
+    # reload keyed only on timestamps would serve the shipped list indefinitely after a fork.
+    appeared = any(p.exists() for p in _active_config.absent_watch)
+    if mtime == _active_mtime and not appeared:
         return
     try:
         fresh = load_config(_config_path)

@@ -332,6 +332,13 @@ class AppConfig:
     # aggregators). The settings page says so out loud, because "forked" is a state you can
     # forget you are in — and being in it is why a board someone else can see is missing here.
     aggregators_path: "Path | None" = None
+    # Files that do NOT exist but whose APPEARANCE would change the config — today just the
+    # aggregator fork. mtime watching can't see this: creating a file changes no existing
+    # file's timestamp, so `--forkaggregators` followed by an edit would sit there doing
+    # nothing until some unrelated config file happened to be saved. A watch list of
+    # absences is the honest fix; the alternative (having the migrator touch config.toml to
+    # fake a change) hides the mechanism in the wrong place.
+    absent_watch: list = field(default_factory=list)
     # Untouched tomllib.load() of the canonical file, for the settings UI. `shared` has had
     # [basics] flattened up and (Path A) the resume folded into [viability].prompt; this is
     # what the file literally says, which is what a settings page must render and — later —
@@ -587,15 +594,18 @@ def load_config(path) -> AppConfig:
     # identical for every lens — but from their own file, not from this one.
     aggregators, agg_path = load_aggregators(path)
     # Watched for mtime changes like any other config file, so editing your fork takes effect
-    # on the next request. Only the file actually in use is watched: _reload_if_stale stats
-    # every entry, so naming one that doesn't exist would crash the reload instead.
+    # on the next request. Only the file actually in use goes in source_files (_reload_if_stale
+    # stats every entry, so naming an absent one would crash the reload); a fork that doesn't
+    # exist yet goes in absent_watch instead, so its creation is noticed too.
+    local_agg, _shipped_agg = aggregator_sources(path.parent)
+    absent_watch = [] if local_agg.exists() else [local_agg]
     if agg_path is not None:
         source_files.append(agg_path)
 
     return AppConfig(searches=searches, shared=shared, source_files=source_files,
                      aliases_path=path, label_names=_build_label_names(searches),
                      aggregators=aggregators, aggregators_path=agg_path,
-                     raw_canonical=canonical)
+                     absent_watch=absent_watch, raw_canonical=canonical)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────

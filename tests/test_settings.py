@@ -468,6 +468,22 @@ def test_the_page_shows_an_aggregators_extraction_patterns(tmp_path, monkeypatch
     assert ss.EXTRACT_FIELD_LABELS["work_arrangement_actual"] in html
 
 
+def test_creating_a_fork_takes_effect_without_a_restart(tmp_path, monkeypatch):
+    """The end-to-end version of absent_watch: fork while the app is running and the next
+    request serves YOUR list. Otherwise the app keeps serving the shipped boards and nothing
+    says why."""
+    canonical = _path_b(tmp_path)
+    (tmp_path / "aggregators.toml.DEFAULT").write_text('[[aggregators]]\nname = "Shipped"\n',
+                                                       encoding="utf-8")
+    _arm(monkeypatch, canonical)
+    client = app.app.test_client()
+    assert "Shipped" in client.get("/settings").get_data(as_text=True)
+    (tmp_path / "aggregators.toml").write_text('[[aggregators]]\nname = "Forked"\n',
+                                               encoding="utf-8")
+    html = client.get("/settings").get_data(as_text=True)
+    assert "Forked" in html and "Your own copy" in html
+
+
 def test_the_page_says_when_the_board_list_is_your_own_fork(tmp_path, monkeypatch):
     """Forking is a state you forget you are in, and it is the whole explanation for "why
     doesn't my install know about that board?" — so it has to be on the page, not deducible
@@ -479,6 +495,8 @@ def test_the_page_says_when_the_board_list_is_your_own_fork(tmp_path, monkeypatc
     html = app.app.test_client().get("/settings").get_data(as_text=True)
     assert "aggregators.toml" in html
     assert "boards added upstream" in html
+    # In the card header, so it's answerable without expanding the collapsed list.
+    assert "Your own copy" in html
 
 
 def test_the_page_says_when_the_board_list_is_the_shipped_one(tmp_path, monkeypatch):
@@ -489,6 +507,8 @@ def test_the_page_says_when_the_board_list_is_the_shipped_one(tmp_path, monkeypa
     html = app.app.test_client().get("/settings").get_data(as_text=True)
     assert "ships with the app" in html
     assert "aggregators.toml.DEFAULT" in html
+    assert "Shipped with the app" in html
+    assert "Your own copy" not in html
 
 
 def test_renders_for_a_single_search_config(tmp_path, monkeypatch):

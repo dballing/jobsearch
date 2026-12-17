@@ -98,6 +98,21 @@ def test_an_absent_file_is_not_watched(tmp_path):
     assert all(p.exists() for p in loaded.source_files)
 
 
+def test_a_fork_that_does_not_exist_yet_is_watched_for_its_appearance(tmp_path):
+    """mtime watching is blind to a file being CREATED — no existing file's timestamp moves.
+    Without this, `--forkaggregators` followed by an edit does nothing visible until some
+    unrelated config file happens to be saved."""
+    loaded = load_config(_install(tmp_path))
+    assert loaded.absent_watch == [tmp_path / AGGREGATORS_LOCAL]
+
+
+def test_an_existing_fork_is_not_in_the_absent_list(tmp_path):
+    """It's in source_files instead; being in both would make every request look stale."""
+    loaded = load_config(_install(tmp_path, local=SHIPPED))
+    assert loaded.absent_watch == []
+    assert tmp_path / AGGREGATORS_LOCAL in loaded.source_files
+
+
 def test_the_sources_sit_beside_the_config_not_beside_the_code(tmp_path):
     local, shipped = aggregator_sources(tmp_path)
     assert local.parent == shipped.parent == tmp_path
