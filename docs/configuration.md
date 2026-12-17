@@ -4,6 +4,19 @@ All configuration lives in `config.toml` (gitignored — never committed). Copy 
 
 **Live reload.** The running web app re-reads `config.toml` (and any per-search files) whenever you save an edit — changes take effect on the **next request**, no restart needed. This covers everything display- and scoring-related: search names, labels, viability prompts, feeds, aliases, AI settings. A half-saved or malformed file is ignored (the app keeps serving the last good config and picks up your fix automatically once it parses). **Two exceptions need a restart:** `db_path` and `uploads_dir` — they bind the running process to an open database and attachment directory that can't be swapped mid-flight. Edit one of those and the app shows a **sticky banner** telling you to restart; the banner clears itself once you do (or once you revert the value). Batch tools (`ingest.sh`, `rescore_viability.sh`) read the config fresh on every run, so reload doesn't apply to them.
 
+## Seeing your current configuration
+
+The web app's **gear icon** opens a read-only settings page showing everything below as
+labelled fields with plain-English help, plus each file's full text with credentials blanked
+out. It's the quickest way to check what the app actually believes without opening an editor.
+Editing there isn't built yet — the files remain the source of truth. See
+[Features → Settings page](features.md#settings-page).
+
+> **Adding a config key?** Add it to `lib/settings_schema.py`'s catalog in the same commit,
+> alongside the `config.toml.example` entry. `tests/test_settings.py` drift-locks the two
+> against each other: a setting that's in the example but not the catalog is invisible on the
+> settings page, and invisibly so.
+
 ## Top-level keys (`[basics]`)
 
 Shared, app/DB-wide settings live under a `[basics]` table. (An older layout put these bare at the top level — still accepted, with a deprecation warning; run `python ingest.py --fixbasics` to migrate an existing config in place, comments preserved.)

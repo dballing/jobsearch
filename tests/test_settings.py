@@ -1,0 +1,462 @@
+"""The read-only settings page: the field catalog, secret handling, and the loader fields
+that back it.
+
+Four things are pinned here, each for a different reason:
+
+  * **The catalog matches the shipped examples.** A setting nobody catalogued is invisible in
+    the GUI — and silently so, which is the worst failure mode for a page whose whole purpose
+    is "show me what's configured". Drift-locked in both directions, mirroring the
+    ``APPLICABLE_FIELDS`` / ``base.html`` precedent.
+  * **Credentials never reach the page.** The initial render carries only the masked form,
+    including inside the raw-TOML view; the plaintext exists solely behind the reveal
+    endpoint, whose allowlist is the catalog itself.
+  * **The loader's ``own`` / ``raw_canonical`` say what the FILE says.** Rendering
+    ``Search.config`` instead would show inherited globals as if the lens declared them, and
+    would show a viability prompt with the whole resume folded in — text that appears in no
+    file the user can edit.
+  * **The route survives the configs people actually have**, including the near-empty one a
+    first-time user starts with and a half-saved one mid-edit.
+
+Everything runs against throwaway configs on ``tmp_path``; the real ``config.toml`` is never
+read.
+"""
+import re
+from pathlib import Path
+
+import pytest
+
+import settings_schema as ss
+from config import load_config
+
+import app
+
+_ROOT = Path(__file__).resolve().parent.parent
+
+# Fabricated, never-valid credentials. Shaped like the real thing so the vendor-prefix branch
+# of mask_secret is exercised, but they are not keys and never were.
+FAKE_APIFY = "apify_api_0000000000000000DEADBEEF"
+FAKE_ANTHROPIC = "sk-ant-api03-0000000000000000CAFE"
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def _arm(monkeypatch, path):
+    """Point app's config globals at `path` and return the loaded AppConfig.
+
+    Mirrors tests/test_config_reload.py:_arm — _reload_if_stale reassigns these directly, so
+    monkeypatch is what restores the process's real startup config on teardown."""
+    cfg = load_config(path)
+    monkeypatch.setattr(app, "_config_path", path)
+    monkeypatch.setattr(app, "_active_config", cfg)
+    monkeypatch.setattr(app, "_active_mtime",
+                        max(p.stat().st_mtime for p in cfg.source_files))
+    return cfg
+
+
+def _path_b(tmp_path, *, secrets=True) -> Path:
+    """A two-file Path B config: canonical globals + one lens file."""
+    canonical = tmp_path / "config.toml"
+    canonical.write_text(
+        "[basics]\n"
+        + (f'api_token = "{FAKE_APIFY}"\n' if secrets else "")
+        + f'db_path = "{tmp_path / "jobs.db"}"\nuploads_dir = "{tmp_path / "up"}"\n'
+          "auto_ghost_days = 42\n\n"
+          "[ai]\n"
+        + (f'api_key = "{FAKE_ANTHROPIC}"  # inline comment\n' if secrets else "")
+        + 'model = "claude-haiku-5-5"\n\n'
+          "[company_aliases]\n"
+          '"Globex Corp" = "Globex"\n\n'
+          "[[searches]]\n"
+          'search_id = "tpm"\nsearch_name = "TPM roles"\n'
+          'search_config_file = "tpm.toml"\n',
+        encoding="utf-8")
+    (tmp_path / "tpm.toml").write_text(
+        "[viability]\n"
+        "enabled = true\n"
+        'prompt = "I am a technical program manager."\n'
+        'reject_companies = ["Initech", "Globex"]\n\n'
+        "[labels]\n"
+        'dc = "DC Metro"\n\n'
+        "[[tasks]]\n"
+        'name = "tpm-linkedin"\nlabel = "dc"\n',
+        encoding="utf-8")
+    return canonical
+
+
+def _path_a(tmp_path) -> Path:
+    """A single-file Path A config — everything inline, no [[searches]]."""
+    p = tmp_path / "config.toml"
+    p.write_text(
+        "[basics]\n"
+        f'api_token = "{FAKE_APIFY}"\n'
+        f'db_path = "{tmp_path / "jobs.db"}"\nuploads_dir = "{tmp_path / "up"}"\n\n'
+        "[viability]\n"
+        "enabled = true\n"
+        'prompt = "I am a sysadmin."\n',
+        encoding="utf-8")
+    return p
+
+
+# ── 1. Catalog drift lock against the shipped examples ────────────────────────
+
+# A TOML assignment, as the examples write them — including the commented-out ones, which is
+# how most optional settings are documented. The RHS must look like a TOML VALUE (quoted,
+# numeric, boolean or array), which is what separates a real example line from English prose
+# that happens to contain an equals sign: config.toml.example line 39 reads
+# "# status=autoskipped WITHOUT an AI call", and `autoskipped` is not a TOML value.
+_ASSIGNMENT_RE = re.compile(
+    r"""^(?P<key>[a-z_][a-z0-9_]*)\s*=\s*(?P<val>["'\[]|true\b|false\b|-?\d)""")
+
+
+def _documented_keys(path: Path) -> set[str]:
+    """Leaf key names an example file demonstrates, commented-out lines included.
+
+    LEAF names, not (stanza, key) pairs, because position in the file does not reliably give
+    the stanza: `config.toml.example` deliberately parks the commented-out global defaults
+    beneath a commented-out `[descriptions]` header, noting in prose that they "bind to the
+    most recent real table header, which is [basics]". A test that read the stanza off the
+    nearest header would call those `descriptions.*` and be wrong in exactly the way the file
+    warns about. The stanza half is pinned separately, by the section and kind tests below.
+
+    Collections are excluded, two ways, and the split matters. The OPEN-ENDED ones
+    (`[labels]`, `[company_aliases]`) are skipped by stanza, because their keys are the user's
+    own words — `dc`, `nc` — and can't be listed in advance. The fixed-vocabulary ones
+    (`[[tasks]]`, `[[aggregators]]`, `[[searches]]`) are skipped by member NAME instead:
+    skipping them by stanza too would blind this check to every line after the last such
+    header, which in `config.toml.example` is the whole tail of the file — and a new setting
+    appended at the end is exactly what this test is for.
+
+    The stanza is tracked from UNCOMMENTED headers only, which is the rule TOML itself applies
+    and the one the example's own note appeals to.
+    """
+    keys: set[str] = set()
+    stanza = ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if m := re.match(r"^\[\[?([a-z_][a-z0-9_.]*)\]?\]$", raw):   # a REAL table header
+            stanza = m.group(1).split(".")[0]
+            continue
+        if stanza in ss.OPEN_ENDED_STANZAS:
+            continue
+        stripped = raw.lstrip("#").strip()
+        if (m := _ASSIGNMENT_RE.match(stripped)) and m["key"] not in ss.COLLECTION_MEMBER_KEYS:
+            keys.add(m["key"])
+    return keys
+
+
+def _catalog_leaf_names() -> set[str]:
+    return {f.key for f in ss.FIELDS}
+
+
+def test_every_setting_in_the_examples_is_catalogued():
+    """A key shipped in an example but missing from the catalog is invisible on the settings
+    page — and invisibly so. This is the direction that actually bites: someone adds a config
+    key, documents it in the example, and the GUI silently never mentions it."""
+    for example in ("config.toml.example", "search.toml.example"):
+        missing = _documented_keys(_ROOT / example) - _catalog_leaf_names()
+        assert not missing, (
+            f"{example} documents settings the catalog doesn't know: {sorted(missing)} — "
+            "add them to settings_schema.FIELDS")
+
+
+def test_every_catalogued_setting_is_documented_somewhere():
+    """The reverse: a catalogued key nothing documents is either a typo or a setting that no
+    longer exists, and either way the page would render a field that does nothing.
+
+    Accepts `docs/configuration.md` as well as the examples, because two real keys are
+    deliberately not in the examples — the per-feature `[viability].api_key` /
+    `[descriptions].api_key` overrides are documented in the reference's key tables and
+    omitted from the example on purpose, as noise for the one reader in a hundred who needs
+    a second Anthropic key."""
+    documented = (_documented_keys(_ROOT / "config.toml.example")
+                  | _documented_keys(_ROOT / "search.toml.example"))
+    reference = (_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    documented |= set(re.findall(r"`([a-z_][a-z0-9_]*)`", reference))
+    invented = _catalog_leaf_names() - documented
+    assert not invented, (
+        f"catalogued but documented nowhere: {sorted(invented)} — either it's a typo, or "
+        "config.toml.example and docs/configuration.md need it")
+
+
+def test_every_field_lands_in_exactly_one_section():
+    """A field in no section never renders; a field in two renders twice. Both are silent."""
+    placed = [f.dotted for sec in ss.SECTIONS for f in sec.fields()]
+    assert sorted(placed) == sorted(set(placed)), "a field is in two sections"
+    assert set(placed) == {f.dotted for f in ss.FIELDS}, "a field is in no section"
+
+
+def test_every_field_declares_a_known_kind_and_scope():
+    for f in ss.FIELDS:
+        assert f.kind in ss.KINDS, f"{f.dotted}: unknown kind {f.kind!r}"
+        assert f.scope in (ss.GLOBAL, ss.LENS), f"{f.dotted}: unknown scope {f.scope!r}"
+        assert f.help and f.label, f"{f.dotted}: needs a label and help text"
+        if f.kind == "choice":
+            assert f.choices, f"{f.dotted}: a choice field needs choices"
+
+
+def test_doc_anchors_resolve_to_real_headings():
+    """A `docs` link per field is only useful if it lands somewhere. Slugify the reference's
+    headings the way GitHub does and check each anchor exists."""
+    doc = (_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    slugs = set()
+    for line in doc.splitlines():
+        if line.startswith("#"):
+            title = line.lstrip("#").strip()
+            slugs.add(re.sub(r"[^\w\s-]", "", title).strip().lower().replace(" ", "-"))
+    for f in ss.FIELDS:
+        if f.doc_anchor:
+            assert f.doc_anchor in slugs, f"{f.dotted}: no heading #{f.doc_anchor}"
+
+
+# ── 2. Secrets ────────────────────────────────────────────────────────────────
+
+def test_secret_paths_are_derived_from_the_catalog():
+    """The reveal endpoint's allowlist IS this set, so it must not be hand-maintained."""
+    assert ss.SECRET_PATHS == frozenset(f.path for f in ss.FIELDS if f.kind == "secret")
+    assert ("basics", "api_token") in ss.SECRET_PATHS
+    assert ("ai", "api_key") in ss.SECRET_PATHS
+    assert ("basics", "db_path") not in ss.SECRET_PATHS
+
+
+def test_mask_keeps_the_vendor_prefix_and_last_four():
+    masked = ss.mask_secret(FAKE_APIFY)
+    assert masked.startswith("apify_api_")      # enough to tell which service it's for
+    assert masked.endswith(FAKE_APIFY[-4:])     # enough to tell which key it is
+    assert FAKE_APIFY[10:-4] not in masked      # and nothing in between
+
+
+def test_mask_hides_a_short_value_entirely():
+    """4 revealed characters of a 6-character value is not a mask — and a nearly-empty value
+    is exactly the case where someone pasted the wrong thing and needs to be told nothing."""
+    assert ss.mask_secret("abcdef") == "••••••"
+    assert ss.mask_secret("") == ""
+    assert ss.mask_secret(None) == ""
+
+
+def test_resolve_never_carries_a_secret_in_raw():
+    f = ss.field_for("ai.api_key")
+    r = ss.resolve_field(f, {"ai": {"api_key": FAKE_ANTHROPIC}})
+    assert r.is_set is True
+    assert r.raw is None                        # templates reach for .raw; it must be empty
+    assert FAKE_ANTHROPIC not in r.display
+
+
+def test_redact_toml_catches_a_secret_pasted_into_a_comment():
+    """Value-based, not line-based: a key echoed in a comment is still a leak, and a
+    line-matching redactor would have to re-implement TOML to find it."""
+    text = f'[ai]\napi_key = "{FAKE_ANTHROPIC}"\n# old key was {FAKE_ANTHROPIC}\n'
+    out = ss.redact_toml(text, {FAKE_ANTHROPIC})
+    assert FAKE_ANTHROPIC not in out
+    assert out.count(ss.mask_secret(FAKE_ANTHROPIC)) == 2
+
+
+def test_no_credential_appears_anywhere_in_the_rendered_page(tmp_path, monkeypatch):
+    """The whole point. Includes the raw-TOML block, which is the easy place to forget."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert FAKE_APIFY not in html
+    assert FAKE_ANTHROPIC not in html
+    assert ss.mask_secret(FAKE_APIFY) in html        # shown, but masked
+    assert "View the file as written" in html        # the raw block really did render
+    # ...and the rest of the raw file is intact, so redaction didn't just blank the view.
+    assert "auto_ghost_days = 42" in html
+
+
+def test_reveal_returns_a_real_secret(tmp_path, monkeypatch):
+    _arm(monkeypatch, _path_b(tmp_path))
+    data = app.app.test_client().get("/settings/secret/basics.api_token").get_json()
+    assert data == {"value": FAKE_APIFY, "set": True}
+
+
+def test_reveal_refuses_anything_not_marked_secret(tmp_path, monkeypatch):
+    """The catalog is the allowlist — otherwise this is a general config-dump endpoint one
+    guessed path away."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    client = app.app.test_client()
+    assert client.get("/settings/secret/basics.db_path").status_code == 404
+    assert client.get("/settings/secret/viability.prompt").status_code == 404
+    assert client.get("/settings/secret/company_aliases.Globex Corp").status_code == 404
+
+
+def test_reveal_refuses_an_unknown_lens(tmp_path, monkeypatch):
+    """Falling back to the canonical config would answer a question nobody asked."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    resp = app.app.test_client().get("/settings/secret/viability.api_key?lens=nope")
+    assert resp.status_code == 404
+
+
+# ── 3. The loader fields the page is built on ─────────────────────────────────
+
+def test_search_own_holds_only_the_lens_files_own_stanzas(tmp_path):
+    """`config` is the effective config and carries every inherited global; showing that
+    under the lens would claim it declares settings it doesn't — and, once editable, would
+    write a global into a per-search file."""
+    cfg = load_config(_path_b(tmp_path))
+    lens = cfg.get_search("tpm")
+    assert set(lens.own) == {"viability", "labels", "tasks"}
+    assert "ai" not in lens.own and "company_aliases" not in lens.own
+    assert "ai" in lens.config                       # inherited — present in the effective one
+    assert lens.path == tmp_path / "tpm.toml"
+
+
+def test_raw_canonical_keeps_basics_nested(tmp_path):
+    """`shared` flattens [basics] up to the top level; `raw_canonical` is what the file says,
+    which is what the page renders and a later editor must write back."""
+    cfg = load_config(_path_b(tmp_path))
+    assert "basics" in cfg.raw_canonical
+    assert "api_token" not in cfg.raw_canonical      # not flattened here
+    assert "api_token" in cfg.shared                 # flattened there
+
+
+def test_path_a_search_owns_the_canonical_file(tmp_path):
+    """In Path A the one search declares everything, so `own` is the canonical file itself —
+    which keeps the settings page's lookup uniform across both shapes."""
+    p = _path_a(tmp_path)
+    cfg = load_config(p)
+    lens = cfg.default_search()
+    assert lens.path == p
+    assert lens.own["viability"]["prompt"] == "I am a sysadmin."
+    assert "basics" in lens.own                      # nested, as written
+
+
+def test_own_keeps_the_prompt_the_user_wrote_not_the_resume_composed_one(tmp_path):
+    """_apply_resume rewrites config['viability']['prompt'] to fold in the whole resume. That
+    text appears verbatim in no file anyone can edit, so the page must not show it as "your
+    prompt" — and must never render the resume body as a side effect."""
+    (tmp_path / "cv.md").write_text("# CV\nTwenty years of widget wrangling.\n", encoding="utf-8")
+    canonical = _path_b(tmp_path)
+    (tmp_path / "tpm.toml").write_text(
+        '[viability]\nprompt = "I am a TPM."\nresume_file = "cv.md"\n', encoding="utf-8")
+    cfg = load_config(canonical)
+    lens = cfg.get_search("tpm")
+    assert lens.own["viability"]["prompt"] == "I am a TPM."          # the file
+    assert "widget wrangling" in lens.config["viability"]["prompt"]  # the composed one
+    assert "widget wrangling" not in lens.own["viability"]["prompt"]
+    assert "resume_text" not in lens.own                             # loader's injected key
+
+
+def test_the_rendered_page_shows_the_file_prompt_and_not_the_resume(tmp_path, monkeypatch):
+    """The end-to-end version of the test above — this is the regression that would make the
+    page useless (a 13k-character blob where a 5k prompt should be)."""
+    (tmp_path / "cv.md").write_text("# CV\nTwenty years of widget wrangling.\n", encoding="utf-8")
+    canonical = _path_b(tmp_path)
+    (tmp_path / "tpm.toml").write_text(
+        '[viability]\nprompt = "I am a TPM."\nresume_file = "cv.md"\n', encoding="utf-8")
+    _arm(monkeypatch, canonical)
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "I am a TPM." in html
+    assert "widget wrangling" not in html
+
+
+# ── 4. Value resolution ───────────────────────────────────────────────────────
+
+def test_value_in_falls_back_to_the_deprecated_bare_shape():
+    """The loader still accepts bare top-level keys. If the page didn't look there too, an
+    older config would render as though nothing were configured — backwards, since the people
+    most likely to still have one are the least likely to read that right."""
+    assert ss.value_in({"basics": {"db_path": "a.db"}}, "basics.db_path") == "a.db"
+    assert ss.value_in({"db_path": "a.db"}, "basics.db_path") == "a.db"
+    assert ss.value_in({}, "basics.db_path") is None
+
+
+def test_an_unset_field_resolves_to_its_documented_default():
+    r = ss.resolve_field(ss.field_for("basics.auto_ghost_days"), {})
+    assert r.is_set is False and r.is_default is True
+    assert r.display == "180"
+
+
+def test_a_set_field_is_not_marked_default():
+    r = ss.resolve_field(ss.field_for("basics.auto_ghost_days"), {"basics": {"auto_ghost_days": 42}})
+    assert r.is_set is True and r.is_default is False and r.display == "42"
+
+
+def test_a_false_bool_still_counts_as_set():
+    """`auto_ghost = false` is a decision, not an absence — and a plain truthiness check here
+    would quietly relabel it "default", which is the opposite claim when the default is true."""
+    r = ss.resolve_field(ss.field_for("basics.reset_on_change"),
+                         {"basics": {"reset_on_change": False}})
+    assert r.is_set is True and r.is_default is False
+    assert r.raw is False and r.display == "No"
+
+
+def test_a_list_field_renders_its_entries():
+    r = ss.resolve_field(ss.field_for("viability.reject_companies"),
+                         {"viability": {"reject_companies": ["Initech", "Globex"]}})
+    assert r.raw == ["Initech", "Globex"]
+    assert r.display == "Initech\nGlobex"
+
+
+# ── 5. The route, against the configs people actually have ────────────────────
+
+def test_renders_for_a_multi_search_config(tmp_path, monkeypatch):
+    _arm(monkeypatch, _path_b(tmp_path))
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert "TPM roles" in html                  # the lens card
+    assert "tpm-linkedin" in html               # its feed
+    assert "Globex Corp" in html                # the shared alias table
+
+
+def test_renders_for_a_single_search_config(tmp_path, monkeypatch):
+    _arm(monkeypatch, _path_a(tmp_path))
+    resp = app.app.test_client().get("/settings")
+    assert resp.status_code == 200
+    assert "I am a sysadmin." in resp.get_data(as_text=True)
+
+
+def test_renders_for_a_nearly_empty_config(tmp_path, monkeypatch):
+    """The shape a first-time user starts with. It is the one most likely to hit a None, and
+    the one where a 500 would be hardest for them to interpret."""
+    p = tmp_path / "config.toml"
+    p.write_text(f'[basics]\ndb_path = "{tmp_path / "jobs.db"}"\n', encoding="utf-8")
+    _arm(monkeypatch, p)
+    resp = app.app.test_client().get("/settings")
+    assert resp.status_code == 200
+    html = resp.get_data(as_text=True)
+    assert "not set" in html                    # credentials reported absent, not crashed on
+    assert "never receive any jobs" in html     # and the reason nothing is arriving is said
+
+
+def test_renders_from_last_good_when_the_file_is_mid_save(tmp_path, monkeypatch):
+    """current_config() is fail-soft by contract (_reload_if_stale). A settings page that 500s
+    on a malformed config fails exactly when someone most needs to look at it."""
+    p = _path_b(tmp_path)
+    _arm(monkeypatch, p)
+    p.write_text('[basics]\napi_token = "unterminated', encoding="utf-8")
+    resp = app.app.test_client().get("/settings")
+    assert resp.status_code == 200
+    assert "TPM roles" in resp.get_data(as_text=True)   # still the last-good config
+
+
+def test_a_config_with_no_secrets_at_all_renders(tmp_path, monkeypatch):
+    """No API keys configured is a legitimate state (AI features are optional and fail-soft),
+    and redact_toml must not choke on an empty secrets set."""
+    _arm(monkeypatch, _path_b(tmp_path, secrets=False))
+    assert app.app.test_client().get("/settings").status_code == 200
+
+
+def test_the_settings_page_is_linked_from_the_navbar(tmp_path, monkeypatch):
+    """Unreachable is indistinguishable from unbuilt for the reader this page is for."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    html = app.app.test_client().get("/settings").get_data(as_text=True)
+    assert 'href="/settings"' in html
+
+
+def test_the_page_writes_nothing(tmp_path, monkeypatch):
+    """Phase 1 is read-only, and that is what makes it safe to hand to anyone. Pinned by
+    checking both config files are byte-identical after a render."""
+    canonical = _path_b(tmp_path)
+    lens = tmp_path / "tpm.toml"
+    before = (canonical.read_bytes(), lens.read_bytes())
+    _arm(monkeypatch, canonical)
+    client = app.app.test_client()
+    client.get("/settings")
+    client.get("/settings/secret/basics.api_token")
+    assert (canonical.read_bytes(), lens.read_bytes()) == before
+
+
+@pytest.mark.parametrize("method", ["post", "put", "delete"])
+def test_settings_rejects_writes(tmp_path, monkeypatch, method):
+    """Read-only means the route refuses the verbs, not merely that it happens not to write."""
+    _arm(monkeypatch, _path_b(tmp_path))
+    resp = getattr(app.app.test_client(), method)("/settings")
+    assert resp.status_code == 405

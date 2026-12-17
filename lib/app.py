@@ -25,6 +25,7 @@ from pathlib import Path
 from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
                    render_template, request, send_file, url_for)
 from werkzeug.utils import secure_filename
+import settings_schema
 import spend
 import fx_rates
 import unmask
@@ -2421,6 +2422,108 @@ def stats_cost():
         # to the numbers — not only in a log line they'd have to go looking for.
         "pricing_overrides": describe_pricing_overrides(),
     }
+
+
+# ── Settings (read-only) ──────────────────────────────────────────────────────────────────
+# A GUI onto the config files for someone who will not hand-edit TOML. READ-ONLY by design in
+# this phase: the page writes nothing, so it is safe to point anyone at. The files remain the
+# source of truth — everything here is rendered from current_config(), so a hand edit shows up
+# on the next page load with no restart, and the two ways of configuring the app can't diverge.
+
+
+def _config_file_view(path: "Path | None", secrets: "frozenset[str]") -> dict:
+    """One config file as the settings page shows it: path, mtime, and its REDACTED text.
+
+    Reads the file again rather than caching its text on AppConfig: the text is wanted by one
+    page and would otherwise ride along in every mtime-reload for the whole process. Unreadable
+    is reported, not raised — a settings page that 500s is useless precisely when something is
+    wrong with the config."""
+    view = {"path": str(path) if path else None, "name": path.name if path else None,
+            "mtime": None, "text": None, "error": None}
+    if path is None:
+        return view
+    try:
+        view["mtime"] = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        view["text"] = settings_schema.redact_toml(path.read_text(encoding="utf-8"), secrets)
+    except OSError as e:
+        view["error"] = str(e)
+    return view
+
+
+def _lens_settings_view(search, secrets: "frozenset[str]") -> dict:
+    """One search ("lens") as the settings page shows it.
+
+    Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
+    is the effective config: it carries every inherited global (so the lens would appear to
+    declare settings it doesn't), and `_apply_resume` has rewritten its viability prompt to
+    include the whole resume. Neither is what the user wrote, and this page exists to show
+    what they wrote."""
+    own = search.own or {}
+    vcfg = (search.config or {}).get("viability") or {}
+    resume_text = vcfg.get("resume_text")
+    return {
+        "id": search.id,
+        "name": search.name,
+        "file": _config_file_view(search.path, secrets),
+        "adopts_legacy": search.adopts_legacy,
+        "sections": [(sec, settings_schema.resolve_section(sec, own))
+                     for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
+        "tasks": list(own.get("tasks") or []),
+        "labels": dict(own.get("labels") or {}),
+        # The loader already extracted the resume (and would have refused to load at all if it
+        # couldn't), so its length is free here and is the one fact that says "the file you
+        # pointed at is the one being read" — a silent typo'd path is impossible, but a resume
+        # that extracted to garble is not.
+        "resume_chars": len(resume_text) if isinstance(resume_text, str) else None,
+    }
+
+
+@app.route("/settings")
+def settings():
+    """Read-only view of every configuration file, rendered as (disabled) form fields."""
+    cfg = current_config()
+    secrets = settings_schema.secret_values(
+        cfg.raw_canonical, *(s.own or {} for s in cfg.searches))
+    return render_template(
+        "settings.html",
+        canonical=_config_file_view(cfg.aliases_path, secrets),
+        global_sections=[(sec, settings_schema.resolve_section(sec, cfg.raw_canonical))
+                         for sec in settings_schema.SECTIONS
+                         if sec.scope == settings_schema.GLOBAL],
+        lenses=[_lens_settings_view(s, secrets) for s in cfg.searches],
+        is_multi_search=cfg.is_multi_search,
+        aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
+        aggregators=cfg.aggregators,
+        drift=config_drift(),
+    )
+
+
+@app.route("/settings/secret/<path:dotted>")
+def reveal_secret(dotted: str):
+    """Plaintext of ONE credential, for the reveal button.
+
+    Fetched on click rather than rendered into the page, so a credential is never in the HTML
+    source, a saved page, or a snapshot golden. The catalog's secret list is the allowlist —
+    anything not marked `kind="secret"` 404s — so this cannot be walked into a general
+    config-dump endpoint by guessing paths.
+
+    `?lens=<id>` reads a per-search file (the per-feature [viability].api_key override);
+    without it the canonical config. Unknown lens → 404 rather than a silent fall back to the
+    canonical, which would answer a question that wasn't asked."""
+    if not settings_schema.is_secret(dotted):
+        abort(404)
+    cfg = current_config()
+    lens_id = request.args.get("lens")
+    if lens_id:
+        search = cfg.get_search(lens_id)
+        if search is None:
+            abort(404)
+        raw = search.own or {}
+    else:
+        raw = cfg.raw_canonical
+    value = settings_schema.value_in(raw, dotted)
+    return {"value": value if isinstance(value, str) else None,
+            "set": isinstance(value, str) and bool(value)}
 
 
 @app.route("/job/<job_id>")

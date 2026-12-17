@@ -294,6 +294,41 @@ Notes:
 - **Nothing is backfilled, deliberately.** Apify keeps run history, so past runs *could* be imported — but the jobs they found have no AI cost recorded, so importing them would load long-idle jobs with scraping cost they never had scoring cost for, and every cost-per-job figure would be skewed. Tracking therefore starts from the first recorded call, and the tab says so until then.
 - Ingest prints its Apify charge per task and for the whole run, mirroring the AI token-cost lines.
 
+### Settings page
+
+The gear icon in the navbar opens **`/settings`** — everything the app is currently
+configured with, laid out as labelled fields with plain-English explanations, so you don't
+have to open a TOML file to find out what it's doing.
+
+It is **read-only for now.** To change a setting, edit the file it lives in; each section
+names that file, and the page shows every config file's full text (credentials blanked) at
+the bottom of its section. The app picks up a saved edit by itself — refresh the page and the
+new value is there, no restart. The two exceptions are `db_path` and `uploads_dir`, which
+bind the running process; editing either raises the same restart banner the rest of the app
+shows.
+
+What it covers:
+
+- **Your accounts** — whether the Apify and Anthropic keys are set, each masked to a vendor
+  prefix and its last four characters. A **reveal** button fetches the full value on demand;
+  it is never written into the page, so a screenshot or a saved copy can't leak it.
+- **One card per search** — its internal id (with a warning never to rename it), its file,
+  what it's looking for (the candidate and location prompts as *you* wrote them, not with
+  your resume folded in), its reject lists, its feeds, and its label names.
+- **Shared reference data** — the employer-name corrections and the list of
+  [aggregator sites](#unmasking-an-aggregator-posting), each marked with whether the real
+  employer can be read automatically.
+- **Advanced**, collapsed — AI description reformatting, storage paths, auto-ghosting, and
+  the near-duplicate thresholds.
+
+A value the file doesn't mention shows its built-in default, marked `default`, rather than
+appearing blank — so "I never set this" and "this is set to nothing" are distinguishable.
+
+The settings catalog lives in `lib/settings_schema.py`; a test keeps it in step with
+`config.toml.example` and `search.toml.example`, so a newly added setting can't silently go
+missing from this page.
+
+
 ## Re-ingestion behavior
 
 When a job already exists in the database and appears again in a subsequent ingest run:

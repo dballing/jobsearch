@@ -74,12 +74,24 @@ class Search:
     the new id, finds nothing, so the search shows up empty (all triage/scores/history gone),
     and every task re-ingests its full backlog from scratch. Treat a rename as a destructive
     migration, not a config tweak. (Task names, by contrast, are safe to rename — run-tracking
-    keys off the immutable Apify run_id, not the task name; see ingest.runs_to_process.)"""
+    keys off the immutable Apify run_id, not the task name; see ingest.runs_to_process.)
+
+    ``own`` and ``path`` exist for the settings UI, which must show the user what their FILE
+    says — a question ``config`` cannot answer, in two separate ways. (1) ``config`` is
+    ``{**globals, **own}``, so it carries inherited stanzas this search never declared;
+    rendering those under the lens would claim it owns settings it doesn't, and (once fields
+    are editable) would write a global into a per-search file. (2) ``_apply_resume`` REWRITES
+    ``config["viability"]["prompt"]`` to fold in the resume text, so the prompt in ``config``
+    appears verbatim in no file anyone can edit. ``own`` is the raw parsed TOML, untouched by
+    either. Nothing in the scoring/ingest path should read it — ``config`` remains the
+    effective config and the only thing those callers want."""
     id: str
     name: str
     config: dict
     tasks: list[dict] = field(default_factory=list)
     adopts_legacy: bool = False
+    own: dict = field(default_factory=dict)     # raw TOML of THIS search's own file
+    path: Path | None = None                    # the file `own` was parsed from
 
 
 # Override columns an [[aggregators.extract]] block may target. Deliberately the full set
@@ -214,6 +226,11 @@ class AppConfig:
     aliases_path: Path           # always the canonical config (where [company_aliases] lives)
     label_names: dict[str, str]
     aggregators: tuple = ()      # [[aggregators]]: job boards that mask the employer
+    # Untouched tomllib.load() of the canonical file, for the settings UI. `shared` has had
+    # [basics] flattened up and (Path A) the resume folded into [viability].prompt; this is
+    # what the file literally says, which is what a settings page must render and — later —
+    # edit. See Search.own for the same argument at per-search scope.
+    raw_canonical: dict = field(default_factory=dict)
 
     @property
     def db_path(self) -> str:
@@ -368,8 +385,11 @@ def load_config(path) -> AppConfig:
         resume_path = _apply_resume(shared, path.parent)
         if resume_path is not None:
             source_files.append(resume_path)
+        # own == the canonical file itself: in Path A the one search declares everything.
+        # Kept nested ([basics] not flattened) because `own` means "what the file says".
         searches = [Search(id=DEFAULT_SEARCH_ID, name=DEFAULT_SEARCH_NAME,
-                           config=shared, tasks=list(shared.get("tasks", []) or []))]
+                           config=shared, tasks=list(shared.get("tasks", []) or []),
+                           own=canonical, path=path)]
     else:
         if not isinstance(manifest, list):
             raise ConfigError(f"{path}: [[searches]] must be an array of tables.")
@@ -415,7 +435,7 @@ def load_config(path) -> AppConfig:
                 adopters.append(sid)
             searches.append(Search(id=sid, name=name, config=effective,
                                    tasks=list(effective.get("tasks", []) or []),
-                                   adopts_legacy=adopts))
+                                   adopts_legacy=adopts, own=sdict, path=sfile))
             source_files.append(sfile)
             if resume_path is not None:
                 source_files.append(resume_path)
@@ -430,7 +450,7 @@ def load_config(path) -> AppConfig:
 
     return AppConfig(searches=searches, shared=shared, source_files=source_files,
                      aliases_path=path, label_names=_build_label_names(searches),
-                     aggregators=aggregators)
+                     aggregators=aggregators, raw_canonical=canonical)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────

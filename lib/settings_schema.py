@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""A declarative catalog of every configuration setting, for the settings UI.
+
+One table describing each key — where it lives in the TOML, what to call it in plain
+English, what kind of value it holds — instead of hand-written markup per field. Three
+reasons it is worth the indirection rather than writing the page by hand:
+
+* **The read-only page and a future editable one share it.** Making a field editable
+  becomes "drop the `disabled` attribute and validate against `kind`", not a second pass
+  over bespoke HTML that has already drifted from the first.
+* **It is the only place plain-English help exists.** ``docs/configuration.md`` is written
+  for someone who already knows what an ATS feed or a staleness hash is; the intended reader
+  of this page does not, and that prose cannot be reused verbatim.
+* **It can be drift-locked against the shipped examples.** ``tests/test_settings.py`` asserts
+  the catalog and ``config.toml.example`` / ``search.toml.example`` describe the same set of
+  keys, so a new setting cannot quietly become invisible in the GUI — the same stance as the
+  ``APPLICABLE_FIELDS`` / ``base.html`` mirror.
+
+NOT everything is a field. Four stanzas are open-ended **collections** whose keys are the
+user's own data rather than a fixed vocabulary (``[company_aliases]``, ``[labels]``,
+``[[tasks]]``, ``[[aggregators]]``, plus the ``[[searches]]`` manifest). They get purpose-built
+read-only renderers; ``COLLECTION_MEMBER_KEYS`` below records their inner key names so the
+drift lock can tell "a collection's key" from "a setting nobody catalogued".
+
+Pure: no config loading, no I/O, no Flask. The settings route resolves values against the
+raw dicts the loader now preserves (``AppConfig.raw_canonical`` / ``Search.own``).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field as dc_field
+
+# Which file a setting belongs in. This is about *where it is written*, not a hard rule the
+# loader enforces: in Path A (no [[searches]]) everything is in the one canonical file, and
+# even in Path B a lens may declare a stanza the canonical happens not to use. The settings
+# page uses it to decide which raw dict to look in and where to say the value came from.
+GLOBAL = "global"   # the canonical config.toml — shared by every search
+LENS = "lens"       # a per-search file (the canonical config itself, in Path A)
+
+# Rendering/validation kinds. `secret` is the one with behavior attached (see mask_secret and
+# SECRET_PATHS); the rest select a form control today and will select a validator in the
+# editable phase.
+KINDS = frozenset({"text", "longtext", "bool", "number", "list", "secret", "path", "choice"})
+
+EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
+
+
+@dataclass(frozen=True)
+class Field:
+    """One configuration key.
+
+    ``path`` is the key's position in the TOML as written — ``("basics", "api_token")``, not
+    the flattened ``api_token`` that ``AppConfig.shared`` exposes — because this catalog
+    describes the *file*, which is what the page shows and what a later editor must write.
+    ``value_in`` handles the deprecated bare-top-level shape.
+    """
+    path: tuple[str, ...]
+    scope: str
+    label: str
+    help: str
+    kind: str
+    default: object = None
+    advanced: bool = False
+    choices: tuple[str, ...] = ()
+    doc_anchor: str | None = None
+
+    @property
+    def dotted(self) -> str:
+        return ".".join(self.path)
+
+    @property
+    def key(self) -> str:
+        """The leaf key name — what to look for inside the stanza."""
+        return self.path[-1]
+
+    @property
+    def stanza(self) -> str:
+        """The table this key sits in (``basics``, ``viability``, …)."""
+        return self.path[0] if len(self.path) > 1 else ""
+
+
+# ── The catalog ───────────────────────────────────────────────────────────────────────────
+# Ordered friendly-first within each section; `advanced=True` collapses a field out of the
+# main flow. Help text is written for someone who has never heard of Apify or a prompt hash:
+# say what the setting does to what they see, not how it is implemented.
+
+FIELDS: tuple[Field, ...] = (
+    # ── Accounts ──────────────────────────────────────────────────────────────────────
+    Field(("basics", "api_token"), GLOBAL, "Apify API token",
+          "The key that lets this app download job postings from Apify. Without it no new "
+          "jobs arrive. Find it in Apify under Settings → Integrations → API tokens.",
+          "secret", doc_anchor="top-level-keys-basics"),
+    Field(("basics", "username"), GLOBAL, "Apify username",
+          "Your Apify account name. Used to address the scraping tasks you set up there.",
+          "text", doc_anchor="top-level-keys-basics"),
+    Field(("ai", "api_key"), GLOBAL, "Anthropic API key",
+          "The key for the AI features: scoring how well a job fits you, and tidying up "
+          "job descriptions. Leave it unset to turn both off — everything else still works.",
+          "secret", doc_anchor="ai-engine-settings-ai"),
+    Field(("ai", "model"), GLOBAL, "Default AI model",
+          "Which Claude model the AI features use unless a feature overrides it. Cheaper "
+          "models cost less per job but judge less well.",
+          "text", default="claude-haiku-5-5", doc_anchor="ai-engine-settings-ai"),
+    Field(("ai", "effort"), GLOBAL, "Default thinking effort",
+          "How hard the model thinks before answering. Only applies to models that support "
+          "it. More effort costs more.",
+          "choice", default="medium", choices=EFFORT_CHOICES,
+          doc_anchor="ai-engine-settings-ai"),
+
+    # ── What you're looking for (per search) ──────────────────────────────────────────
+    Field(("viability", "enabled"), LENS, "Score jobs with AI",
+          "When on, every new posting gets a high / medium / low rating against the "
+          "description of yourself below, plus a sentence saying why.",
+          "bool", default=False, doc_anchor="viability-scoring-viability"),
+    Field(("viability", "prompt"), LENS, "About you, and what you want",
+          "Describe yourself as a candidate and what you're looking for: your background, "
+          "the roles you want, and your deal-breakers. Be specific — this is the whole basis "
+          "for the rating. Wording matters: \"I won't do X\" rules a job out entirely, while "
+          "\"I'd prefer to avoid X\" only counts against it.",
+          "longtext", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "resume_file"), LENS, "Your resume",
+          "A resume file (.md, .txt, .pdf or .docx) read as the factual record of your "
+          "actual experience, so the rating is judged against your real background rather "
+          "than only your self-description. The path is relative to this search's own file.",
+          "path", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "location_prompt"), LENS, "Where you'll work",
+          "Where you live and which locations you'd accept, in your own words. Keep all "
+          "location and remote-work preferences here and out of the description above, so "
+          "they aren't weighed twice.",
+          "longtext", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "model"), LENS, "Model used for scoring",
+          "Overrides the default model, for this search's ratings only. Worth setting to a "
+          "capable model: the rating is a judgement call, not a simple classification.",
+          "text", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "effort"), LENS, "Thinking effort for scoring",
+          "How hard the model thinks when rating a job. Only applies to models that support "
+          "it.",
+          "choice", choices=EFFORT_CHOICES, doc_anchor="viability-scoring-viability"),
+    Field(("viability", "auto_skip"), LENS, "Automatically hide poor matches",
+          "When on, jobs that score badly are set aside for you instead of sitting in the "
+          "new pile. You can still find them under the Autoskipped filter.",
+          "bool", default=False, doc_anchor="viability-scoring-viability"),
+    Field(("viability", "auto_skip_confidence"), LENS, "How poor before hiding",
+          "\"low\" hides only the worst-rated jobs; \"medium\" also hides middling ones.",
+          "choice", default="low", choices=("low", "medium"),
+          doc_anchor="viability-scoring-viability"),
+    Field(("viability", "reject_companies"), LENS, "Employers you'll never work for",
+          "Jobs from these employers are hidden immediately, with no AI call and no cost. "
+          "Names must match in full (not as a fragment) but ignore capitalisation.",
+          "list", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "reject_domains"), LENS, "Job-posting sites you don't trust",
+          "Postings arriving via these websites are hidden immediately, with no AI call. "
+          "Useful for a site that keeps sending you fabricated listings. Write a bare host "
+          "name, e.g. example.com.",
+          "list", doc_anchor="viability-scoring-viability"),
+    Field(("viability", "location_model"), LENS, "Model for the location check",
+          "The location match runs as its own small AI call. Leave unset to let it pick "
+          "sensibly; set it if you want that one call on a different model.",
+          "text", advanced=True, doc_anchor="viability-scoring-viability"),
+    Field(("viability", "location_effort"), LENS, "Thinking effort for the location check",
+          "Thinking effort for that location call. Leave unset to follow the scorer's.",
+          "choice", advanced=True, choices=EFFORT_CHOICES,
+          doc_anchor="viability-scoring-viability"),
+    Field(("viability", "location_use_description"), LENS, "Read the full posting for location",
+          "On: the location check reads the whole job description, so it notices rules like "
+          "\"remote, but only for residents of certain states\". Off is cheaper but blind to "
+          "those.",
+          "bool", default=True, advanced=True, doc_anchor="viability-scoring-viability"),
+    Field(("viability", "api_key"), LENS, "Anthropic key for scoring",
+          "Overrides the main Anthropic key for this search's ratings only. Rarely needed.",
+          "secret", advanced=True, doc_anchor="viability-scoring-viability"),
+
+    # ── Tidying up job descriptions ───────────────────────────────────────────────────
+    Field(("descriptions", "use_ai_on_descriptions"), GLOBAL, "Tidy up job descriptions",
+          "When on, each new posting's description is reformatted into clean, readable text "
+          "as it arrives. Wording is never changed — only the formatting — and the result is "
+          "checked against the original before it's kept.",
+          "bool", default=False, advanced=True,
+          doc_anchor="ai-description-reformatting-descriptions"),
+    Field(("descriptions", "model"), GLOBAL, "Model used for tidying",
+          "Overrides the default model for reformatting. This is high-volume, low-judgement "
+          "work, so the cheapest model is the right choice.",
+          "text", advanced=True, doc_anchor="ai-description-reformatting-descriptions"),
+    Field(("descriptions", "effort"), GLOBAL, "Thinking effort for tidying",
+          "Keep this low — reformatting is trivial work and extra thinking is wasted money.",
+          "choice", advanced=True, choices=EFFORT_CHOICES,
+          doc_anchor="ai-description-reformatting-descriptions"),
+    Field(("descriptions", "api_key"), GLOBAL, "Anthropic key for tidying",
+          "Overrides the main Anthropic key for reformatting only. Rarely needed.",
+          "secret", advanced=True, doc_anchor="ai-description-reformatting-descriptions"),
+
+    # ── Housekeeping ──────────────────────────────────────────────────────────────────
+    Field(("basics", "db_path"), GLOBAL, "Database file",
+          "Where every job, note and attachment record is stored. Changing this needs the "
+          "app restarted — it's holding the current file open.",
+          "path", default="jobs.db", advanced=True, doc_anchor="top-level-keys-basics"),
+    Field(("basics", "uploads_dir"), GLOBAL, "Attachments folder",
+          "Where files you attach to a job are saved. Changing this needs the app restarted. "
+          "Back it up alongside the database — the two belong together.",
+          "path", default="uploads", advanced=True, doc_anchor="top-level-keys-basics"),
+    Field(("basics", "auto_ghost"), GLOBAL, "Give up on silent applications",
+          "When on, an application with no reply after the number of days below is moved to "
+          "\"ghosted\" on its own. Only applications are affected — never an interview.",
+          "bool", default=False, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "auto_ghost_days"), GLOBAL, "Days before giving up",
+          "How long to wait for a reply before marking an application ghosted.",
+          "number", default=180, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "reset_on_change"), GLOBAL, "Re-surface edited postings",
+          "When an employer edits a posting you'd already set aside, put it back in the new "
+          "pile so you look again.",
+          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "inherit_canonical_status"), GLOBAL, "Copies inherit your decision",
+          "When the same job turns up again from another source, give the new copy the "
+          "status you already set, instead of starting it as new.",
+          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "fuzzy_dedup"), GLOBAL, "Group near-duplicate postings",
+          "Recognise the same job posted twice — on LinkedIn and the employer's own site, "
+          "say — and show them as one row.",
+          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "fuzzy_desc_threshold"), GLOBAL, "Description similarity needed",
+          "How alike two descriptions must be (0 to 1) to count as the same job. Higher is "
+          "stricter.",
+          "number", default=0.85, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "fuzzy_title_threshold"), GLOBAL, "Title similarity needed",
+          "How alike two job titles must be, letter by letter, before their descriptions are "
+          "even compared.",
+          "number", default=0.6, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "fuzzy_title_word_threshold"), GLOBAL, "Title word overlap needed",
+          "How much of two titles' wording must match. Stops roles that merely end the same "
+          "way from being merged.",
+          "number", default=0.6, advanced=True, doc_anchor="global-keys"),
+    Field(("basics", "fuzzy_title_id_gate"), GLOBAL, "Trust job reference numbers",
+          "When two titles carry different requisition numbers, treat them as different jobs "
+          "even if the text matches.",
+          "bool", default=True, advanced=True, doc_anchor="global-keys"),
+)
+
+
+# ── Sections: the order the page reads in ─────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Section:
+    key: str
+    title: str
+    blurb: str
+    scope: str
+    stanzas: tuple[str, ...]      # which stanza(s) of FIELDS belong here
+    advanced: bool = False
+    only: tuple[str, ...] = ()    # restrict to these leaf keys (splits one stanza in two)
+    exclude: tuple[str, ...] = dc_field(default_factory=tuple)
+
+    def fields(self) -> tuple[Field, ...]:
+        out = [f for f in FIELDS if f.stanza in self.stanzas
+               and (not self.only or f.key in self.only)
+               and f.key not in self.exclude]
+        return tuple(out)
+
+
+# `[basics]` splits across two sections — the two account credentials read as "your accounts"
+# alongside the Anthropic key, while the dedup/housekeeping knobs belong well out of the way.
+_ACCOUNT_BASICS = ("api_token", "username")
+
+SECTIONS: tuple[Section, ...] = (
+    Section("accounts", "Your accounts",
+            "The two services this app talks to. Jobs come from Apify; the AI features need "
+            "Anthropic.",
+            GLOBAL, ("basics", "ai"), only=_ACCOUNT_BASICS + ("api_key", "model", "effort")),
+    Section("viability", "What you're looking for",
+            "How each job is judged. Every search has its own answers here.",
+            LENS, ("viability",)),
+    Section("descriptions", "Tidying up job descriptions",
+            "Optional AI clean-up of posting text as it arrives.",
+            GLOBAL, ("descriptions",), advanced=True),
+    Section("housekeeping", "Storage and housekeeping",
+            "Where data lives and how the app tidies up after itself. Sensible defaults — "
+            "you shouldn't need to change these.",
+            GLOBAL, ("basics",), advanced=True, exclude=_ACCOUNT_BASICS),
+)
+
+
+# ── Secrets ───────────────────────────────────────────────────────────────────────────────
+# Derived from the catalog rather than listed twice: a new `kind="secret"` field is masked
+# everywhere automatically, and nothing can be marked secret in one place and plain in
+# another. These are also the ONLY paths the reveal endpoint will serve, so this doubles as
+# that route's allowlist — which is why it must stay derived, not hand-maintained.
+SECRET_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    f.path for f in FIELDS if f.kind == "secret")
+
+
+def is_secret(path: "tuple[str, ...] | str") -> bool:
+    """True if this key holds a credential and must never be rendered in full."""
+    if isinstance(path, str):
+        path = tuple(path.split("."))
+    return path in SECRET_PATHS
+
+
+def mask_secret(value: object) -> str:
+    """Render a credential as evidence-it-is-set without putting it on screen.
+
+    Keeps a recognizable vendor prefix when there is one (``apify_api_``, ``sk-ant-``) plus
+    the last four characters, which between them answer the only question the page can
+    usefully answer at a glance: is this the key I think it is? A short or empty value is
+    masked whole rather than partly shown — a 6-character value revealing 4 of them is not a
+    mask, and a nearly-empty key is the case where someone most likely pasted the wrong thing.
+    """
+    s = "" if value is None else str(value)
+    if not s:
+        return ""
+    prefix = next((p for p in ("apify_api_", "sk-ant-api", "sk-ant-") if s.startswith(p)), "")
+    rest = s[len(prefix):]
+    if len(rest) < 8:
+        return prefix + "•" * max(len(rest), 4)
+    return f"{prefix}{'•' * 8}{rest[-4:]}"
+
+
+def redact_toml(text: str, secrets: "set[str] | frozenset[str]") -> str:
+    """Replace each literal secret VALUE wherever it appears in raw TOML text.
+
+    Value-based rather than line-based on purpose: the raw view exists so people can read
+    their file as written — comments, layout and all — and a line-matching redactor would
+    have to re-implement TOML parsing to know which `api_key = …` is which, and would miss a
+    key pasted into a comment. Matching the values themselves cannot miss an occurrence, and
+    the secrets set comes from the same catalog the fields do. Longest-first so one secret
+    that contains another can't leave a tail behind.
+    """
+    for s in sorted((x for x in secrets if x), key=len, reverse=True):
+        text = text.replace(s, mask_secret(s))
+    return text
+
+
+def secret_values(*raw_dicts: dict) -> frozenset[str]:
+    """Every credential value present in the given raw config dicts, for redact_toml."""
+    found: set[str] = set()
+    for d in raw_dicts:
+        for path in SECRET_PATHS:
+            val = value_in(d, path)
+            if isinstance(val, str) and val:
+                found.add(val)
+    return frozenset(found)
+
+
+# ── Value lookup ──────────────────────────────────────────────────────────────────────────
+
+_MISSING = object()
+
+# Keys that historically sat bare at the top of config.toml and now belong under [basics].
+# The loader still accepts that shape (with a deprecation warning), so the settings page has
+# to find them there too — otherwise an older config renders as if nothing were configured,
+# which is exactly backwards: the people most likely to still have one are the least likely
+# to recognise what the empty page means.
+_BARE_FALLBACK_STANZA = "basics"
+
+
+def value_in(raw: dict, path: "tuple[str, ...] | str") -> object:
+    """The value of ``path`` in a raw (as-parsed) config dict, or None if absent.
+
+    Walks the declared path, then — for a `[basics]` key — retries bare at the top level for
+    the deprecated flat shape.
+    """
+    if isinstance(path, str):
+        path = tuple(path.split("."))
+    cur: object = raw
+    for part in path:
+        if not isinstance(cur, dict) or part not in cur:
+            cur = _MISSING
+            break
+        cur = cur[part]
+    if cur is not _MISSING:
+        return cur
+    if len(path) == 2 and path[0] == _BARE_FALLBACK_STANZA:
+        return raw.get(path[1])
+    return None
+
+
+def field_for(dotted: str) -> "Field | None":
+    """The catalog entry for a dotted path, or None if the key isn't catalogued."""
+    return next((f for f in FIELDS if f.dotted == dotted), None)
+
+
+# ── Collections ───────────────────────────────────────────────────────────────────────────
+# Stanzas whose keys are the user's own data, not a fixed vocabulary. They get purpose-built
+# read-only renderers in the template rather than catalog entries. The inner key names are
+# recorded here so the drift-lock test can tell a collection member (a per-task `actor`, a
+# manifest `search_id`) from a setting someone forgot to catalog.
+
+# Open-ended: the KEYS are the user's own words, so they can never be enumerated. Anything
+# inside one of these is data, full stop.
+OPEN_ENDED_STANZAS: tuple[str, ...] = (
+    "company_aliases",   # variant spelling -> canonical employer name
+    "labels",            # label key -> display name
+)
+
+# Fixed-vocabulary collections: repeated tables whose inner keys ARE a known set
+# (COLLECTION_MEMBER_KEYS below). Listed separately from the open-ended ones because the
+# distinction decides how a reader — or a drift-check — tells data from a setting: inside
+# `[labels]` an unknown key is normal, inside `[[tasks]]` it is a typo or an uncatalogued
+# setting. Treating all five as opaque would blind any such check to everything after the
+# last collection header in a file, which in config.toml.example is most of the tail.
+TABLE_COLLECTION_STANZAS: tuple[str, ...] = (
+    "tasks",             # [[tasks]]: the Apify feeds this search pulls from
+    "aggregators",       # [[aggregators]]: job boards that hide the real employer
+    "searches",          # [[searches]]: the manifest naming each per-search file
+)
+
+COLLECTION_STANZAS: tuple[str, ...] = OPEN_ENDED_STANZAS + TABLE_COLLECTION_STANZAS
+
+COLLECTION_MEMBER_KEYS: frozenset[str] = frozenset({
+    # [[tasks]]
+    "name", "label", "actor", "label_from_input", "exclude_ats_duplicates",
+    "reset_on_change", "fuzzy_dedup", "schedule_name", "display",
+    # [[searches]]
+    "search_id", "search_name", "search_config_file", "adopts_legacy",
+    # [[aggregators]] / [[aggregators.extract]] — `host` plus any EXTRACTABLE_FIELDS name
+    "host", "company_actual", "title_actual", "description_actual",
+    "work_arrangement_actual", "salary_min_actual", "salary_max_actual",
+    "salary_currency_actual", "geo_fit_actual",
+})
+
+
+# ── Resolution: a field plus the value a given file gives it ──────────────────────────────
+
+@dataclass(frozen=True)
+class Resolved:
+    """One catalog field paired with what a particular config file says about it.
+
+    ``display`` is what the page shows — already masked for a secret, so a template can never
+    print a credential by reaching for the wrong attribute. ``raw`` is kept for the few
+    renderers that need the real type (a checkbox, a list), and is None for a secret: the
+    plaintext reaches the page only through the reveal endpoint, never the initial render.
+    """
+    field: Field
+    raw: object
+    is_set: bool
+    display: str
+
+    @property
+    def is_default(self) -> bool:
+        return not self.is_set and self.field.default is not None
+
+
+def _as_display(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(v) for v in value)
+    return str(value)
+
+
+def resolve_field(f: Field, raw: dict) -> Resolved:
+    """Pair a field with the value ``raw`` gives it, falling back to its documented default.
+
+    Falling back here rather than in the template is what lets the page say "180 days
+    (default)" for a key the file never mentions — which is most of them, and is the
+    difference between a settings page and a dump of the file.
+    """
+    value = value_in(raw, f.path)
+    is_set = value is not None
+    shown = value if is_set else f.default
+    if f.kind == "secret":
+        # Never carry the plaintext past this point: `raw` is what a template reaches for
+        # when it wants a checkbox state or a list, and a secret has no such use.
+        return Resolved(f, None, is_set, mask_secret(shown))
+    return Resolved(f, shown, is_set, _as_display(shown))
+
+
+def resolve_section(section: Section, raw: dict) -> tuple[Resolved, ...]:
+    """Every field of a section, resolved against one raw config dict."""
+    return tuple(resolve_field(f, raw) for f in section.fields())

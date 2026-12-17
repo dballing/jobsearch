@@ -1,0 +1,378 @@
+{# Read-only settings page: every configuration file rendered as disabled form fields.
+   Built by app.py:settings() from the lib/settings_schema.py catalog — there is deliberately
+   no per-field markup here, so adding a setting is a catalog entry and nothing else.
+
+   Values render as DISABLED form controls rather than as text for two reasons: it reads as
+   something you could edit (which is the eventual promise), and the editable phase then
+   becomes "drop the disabled attribute" instead of rewriting the page. #}
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+
+{# One field row. `r` is a settings_schema.Resolved: the catalog entry plus what the file
+   says. A secret's plaintext is never here — `r.display` is already masked and `r.raw` is
+   None for secrets by construction (see Resolved). #}
+{% macro field_row(r, lens_id='') %}
+{% set f = r.field %}
+<div class="row mb-3 align-items-start">
+  <label class="col-lg-4 col-form-label col-form-label-sm">
+    <span class="fw-semibold">{{ f.label }}</span>
+    {% if r.is_default %}<span class="badge text-bg-secondary ms-1 fw-normal">default</span>
+    {% elif not r.is_set %}<span class="badge text-bg-light text-muted ms-1 fw-normal">not set</span>{% endif %}
+    <div class="text-muted small mt-1" style="font-weight:400">{{ f.help }}</div>
+    <div class="text-muted" style="font-size:.75em">
+      <code>{{ f.dotted }}</code>
+      {% if f.doc_anchor %}
+      <a href="https://github.com/dballing/jobsearch/blob/main/docs/configuration.md#{{ f.doc_anchor }}"
+         target="_blank" rel="noopener" class="ms-1" title="Full reference for this setting">docs</a>
+      {% endif %}
+    </div>
+  </label>
+  <div class="col-lg-8">
+    {% if f.kind == 'secret' %}
+      <div class="input-group input-group-sm">
+        <input type="text" class="form-control font-monospace" disabled
+               data-secret="{{ f.dotted }}" data-lens="{{ lens_id }}"
+               value="{{ r.display }}" placeholder="not set">
+        {% if r.is_set %}
+        <button class="btn btn-outline-secondary" type="button"
+                onclick="revealSecret(this)" title="Show the full value">
+          <i class="bi bi-eye"></i>
+        </button>
+        {% endif %}
+      </div>
+    {% elif f.kind == 'bool' %}
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" disabled {% if r.raw %}checked{% endif %}>
+        <span class="small text-muted">{{ r.display }}</span>
+      </div>
+    {% elif f.kind == 'longtext' %}
+      <textarea class="form-control form-control-sm font-monospace" disabled
+                rows="{{ [ (r.display.splitlines() | length) + 1, 14 ] | min }}"
+                placeholder="not set">{{ r.display }}</textarea>
+      {% if r.display %}
+      <div class="text-muted" style="font-size:.75em">{{ r.display | length }} characters</div>
+      {% endif %}
+    {% elif f.kind == 'list' %}
+      {% if r.raw %}
+      <div class="d-flex flex-wrap gap-1">
+        {% for item in r.raw %}<span class="badge text-bg-secondary fw-normal">{{ item }}</span>{% endfor %}
+      </div>
+      <div class="text-muted" style="font-size:.75em">{{ r.raw | length }} entries</div>
+      {% else %}
+      <input type="text" class="form-control form-control-sm" disabled placeholder="none">
+      {% endif %}
+    {% elif f.kind == 'choice' %}
+      <select class="form-select form-select-sm" disabled>
+        <option>{{ r.display or '—' }}</option>
+      </select>
+    {% else %}
+      <input type="text" class="form-control form-control-sm{% if f.kind == 'path' %} font-monospace{% endif %}"
+             disabled value="{{ r.display }}" placeholder="not set">
+    {% endif %}
+  </div>
+</div>
+{% endmacro %}
+
+{# A whole section's fields, non-advanced first, advanced tucked into a <details>. The split
+   is per-section rather than page-wide so an advanced knob stays next to the plain settings
+   it modifies instead of in a distant pile. #}
+{% macro field_section(sec, resolved, lens_id='') %}
+{% set plain = resolved | rejectattr('field.advanced') | list %}
+{% set deep  = resolved | selectattr('field.advanced') | list %}
+{% for r in plain %}{{ field_row(r, lens_id) }}{% endfor %}
+{% if deep %}
+<details class="mb-2">
+  <summary class="small text-muted" style="cursor:pointer">
+    Advanced — {{ deep | length }} more setting{{ '' if deep|length == 1 else 's' }}
+  </summary>
+  <div class="mt-3">{% for r in deep %}{{ field_row(r, lens_id) }}{% endfor %}</div>
+</details>
+{% endif %}
+{% endmacro %}
+
+{# A config file's raw text, redacted. The point of showing it is the half the form fields
+   can't: your comments, your layout, your file. #}
+{% macro raw_file(fv) %}
+{% if fv.text is not none %}
+<details class="mt-3">
+  <summary class="small text-muted" style="cursor:pointer">View the file as written ({{ fv.name }})</summary>
+  <pre class="border rounded p-2 mt-2 small" style="max-height:28rem;overflow:auto"><code>{{ fv.text }}</code></pre>
+</details>
+{% elif fv.error %}
+<div class="alert alert-warning py-2 small mt-2">Couldn't read {{ fv.path }} — {{ fv.error }}</div>
+{% endif %}
+{% endmacro %}
+
+
+{% block content %}
+<div class="container-fluid" style="max-width:68rem">
+
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <h4 class="mb-0">Settings</h4>
+    <span class="badge text-bg-secondary">Read-only for now</span>
+  </div>
+
+  {# The honest framing, stated once and up front: this page is a window, not yet a door.
+     Saying so beats letting someone discover it by clicking a field that won't focus. #}
+  <div class="alert alert-info py-2 small">
+    This page shows everything the app is currently configured with. <strong>Editing here
+    isn't built yet</strong> — for now, change a setting by editing the file it lives in
+    (each section says which). The app picks up a saved change on its own; no restart, except
+    for the two settings that say otherwise.
+  </div>
+
+  {% if drift %}
+  <div class="alert alert-warning py-2 small">
+    <strong>Restart needed.</strong> {{ drift | join(', ') }} changed in the config file since
+    the app started. The app is still using the old value until it's restarted.
+  </div>
+  {% endif %}
+
+  {# ── Where the files are ── #}
+  <div class="card mb-4">
+    <div class="card-header fw-semibold">Where your settings live</div>
+    <div class="card-body">
+      <p class="small text-muted">
+        These are plain text files. You can edit them by hand in any text editor — this page
+        and the files are two views of the same thing.
+      </p>
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>File</th><th>Holds</th><th class="text-nowrap">Last changed</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="font-monospace small">{{ canonical.path }}</td>
+            <td class="small">Settings shared by every search{% if is_multi_search %}, and the list of searches{% endif %}</td>
+            <td class="small text-nowrap">{{ canonical.mtime or '—' }}</td>
+          </tr>
+          {% for lens in lenses %}
+          {% if lens.file.path != canonical.path %}
+          <tr>
+            <td class="font-monospace small">{{ lens.file.path }}</td>
+            <td class="small">The “{{ lens.name }}” search</td>
+            <td class="small text-nowrap">{{ lens.file.mtime or '—' }}</td>
+          </tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {# ── Shared settings (accounts first, machinery collapsed) ── #}
+  {% for sec, resolved in global_sections %}
+  <div class="card mb-4">
+    <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+      <span>{{ sec.title }}</span>
+      <span class="text-muted small fw-normal font-monospace">{{ canonical.name }}</span>
+    </div>
+    <div class="card-body">
+      <p class="small text-muted">{{ sec.blurb }}</p>
+      {% if sec.advanced %}
+      <details>
+        <summary class="small text-muted" style="cursor:pointer">Show {{ resolved | length }} settings</summary>
+        <div class="mt-3">{{ field_section(sec, resolved) }}</div>
+      </details>
+      {% else %}
+      {{ field_section(sec, resolved) }}
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+
+  {# ── One card per search ── #}
+  {% for lens in lenses %}
+  <div class="card mb-4">
+    <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+      <span>
+        {% if is_multi_search %}Search: {{ lens.name }}{% else %}Your job search{% endif %}
+      </span>
+      <span class="text-muted small fw-normal font-monospace">{{ lens.file.name }}</span>
+    </div>
+    <div class="card-body">
+
+      {% if is_multi_search %}
+      {# The id is shown because it explains the DB and the ?search= URLs — and warned about
+         because renaming it doesn't move anything: it orphans every stored row (status,
+         scores, notes) and silently re-ingests the whole backlog. See config.Search. #}
+      <div class="row mb-3 align-items-center">
+        <label class="col-lg-4 col-form-label col-form-label-sm">
+          <span class="fw-semibold">Internal name</span>
+          <div class="text-muted small" style="font-weight:400">
+            Used to tag everything stored for this search. <strong>Don't rename it</strong> —
+            it isn't a label, and changing it hides every job, score and note you have here.
+          </div>
+        </label>
+        <div class="col-lg-8">
+          <input type="text" class="form-control form-control-sm font-monospace" disabled
+                 value="{{ lens.id }}">
+        </div>
+      </div>
+      {% endif %}
+
+      {% for sec, resolved in lens.sections %}
+      <p class="small text-muted">{{ sec.blurb }}</p>
+      {{ field_section(sec, resolved, lens.id) }}
+      {% endfor %}
+
+      {% if lens.resume_chars is not none %}
+      <div class="alert alert-light border py-2 small">
+        Your resume was read successfully — {{ '{:,}'.format(lens.resume_chars) }} characters
+        of text. Run <code>./tools/preview_resume.sh</code> to see exactly what the scorer
+        sees, in case a PDF came out garbled.
+      </div>
+      {% endif %}
+
+      {# Feeds: the [[tasks]] that bring postings into this search. #}
+      <h6 class="mt-4">Where jobs come from</h6>
+      <p class="small text-muted">
+        Each row is a saved search set up in your Apify account. The app checks them on a
+        schedule and files whatever's new into this search.
+      </p>
+      {% if lens.tasks %}
+      <table class="table table-sm align-middle">
+        <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th></tr></thead>
+        <tbody>
+          {% for t in lens.tasks %}
+          <tr>
+            <td class="font-monospace small">{{ t.get('name', '—') }}</td>
+            <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
+            <td class="small">
+              {% if t.get('label') %}<span class="badge bg-secondary">{{ t['label'] }}</span>
+              {% elif t.get('label_from_input') %}<span class="text-muted">from the run’s input</span>
+              {% else %}—{% endif %}
+            </td>
+            <td class="small">
+              {% set sched = t.get('schedule_name') %}
+              {% if sched is string %}{{ sched }}
+              {% elif sched %}{{ sched | join(', ') }}
+              {% else %}<span class="text-muted">any</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="small text-warning">
+        No feeds configured — this search will never receive any jobs.
+      </p>
+      {% endif %}
+
+      {% if lens.labels %}
+      <h6 class="mt-4">Label names</h6>
+      <p class="small text-muted">Short codes stored with each job, and what they're shown as.</p>
+      <div class="d-flex flex-wrap gap-2">
+        {% for key, name in lens.labels | dictsort %}
+        <span class="badge text-bg-light border text-dark fw-normal">
+          <code>{{ key }}</code> → {{ name }}
+        </span>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {{ raw_file(lens.file) }}
+    </div>
+  </div>
+  {% endfor %}
+
+  {# ── Shared reference data ── #}
+  <div class="card mb-4">
+    <div class="card-header fw-semibold">Employer name corrections</div>
+    <div class="card-body">
+      <p class="small text-muted">
+        Job sites spell the same employer several ways. These pairs fold the variants into one
+        name, so a company's jobs group together instead of scattering. The app adds entries
+        here itself when you rename an employer in the jobs list.
+      </p>
+      {% if aliases %}
+      <table class="table table-sm mb-0">
+        <thead><tr><th>Spelled as</th><th>Stored as</th></tr></thead>
+        <tbody>
+          {% for variant, canonical_name in aliases | dictsort(by='value') %}
+          <tr><td class="small">{{ variant }}</td><td class="small fw-semibold">{{ canonical_name }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="small text-muted mb-0">None yet.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card mb-4">
+    <div class="card-header fw-semibold">Sites that hide the employer</div>
+    <div class="card-body">
+      <p class="small text-muted">
+        Some job boards repost other companies' jobs under their own name. Listing one here
+        marks its postings so you can see which ones still need the real employer filled in —
+        and stops the AI from mistaking the board for the hiring company.
+      </p>
+      {% if aggregators %}
+      <table class="table table-sm mb-0">
+        <thead><tr><th>Board</th><th>Can the real employer be read automatically?</th></tr></thead>
+        <tbody>
+          {% for a in aggregators %}
+          <tr>
+            <td class="small fw-semibold">{{ a.name }}</td>
+            <td class="small">
+              {% if a.extracts %}
+              Yes, for {{ a.extracts | map(attribute='host') | join(', ') }} — paste a posting's
+              address into the job preview and it fills in what it finds.
+              {% else %}
+              <span class="text-muted">Not yet — the real employer has to be typed in by hand.</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="small text-muted mb-0">None configured.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {# The canonical file's raw text goes last: by here the reader has seen everything in it
+     laid out, so this is the "show me the actual file" escape hatch rather than the lede. #}
+  <div class="card mb-5">
+    <div class="card-header fw-semibold">The shared settings file</div>
+    <div class="card-body">
+      <p class="small text-muted mb-0">
+        <span class="font-monospace">{{ canonical.path }}</span> — credentials are blanked out
+        below even though they're in the file, so this is safe to screenshot.
+      </p>
+      {{ raw_file(canonical) }}
+    </div>
+  </div>
+
+</div>
+
+<script>
+// Fetch one credential on demand. It is deliberately NOT in the page source: the initial
+// render only ever carries the masked form, so a saved page, a screenshot or a snapshot
+// golden cannot leak it. The server re-checks that the requested key is a known secret, so
+// this button is a convenience, not the access control.
+async function revealSecret(btn) {
+  const input = btn.parentElement.querySelector('input[data-secret]');
+  if (input.dataset.revealed === '1') {           // toggle back to masked
+    input.value = input.dataset.masked;
+    input.dataset.revealed = '0';
+    btn.innerHTML = '<i class="bi bi-eye"></i>';
+    return;
+  }
+  const lens = input.dataset.lens;
+  const url = `/settings/secret/${encodeURIComponent(input.dataset.secret)}`
+            + (lens ? `?lens=${encodeURIComponent(lens)}` : '');
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(resp.status);
+    const data = await resp.json();
+    input.dataset.masked = input.value;
+    input.value = data.value || '';
+    input.dataset.revealed = '1';
+    btn.innerHTML = '<i class="bi bi-eye-slash"></i>';
+  } catch (e) {
+    btn.innerHTML = '<i class="bi bi-exclamation-triangle"></i>';
+  }
+}
+</script>
+{% endblock %}
