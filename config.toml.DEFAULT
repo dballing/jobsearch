@@ -72,9 +72,11 @@
 
 # Database file — where every job, note and attachment record is stored. Set this in your
 # own config.toml to put it elsewhere; the settings page has a button that moves the file
-# and re-points the app in one step. Relative paths resolve from wherever the app was
-# started — every .sh wrapper cd's to the repo root first, so the default is stable, but
-# an absolute path is the defensive choice if you ever run the modules directly.
+# and re-points the app in one step. A relative path resolves against the folder holding
+# the config file that declares it — NOT whatever directory you happened to run from — so
+# "jobs.db" always means the one sitting beside your config.toml, however the app was
+# launched. That is the same rule search_config_file, resume_file and aggregators.toml
+# already follow.
 db_path = "jobs.db"
 
 # Attachments folder — where files you attach to a job are saved. Same again: override it

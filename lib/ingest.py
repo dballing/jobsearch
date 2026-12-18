@@ -2255,8 +2255,7 @@ def main() -> None:
     # behavioural no-op that makes that impossible. Done from the batch entry points because
     # they run on cron and already own a writer lock and a NOTE channel; the web app reports it
     # and offers a button instead of mutating config.toml inside a page load.
-    _pinned_written, _pinned_err = materialize_pinned_paths(
-        config_path, {"db_path": app_cfg.db_path, "uploads_dir": app_cfg.uploads_dir})
+    _pinned_written, _pinned_err = materialize_pinned_paths(config_path)
     if _pinned_err:
         print(f"NOTE: could not pin the data paths into your config ({_pinned_err}); they "
               f"still follow {DEFAULTS_SHIPPED}.")

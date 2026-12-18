@@ -287,6 +287,41 @@ def parse_aggregators(raw: object, where: str) -> tuple[Aggregator, ...]:
     return tuple(aggs)
 
 
+def resolve_pinned_path(value: str, config_dir) -> str:
+    """A ``db_path``/``uploads_dir`` value as an absolute path, anchored to ``config_dir``.
+
+    Relative-to-CWD was the original behaviour and it is a quiet trap: every ``.sh`` wrapper
+    ``cd``s to the repo root, so the default works — right up until someone runs
+    ``python3 lib/ingest.py`` from elsewhere, at which point ``jobs.db`` names a DIFFERENT
+    file, gets created empty, and (because the writer lock is keyed on ``realpath(db_path)``)
+    takes a DIFFERENT lock, so it does not even serialize against the real ingest. Resolving
+    once at load removes the whole class.
+
+    The anchor is the CONFIG FILE's directory, not the code's — the same choice, and the same
+    reason, as :func:`defaults_path_for` and :func:`aggregator_sources`: a path in a config
+    file is relative to that config. Anchoring to ``__file__`` would mean a throwaway config
+    in a tmp dir saying ``db_path = "jobs.db"`` resolves onto the REAL database, which is a
+    far worse failure than anything this fixes. For an ordinary install the two are the same
+    directory anyway.
+
+    The result is made ABSOLUTE, which matters because ``--config`` itself defaults to the
+    relative ``"config.toml"`` — so ``config_dir`` is often ``.`` and joining alone would hand
+    back ``jobs.db`` unchanged, i.e. nothing fixed. Resolving once here pins the answer to the
+    cwd at LOAD time, so a later ``chdir`` (or a ``realpath`` taken in another process for the
+    writer lock) cannot quietly mean a different file.
+
+    Note what that leaves: with a relative ``--config`` and a foreign cwd the config file
+    itself is not found and the run dies loudly, which is the safe failure. The silent one —
+    an absolute ``--config`` naming a config whose relative ``db_path`` then resolved against
+    whatever directory the process happened to start in — is the case this closes.
+
+    An already-absolute value is returned untouched. ``~`` is deliberately NOT expanded:
+    nothing expanded it before, so doing it here would silently relocate anyone who has a
+    literal ``~`` directory today.
+    """
+    return os.path.abspath(os.path.join(str(config_dir), str(value)))
+
+
 def defaults_path_for(config_dir) -> Path:
     """Where the shipped defaults live for a config in ``config_dir``.
 
@@ -660,6 +695,12 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
     shipped_defaults = load_shipped_defaults(path.parent)
     shared = overlay_defaults(_flatten_basics(shipped_defaults, path),
                               _flatten_basics(canonical, path))
+    # A relative data path is resolved HERE, once, against the config file's own directory —
+    # never against the process's cwd. See `resolve_pinned_path` for why the anchor is the
+    # config rather than the code.
+    for _k in PINNED_PATH_KEYS:
+        if _k in shared:
+            shared[_k] = resolve_pinned_path(shared[_k], path.parent)
     # The per-search equivalent, applied inside the loop below. Loaded once here rather than
     # per search: it is the same file for all of them, and loading it up front means a broken
     # one is reported before any lens is parsed.
@@ -1791,12 +1832,18 @@ def undeclared_pinned_paths(config_path) -> tuple[str, ...]:
     return tuple(k for k in PINNED_PATH_KEYS if k not in basics and k not in raw)
 
 
-def materialize_pinned_paths(config_path, values: dict) -> tuple[tuple[str, ...], "str | None"]:
-    """Write the effective value of any undeclared pinned path into the user's config.
+def materialize_pinned_paths(config_path) -> tuple[tuple[str, ...], "str | None"]:
+    """Write the shipped value of any undeclared pinned path into the user's config.
 
-    ``values`` maps key → the value to write (the caller resolves it; this module does not
-    decide policy). Returns ``(written_keys, error)``; ``((), None)`` means there was nothing
-    to do, which is the common case after the first run.
+    Returns ``(written_keys, error)``; ``((), None)`` means there was nothing to do, which is
+    the common case after the first run.
+
+    The value written is the SHIPPED one, verbatim — `jobs.db`, not the absolute path it
+    resolves to. By definition the key is absent here, so the shipped value is exactly what
+    the config already effectively says, which is what makes this a no-op; writing the
+    resolved form instead would bake a machine-specific path into a file that is otherwise
+    portable, and would silently stop following the repo if it ever moved. Read from the
+    shipped file rather than taken as an argument so no caller can get that wrong.
 
     Verify-before-write like every other writer here: the candidate goes through the real
     loader and the effective config must come out changed in exactly these keys — which, since
@@ -1812,8 +1859,9 @@ def materialize_pinned_paths(config_path, values: dict) -> tuple[tuple[str, ...]
         original = path.read_text(encoding="utf-8")
     except OSError as e:
         return (), f"could not read {path.name}: {e}"
+    shipped = load_shipped_defaults(path.parent).get("basics") or {}
     nl = "\r\n" if "\r\n" in original else "\n"
-    changes = {("basics", k): encode_toml_value(values[k]) for k in missing if k in values}
+    changes = {("basics", k): encode_toml_value(shipped[k]) for k in missing if k in shipped}
     if not changes:
         return (), None
     candidate = set_keys(original, changes, nl)

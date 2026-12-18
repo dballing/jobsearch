@@ -11,6 +11,8 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -475,10 +477,11 @@ def test_the_refusal_the_dialog_shows_carries_a_message(relocatable, client):
 # a path that probably doesn't exist, `ensure_schema` creates an empty database there, and it
 # looks exactly like a working one with no jobs yet.
 
-def test_resetting_a_pinned_path_that_means_a_different_file_is_refused(relocatable, client):
-    """The fixture's database is at an absolute tmp path, so the shipped `jobs.db` resolves
-    somewhere else entirely — which makes this the dangerous case, and it must refuse."""
-    canonical, db, _uploads = relocatable
+def test_resetting_a_pinned_path_that_means_a_different_file_is_refused(named_db, client):
+    """`named_db`'s database is `myjobs.db`, so the shipped `jobs.db` resolves to a DIFFERENT
+    file beside it — the dangerous case, and it must refuse rather than point the app at a
+    path with no data in it."""
+    canonical, db, _uploads = named_db
     before = canonical.read_text()
     status, data = _move(client, field="basics.db_path", mode="default")
     assert status == 409
@@ -489,14 +492,14 @@ def test_resetting_a_pinned_path_that_means_a_different_file_is_refused(relocata
 
 
 def test_resetting_a_pinned_path_to_the_same_file_rewrites_it_the_short_way(
-        relocatable, client, tmp_path, monkeypatch):
-    """The case this exists for: `/long/path/to/jobs.db` and the shipped `jobs.db` are the
-    same bytes, so this is a pure re-spelling. Nothing moves, the VALUE is written rather than
-    the key removed, and crucially the restart banner must NOT fire — `config_drift` compares
-    strings, so the re-point is what keeps it honest."""
+        relocatable, client, tmp_path):
+    """The case this exists for: `<tmp>/jobs.db` spelled out and the shipped `jobs.db` are the
+    same bytes once the anchor is the config's own directory, so this is a pure re-spelling.
+    Nothing moves, the VALUE is written rather than the key removed, and crucially the restart
+    banner must NOT fire — `config_drift` compares strings, so the re-point is what keeps it
+    honest."""
     canonical, db, _uploads = relocatable
-    monkeypatch.chdir(tmp_path)                     # what `jobs.db` resolves against
-    assert os.path.realpath("jobs.db") == os.path.realpath(str(db))
+    assert config.resolve_pinned_path("jobs.db", tmp_path) == str(db)
 
     status, data = _move(client, field="basics.db_path", mode="default")
     assert status == 200, data
@@ -504,19 +507,25 @@ def test_resetting_a_pinned_path_to_the_same_file_rewrites_it_the_short_way(
     assert db.exists() and db.stat().st_size > 0    # untouched
     # WRITTEN, not deleted: an absent key would follow config.toml.DEFAULT forever after.
     assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == "jobs.db"
-    assert app.current_config().db_path == "jobs.db"
+    # The FILE says the short spelling; the loader resolves it against the config's directory,
+    # which is the same bytes it had before — hence no drift and no restart banner.
+    assert app.current_config().db_path == str(db)
     assert app.config_drift() == []
 
 
-def test_the_preview_says_whether_clearing_would_be_a_no_op(relocatable, client, tmp_path,
-                                                            monkeypatch):
+def test_the_preview_says_whether_resetting_would_be_a_no_op(named_db, client, tmp_path):
+    """`default_same_file` is the whole basis for enabling or disabling the button, so it is
+    pinned in both directions — here against a database the default does NOT name."""
     base = "/settings/relocate?field=basics.db_path&to=" + str(tmp_path / "elsewhere.db")
     off = client.get(base).get_json()
     assert off["declared"] is True and off["default_to"] == "jobs.db"
     assert off["default_same_file"] is False
 
-    monkeypatch.chdir(tmp_path)
-    on = client.get(base).get_json()
+
+def test_the_preview_reports_a_no_op_reset_when_the_default_is_the_same_file(relocatable,
+                                                                            client, tmp_path):
+    on = client.get("/settings/relocate?field=basics.db_path"
+                    f"&to={tmp_path / 'elsewhere.db'}").get_json()
     assert on["default_same_file"] is True
 
 
@@ -572,7 +581,8 @@ def named_db(config_file, tmp_path, monkeypatch):
     monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (str(db), False))
     monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (str(uploads), False))
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.chdir(tmp_path)
+    # No chdir: the anchor for a relative path is the CONFIG's directory, which is tmp_path
+    # here, so the shipped `jobs.db` lands beside `myjobs.db` whatever the cwd happens to be.
     return canonical, db, uploads
 
 
@@ -642,8 +652,7 @@ def test_materializing_writes_the_effective_value_and_changes_nothing_else(confi
     canonical = config_file('[basics]\nusername = "u"\n',
                             lens='[viability]\nenabled = false\n')
     before = config.load_config(canonical)
-    written, err = config.materialize_pinned_paths(
-        canonical, {"db_path": before.db_path, "uploads_dir": before.uploads_dir})
+    written, err = config.materialize_pinned_paths(canonical)
     assert err is None and set(written) == {"db_path", "uploads_dir"}
     after = config.load_config(canonical)
     # The whole point: more explicit, identically behaved.
@@ -655,11 +664,9 @@ def test_materializing_writes_the_effective_value_and_changes_nothing_else(confi
 def test_materializing_twice_is_a_no_op(config_file, tmp_path):
     canonical = config_file('[basics]\nusername = "u"\n',
                             lens='[viability]\nenabled = false\n')
-    cfg = config.load_config(canonical)
-    vals = {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir}
-    config.materialize_pinned_paths(canonical, vals)
+    config.materialize_pinned_paths(canonical)
     text = canonical.read_text()
-    assert config.materialize_pinned_paths(canonical, vals) == ((), None)
+    assert config.materialize_pinned_paths(canonical) == ((), None)
     assert canonical.read_text() == text
 
 
@@ -668,9 +675,7 @@ def test_materializing_leaves_a_declared_path_alone(config_file, tmp_path):
     mine = str(tmp_path / "mine.db")
     canonical = config_file(f'[basics]\ndb_path = "{mine}"\n',
                             lens='[viability]\nenabled = false\n')
-    cfg = config.load_config(canonical)
-    written, err = config.materialize_pinned_paths(
-        canonical, {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir})
+    written, err = config.materialize_pinned_paths(canonical)
     assert err is None and written == ("uploads_dir",)
     assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == mine
 
@@ -699,3 +704,61 @@ def test_the_notice_skips_a_path_the_environment_owns(config_file, tmp_path, mon
     monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (app.DB_PATH, True))
     monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (app.UPLOADS_DIR, False))
     assert app._unpinned_paths() == ["the attachments folder"]
+
+
+# ── The anchor is the CONFIG, not the code ───────────────────────────────────────────────
+# The tempting anchor for a relative data path is the application root, derived from
+# __file__. It is the wrong one, and dangerously so: the suite runs real entry points
+# against throwaway configs, so a tmp config saying `db_path = "jobs.db"` would resolve onto
+# the REPO's database — a developer's actual 45,000 jobs — and `ensure_schema`/`_migrate`
+# would then write to it. Anchoring to the config file's own directory makes that impossible
+# and matches what every other relative path here already does (`search_config_file` off the
+# canonical's directory, `resume_file` off the lens file's, `aggregators.toml` off the
+# config's). These two keys were the only cwd-relative ones in the codebase.
+
+_REPO_ROOT = pathlib.Path(app.__file__).resolve().parent.parent
+
+
+def test_a_relative_data_path_ignores_the_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    here = config.resolve_pinned_path("jobs.db", "/somewhere/else")
+    monkeypatch.chdir("/")
+    assert config.resolve_pinned_path("jobs.db", "/somewhere/else") == here
+    assert here == os.path.join("/somewhere/else", "jobs.db")
+
+
+def test_an_absolute_data_path_is_left_alone(tmp_path):
+    assert config.resolve_pinned_path(str(tmp_path / "x.db"), "/anchor") == str(tmp_path / "x.db")
+
+
+def test_a_throwaway_config_can_never_resolve_onto_the_repos_own_database(config_file,
+                                                                         tmp_path):
+    """The question this whole anchor choice answers. A tmp config with the SHIPPED relative
+    defaults must land in the tmp directory, never in the checkout."""
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    cfg = config.load_config(canonical)
+    assert pathlib.Path(cfg.db_path).parent == tmp_path
+    assert pathlib.Path(cfg.uploads_dir).parent == tmp_path
+    # Said explicitly, because this is the sentence that matters.
+    assert os.path.realpath(cfg.db_path) != os.path.realpath(_REPO_ROOT / "jobs.db")
+    assert os.path.realpath(cfg.uploads_dir) != os.path.realpath(_REPO_ROOT / "uploads")
+
+
+def test_a_real_entry_point_run_from_a_foreign_cwd_stays_in_its_own_config_dir(
+        config_file, tmp_path):
+    """The same guarantee through a SUBPROCESS, which is the shape that would actually bite:
+    the module is loaded the way an entry point loads it, from a cwd that is neither the repo
+    nor the config's directory."""
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, config; c = config.load_config(sys.argv[1]); print(c.db_path)",
+         str(canonical)],
+        cwd="/", capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(_REPO_ROOT / "lib")})
+    assert out.returncode == 0, out.stderr
+    resolved = out.stdout.strip()
+    assert pathlib.Path(resolved).parent == tmp_path, resolved
+    assert os.path.realpath(resolved) != os.path.realpath(_REPO_ROOT / "jobs.db")

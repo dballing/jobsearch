@@ -38,8 +38,8 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
                     load_shipped_defaults, materialize_pinned_paths, remove_aggregator_name,
-                    toml_basic_string, undeclared_pinned_paths, verify_candidate,
-                    write_config_atomically)
+                    resolve_pinned_path, toml_basic_string, undeclared_pinned_paths,
+                    verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
 from config import set_keys as config_set_keys
@@ -2922,6 +2922,10 @@ def relocate_preview():
         return jsonify(error="invalid", message="A path is required."), 400
     attr = _pinned_attr(field)
     current = DB_PATH if attr == "db_path" else UPLOADS_DIR
+    # Resolved the same way `load_config` will resolve it — against the CONFIG's directory,
+    # never the cwd of whatever process happens to be asking. Otherwise the dialog would
+    # report on one path and the app would then open another.
+    target = resolve_pinned_path(target, current_config().aliases_path.parent)
     # `default_*` is what the "go back to the default" row needs: the shipped spelling, and
     # whether clearing the key would land on the same file (a re-spelling) or somewhere else
     # (a relocation wearing a Reset button's clothes). The page must not work that out for
@@ -2934,7 +2938,9 @@ def relocate_preview():
             "declared": attr in (current_config().raw_canonical.get("basics") or {}),
             "default_to": shipped_default,
             "default_same_file": bool(shipped_default) and (
-                os.path.realpath(shipped_default) == os.path.realpath(current))}
+                os.path.realpath(resolve_pinned_path(
+                    shipped_default, current_config().aliases_path.parent))
+                == os.path.realpath(current))}
     if attr == "db_path":
         info["sidecars"] = [p.name for p in relocate.sidecar_paths(current)]
     else:
@@ -2985,10 +2991,14 @@ def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str
         return jsonify(error="invalid", message=(
             f"{DEFAULTS_SHIPPED} ships no default for {attr}, so there is nothing to fall "
             f"back to.")), 400
-    if os.path.realpath(target) != os.path.realpath(current):
+    # The shipped value is a relative spelling; it is WRITTEN as-is (portable, and what the
+    # file would have inherited) but COMPARED and re-pointed resolved, since that is what the
+    # loader will hand the rest of the app.
+    target_abs = resolve_pinned_path(target, cfg.aliases_path.parent)
+    if os.path.realpath(target_abs) != os.path.realpath(current):
         return jsonify(error="refused", message=(
             f"The default is {target!r}, which is not where your data is — it resolves to "
-            f"{os.path.realpath(target)}. Setting it would point the app there and leave your "
+            f"{target_abs}. Setting it would point the app there and leave your "
             f"data behind. Enter that path above instead and choose whether to move the data "
             f"or start fresh. Nothing was changed.")), 409
 
@@ -3007,10 +3017,10 @@ def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str
         return jsonify(error="write",
                        message=f"Could not update {canonical.name}: {err}"), 500
 
-    # Re-point even though no file moved: the effective value is now the shipped spelling, and
-    # `config_drift` compares the config value against the startup value as STRINGS — so
-    # without this the banner would claim a restart is due for a path that didn't change.
-    _repoint_pinned(attr, target)
+    # Re-point even though no file moved: `config_drift` compares the config value against the
+    # startup value as STRINGS, and the config value is the RESOLVED one — so re-pointing with
+    # the shipped spelling instead would leave a banner up over a path that didn't change.
+    _repoint_pinned(attr, target_abs)
     return jsonify(ok=True, changed=1, message=(
         f"{UNEDITABLE_FIELDS[field].capitalize()} is now set to {target}, the standard "
         f"location. Nothing moved — that is the same file, spelled the short way — and the "
@@ -3031,9 +3041,7 @@ def pin_paths():
     Nothing about the effective config changes — `materialize_pinned_paths` verifies exactly
     that — so there is no re-point, no lock and no restart. Only the file gets more explicit.
     """
-    cfg = current_config()
-    written, err = materialize_pinned_paths(
-        _config_path, {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir})
+    written, err = materialize_pinned_paths(_config_path)
     if err:
         return jsonify(error="refused", message=f"Nothing was written: {err}"), 400
     if not written:
@@ -3083,7 +3091,15 @@ def relocate_pinned():
     current = DB_PATH if attr == "db_path" else UPLOADS_DIR
     if mode == "default":
         return _reset_pinned_to_default(cfg, field, attr, current)
-    if os.path.realpath(target) == os.path.realpath(current):
+    # TWO forms, and the split is deliberate. `target` stays the string as typed and is what
+    # gets WRITTEN — so entering `jobs.db` records `jobs.db`, portable and matching what the
+    # materializer would have written, rather than a machine-specific absolute path nobody
+    # asked for. `target_abs` is the path the LOADER will produce from it, and is what every
+    # filesystem decision uses: the same-place refusal, the collision check, the move itself,
+    # and the re-point. Mixing them up is how the dialog ends up reporting on one file while
+    # the app opens another.
+    target_abs = resolve_pinned_path(target, cfg.aliases_path.parent)
+    if os.path.realpath(target_abs) == os.path.realpath(current):
         return jsonify(error="invalid", message="That is where it already is."), 400
 
     stanza_key = ("basics", attr)
@@ -3116,20 +3132,20 @@ def relocate_pinned():
                     "An ingest or re-score is running right now. Nothing was moved — try "
                     "again when it finishes.")), 409
             if mode == "move":
-                if err := relocate.move_database(current, target):
+                if err := relocate.move_database(current, target_abs):
                     return jsonify(error="refused", message=f"Refused: {err}"), 400
                 moved_note = "Your database and its history moved with it."
             else:
-                if err := relocate.create_database(target):
+                if err := relocate.create_database(target_abs):
                     return jsonify(error="refused", message=f"Refused: {err}"), 400
                 moved_note = (f"A new, empty database was created. The old one is untouched at "
                               f"{current} — point back at it if this was a mistake.")
         else:
             if mode == "move":
-                n, err = relocate.move_uploads(get_db(), current, target)
+                n, err = relocate.move_uploads(get_db(), current, target_abs)
                 if err:
                     return jsonify(error="refused", message=f"Refused: {err}"), 400
-                stranded = len(relocate.missing_attachment_files(get_db(), target))
+                stranded = len(relocate.missing_attachment_files(get_db(), target_abs))
                 moved_note = f"{n} attachment file(s) moved."
                 if stranded:
                     # Already missing before the move — worth saying, because the natural
@@ -3138,13 +3154,13 @@ def relocate_pinned():
                                    f"already missing beforehand.")
             else:
                 rows, names = relocate.attachment_inventory(get_db())
-                if err := relocate.destination_problem(target):
+                if err := relocate.destination_problem(target_abs):
                     return jsonify(error="refused", message=f"Refused: {err}"), 400
                 try:
-                    Path(target).mkdir(parents=True, exist_ok=True)
+                    Path(target_abs).mkdir(parents=True, exist_ok=True)
                 except OSError as e:
                     return jsonify(error="refused",
-                                   message=f"Refused: could not create {target} ({e})."), 400
+                                   message=f"Refused: could not create {target_abs} ({e})."), 400
                 moved_note = (f"{rows} attachment record(s) across {len(names)} file(s) now "
                               f"point at files that are no longer there; the files are still "
                               f"in {current}." if rows else "There were no attachments to move.")
@@ -3155,12 +3171,12 @@ def relocate_pinned():
             return jsonify(error="write", message=(
                 f"The data was moved, but {canonical.name} could not be updated ({err}) — so "
                 f"the app is still configured for the old path. Set {stanza_key[1]} to "
-                f"{target} by hand.")), 500
+                f"{target_abs} by hand.")), 500
     finally:
         if lock is not None:
             lock.close()
 
-    _repoint_pinned(attr, target)
+    _repoint_pinned(attr, target_abs)
     if attr == "db_path":
         # The same thing a restart would do, now that DB_PATH is the new file: ensure_schema
         # then _migrate. Required for `fresh` (ingest.SCHEMA is only the base — `_migrate`
@@ -3169,7 +3185,7 @@ def relocate_pinned():
         # for `move`, where the migrations are idempotent and already applied.
         _init_db()
     return jsonify(ok=True, changed=1, message=(
-        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"))
+        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target_abs}. {moved_note}"))
 
 
 @app.post("/settings/alias")

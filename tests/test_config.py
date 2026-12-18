@@ -57,8 +57,9 @@ def test_missing_basics_bare_key_fallback_warns(tmp_path, capsys):
                'db_path = "jobs.db"\nuploads_dir = "up"\n'
                '[[searches]]\nsearch_id = "s"\nsearch_config_file = "searches/s.toml"\n')
     cfg = load_config(p)
-    assert cfg.db_path == "jobs.db"
-    assert cfg.uploads_dir == "up"
+    # Resolved against the config's own directory now, not left relative to the cwd.
+    assert cfg.db_path == str(tmp_path / "jobs.db")
+    assert cfg.uploads_dir == str(tmp_path / "up")
     assert "DEPRECATION" in capsys.readouterr().err
 
 
@@ -122,7 +123,7 @@ def test_composition(tmp_path):
     assert [s.id for s in cfg.searches] == ["tpm", "director"]
     tpm = cfg.get_search("tpm")
     # Effective config = canonical globals + this search's own stanzas.
-    assert tpm.config["db_path"] == "jobs.db"                      # global
+    assert tpm.config["db_path"] == str(tmp_path / "jobs.db")      # global
     assert tpm.config["company_aliases"] == {"Sirius XM": "SiriusXM"}  # global
     assert tpm.config["viability"]["prompt"] == "tpm candidate"    # per-search
     assert tpm.tasks == [{"name": "tpm-task", "label": "dc"}]
@@ -351,7 +352,7 @@ search_config_file = "searches/s.toml"
     # Re-loads with the same effective globals and no deprecation warning path.
     cfg = load_config(p)
     assert cfg.api_token == "tok"
-    assert cfg.db_path == "jobs.db"
+    assert cfg.db_path == str(tmp_path / "jobs.db")
     assert cfg.label_names == {"dc": "DC/DMV"}
 
 

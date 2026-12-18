@@ -302,6 +302,29 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   (expect-exactly-these-keys) → re-score gate → `write_config_atomically`. A refusal at any
   step leaves the file byte-identical, which is what the route tests assert rather than the
   status code alone.
+- **A relative path in a config file is anchored to THAT FILE's directory, never to the
+  process cwd** (`config.resolve_pinned_path`, applied to `db_path`/`uploads_dir` in
+  `load_config` the moment `shared` is built). Anchoring to `__file__` instead is the obvious
+  alternative and is the dangerous one: a throwaway config in a tmp directory saying
+  `db_path = "jobs.db"` would then resolve onto the real database — which is precisely what
+  `defaults_path_for`'s docstring already rejected for the `.DEFAULT` files ("a throwaway
+  config in a tmp dir then gets exactly the defaults it declares instead of quietly
+  inheriting the repo's"). `search_config_file`, `resume_file` (anchored to the *lens* file,
+  deliberately) and `aggregators.toml` were already resolved this way; these two keys were
+  the sole anomaly, and the symptom was concrete — `lock_path_for` is
+  `sha256(realpath(db_path))`, so a cron ingest and a hand-run one from different directories
+  computed different lock files, never contended, and both wrote. It must be `os.path.abspath`
+  and not `normpath`: `--config` itself defaults to the bare `"config.toml"`, so the anchor is
+  usually `.` and joining alone hands back `jobs.db` unchanged, i.e. fixes nothing. `~` is
+  deliberately NOT expanded — that is a shell's job, and doing it here would make a path
+  mean different things in the file and on the command line.
+  - **Two consequences in the relocation route.** `target` (as the user typed it) is what gets
+    WRITTEN; `target_abs` is what every filesystem decision and the `_repoint_pinned` call
+    use. Collapsing them either writes an absolute path where the user asked for a short one,
+    or hands a cwd-relative string to `move_database`. And `_repoint_pinned` must receive the
+    RESOLVED form, because `_compute_drift` compares the config value against the startup
+    value as **strings** — re-point with the raw spelling and the restart banner fires for a
+    path that did not change.
 - **Relocating a pinned path RE-POINTS the running process, and that is not a weakening of
   the pin.** `db_path`/`uploads_dir` are pinned so a config EDIT can't silently swap the
   resource under a live process — the `config_drift()` banner then says a restart is due. A
