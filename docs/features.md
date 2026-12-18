@@ -356,6 +356,16 @@ What it does for you:
   nothing is tracking stays put), refusing up front if any name already exists at the
   destination. *Start fresh* says how many records will point at files that are no longer
   there, and where the files remain.
+- **Use the default** — a third option, offered only when the key is actually in your file.
+  Every other setting gets a plain *Reset to the shipped default*; these two can't, because
+  clearing one is only **sometimes** a no-op and the difference doesn't show on the page. If
+  the shipped default names the same file — `/Users/me/src/jobsearch/jobs.db` and `jobs.db`
+  resolve to the same bytes when the app runs from the repo root — then deleting the key just
+  re-spells the path: nothing moves, nothing restarts. If it names a *different* file,
+  deleting the key would point the app at an empty `jobs.db` it would happily create, so the
+  button is disabled and the dialog says to enter that path and choose move-or-fresh
+  explicitly. The app works out which case you're in (by resolving both paths the way SQLite
+  would) rather than asking you to.
 
 Either way the app keeps working afterwards — no restart, because the move is a thing the app
 did rather than a setting that went stale underneath it. (The restart banner still appears if

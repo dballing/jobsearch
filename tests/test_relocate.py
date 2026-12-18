@@ -11,6 +11,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import tomllib
 
 import pytest
 
@@ -463,3 +464,82 @@ def test_the_refusal_the_dialog_shows_carries_a_message(relocatable, client):
     _canonical, _db, _uploads = relocatable
     resp = client.get("/settings/relocate?field=basics.db_path&to=")
     assert resp.status_code == 400 and resp.get_json()["message"]
+
+
+# ── Going back to the shipped default ────────────────────────────────────────────────────
+# Clearing one of these is NOT the ordinary "delete the key" every other field gets, because
+# it is only sometimes a no-op and the difference does not show on the page. If the shipped
+# default names the same file, deleting the key re-spells the path and nothing moves. If it
+# names a different one, deleting the key is a relocation with no data move — the app lands on
+# a path that probably doesn't exist, `ensure_schema` creates an empty database there, and it
+# looks exactly like a working one with no jobs yet.
+
+def test_clearing_a_pinned_path_that_means_a_different_file_is_refused(relocatable, client):
+    """The fixture's database is at an absolute tmp path, so the shipped `jobs.db` resolves
+    somewhere else entirely — which makes this the dangerous case, and it must refuse."""
+    canonical, db, _uploads = relocatable
+    before = canonical.read_text()
+    status, data = _move(client, field="basics.db_path", mode="default")
+    assert status == 409
+    assert "leave your data behind" in data["message"]
+    assert canonical.read_text() == before          # not a byte written
+    assert db.exists()                              # not a byte moved
+    assert app.DB_PATH == str(db)                   # still pointing at the real one
+
+
+def test_clearing_a_pinned_path_that_means_the_same_file_just_deletes_the_key(
+        relocatable, client, tmp_path, monkeypatch):
+    """The case this exists for: `/long/path/to/jobs.db` and the shipped `jobs.db` are the
+    same bytes, so clearing the key is a pure re-spelling. Nothing moves, and crucially the
+    restart banner must NOT fire — `config_drift` compares strings, so the re-point is what
+    keeps it honest."""
+    canonical, db, _uploads = relocatable
+    monkeypatch.chdir(tmp_path)                     # what `jobs.db` resolves against
+    assert os.path.realpath("jobs.db") == os.path.realpath(str(db))
+
+    status, data = _move(client, field="basics.db_path", mode="default")
+    assert status == 200, data
+    assert "same file" in data["message"]
+    assert db.exists() and db.stat().st_size > 0    # untouched
+    assert "db_path" not in tomllib.loads(canonical.read_text())["basics"]
+    # The effective value is now the shipped one, and the process agrees — so no banner.
+    assert app.current_config().db_path == "jobs.db"
+    assert app.config_drift() == []
+
+
+def test_the_preview_says_whether_clearing_would_be_a_no_op(relocatable, client, tmp_path,
+                                                            monkeypatch):
+    base = "/settings/relocate?field=basics.db_path&to=" + str(tmp_path / "elsewhere.db")
+    off = client.get(base).get_json()
+    assert off["declared"] is True and off["default_to"] == "jobs.db"
+    assert off["default_same_file"] is False
+
+    monkeypatch.chdir(tmp_path)
+    on = client.get(base).get_json()
+    assert on["default_same_file"] is True
+
+
+def test_a_path_the_file_never_declared_is_not_offered_a_reset(config_file, client, tmp_path,
+                                                               monkeypatch):
+    """With nothing in the file, "go back to the default" is already where you are — the row
+    would be a button that does nothing, so the preview reports it as undeclared."""
+    db = _db_with(tmp_path, name="only.db")
+    canonical = config_file(f'[basics]\ndb_path = "{db}"\n',
+                            lens='[viability]\nenabled = false\n')
+    monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
+    monkeypatch.setattr(app, "_active_mtime", 0.0)
+    monkeypatch.setattr(app, "UPLOADS_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (str(tmp_path / "uploads"), False))
+    info = client.get("/settings/relocate?field=basics.uploads_dir"
+                      f"&to={tmp_path / 'u2'}").get_json()
+    assert info["declared"] is False
+
+
+def test_clearing_still_refuses_an_env_pinned_path(relocatable, client, monkeypatch):
+    """Same reason the move does: the file value is permanently inert, so the key would be
+    deleted and the process would carry on reading the environment's path regardless."""
+    canonical, _db, _uploads = relocatable
+    before = canonical.read_text()
+    monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (app.DB_PATH, True))
+    status, _ = _move(client, field="basics.db_path", mode="default")
+    assert status == 409 and canonical.read_text() == before

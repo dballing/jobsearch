@@ -334,6 +334,22 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     a cron ingest reads a config pointing at a database that isn't there yet. If the config
     write then fails, the message says the data moved and names the key to set by hand — a bare
     "write failed" would leave someone with a database they can't find.
+  * **"Use the default" is a THIRD mode, and deliberately not the ordinary Reset button.**
+    Every catalogued field gets "reset to the shipped default" = delete the line; for these
+    two that is only SOMETIMES a no-op, and the difference is invisible on the page. If the
+    shipped value resolves to the same file (`/Users/me/src/jobsearch/jobs.db` vs `jobs.db`
+    from the repo root) deleting the key merely re-spells the path. If it resolves elsewhere,
+    deleting the key is a relocation with NO data move — the app lands on a path that probably
+    doesn't exist, `ensure_schema` creates an empty database there, and it looks exactly like
+    a working one with no jobs yet. `_reset_pinned_to_default` compares `realpath` and refuses
+    the second case (409, naming the resolved path), which is why `relocate_preview` has to
+    serve `default_to`/`default_same_file`: a browser has neither `config.toml.DEFAULT` nor a
+    realpath. It also re-points afterwards even though nothing moved — `_compute_drift`
+    compares the config value to the startup value as STRINGS, so without that the banner
+    claims a restart is due for a path that didn't change. Both halves are mutation-tested.
+    Resolution is cwd-relative on purpose: that is how SQLite will read the shipped `jobs.db`,
+    so the check asks the same question the app does — and every `.sh` wrapper `cd`s to the
+    repo root first, which is what makes it stable.
   * **"Start fresh there" is a VISIBLE option, not what you get by cancelling.** It first
     shipped as `prompt()` + `confirm()` + `confirm()`, where OK meant move and Cancel meant
     "show me the other one" — so the second of the two things this control does appeared

@@ -37,8 +37,8 @@ import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
-                    remove_aggregator_name, toml_basic_string, verify_candidate,
-                    write_config_atomically)
+                    load_shipped_defaults, remove_aggregator_name, toml_basic_string,
+                    verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
 from config import set_keys as config_set_keys
@@ -2896,9 +2896,19 @@ def relocate_preview():
         return jsonify(error="invalid", message="A path is required."), 400
     attr = _pinned_attr(field)
     current = DB_PATH if attr == "db_path" else UPLOADS_DIR
+    # `default_*` is what the "go back to the default" row needs: the shipped spelling, and
+    # whether clearing the key would land on the same file (a re-spelling) or somewhere else
+    # (a relocation wearing a Reset button's clothes). The page must not work that out for
+    # itself — it would need `config.toml.DEFAULT` and a realpath, neither of which a browser
+    # has.
+    shipped_default = shipped_pinned_default(current_config(), attr)
     info = {"field": field, "from": current, "to": target,
             "exists": Path(target).exists(),
-            "env_pinned": _PINNED_STARTUP[attr][1]}
+            "env_pinned": _PINNED_STARTUP[attr][1],
+            "declared": attr in (current_config().raw_canonical.get("basics") or {}),
+            "default_to": shipped_default,
+            "default_same_file": bool(shipped_default) and (
+                os.path.realpath(shipped_default) == os.path.realpath(current))}
     if attr == "db_path":
         info["sidecars"] = [p.name for p in relocate.sidecar_paths(current)]
     else:
@@ -2907,6 +2917,70 @@ def relocate_preview():
         info["attachment_files"] = len(names)
         info["already_missing"] = len(relocate.missing_attachment_files(get_db(), current))
     return jsonify(**info)
+
+
+def shipped_pinned_default(cfg: AppConfig, attr: str) -> "str | None":
+    """What `basics.<attr>` would resolve to with the key deleted — i.e. the shipped default.
+
+    Read from `config.toml.DEFAULT` rather than restated here, for the reason the whole
+    two-tier split exists: a second copy of a default is a second thing to keep in step.
+    """
+    return (load_shipped_defaults(cfg.aliases_path.parent).get("basics") or {}).get(attr)
+
+
+def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str):
+    """Delete a pinned path from the config so it inherits the shipped default again.
+
+    Worth its own mode rather than a plain Reset button like every other field, because
+    clearing one of these is only sometimes a no-op and the difference is invisible on the
+    page. If the shipped default resolves to the SAME file, deleting the key just re-spells
+    the path (`/Users/me/src/jobsearch/jobs.db` → `jobs.db`) and nothing moves. If it resolves
+    somewhere ELSE, deleting the key silently re-points the app at a path that probably
+    doesn't exist — where `ensure_schema` would cheerfully create an empty database that looks
+    exactly like a working one with no jobs yet. That is the precise failure the pin exists to
+    prevent, so this refuses and sends you to the move/start-fresh question instead.
+
+    The comparison is `realpath`, resolved against the process's cwd — deliberately, because
+    cwd-relative is exactly how SQLite will interpret the shipped `jobs.db`, so this asks the
+    same question the app itself would. (Every `.sh` wrapper `cd`s to the repo root first,
+    which is what makes that stable.)
+
+    No writer lock: nothing on disk moves, and the lock key is `realpath(db_path)`, which by
+    construction is unchanged — a running ingest is unaffected.
+    """
+    target = shipped_pinned_default(cfg, attr)
+    if target is None:
+        return jsonify(error="invalid", message=(
+            f"{DEFAULTS_SHIPPED} ships no default for {attr}, so there is nothing to fall "
+            f"back to.")), 400
+    if os.path.realpath(target) != os.path.realpath(current):
+        return jsonify(error="refused", message=(
+            f"The default is {target!r}, which is not where your data is — it resolves to "
+            f"{os.path.realpath(target)}. Clearing the setting would point the app there and "
+            f"leave your data behind. Enter that path above instead and choose whether to "
+            f"move the data or start fresh. Nothing was changed.")), 409
+
+    canonical = cfg.aliases_path
+    try:
+        original = canonical.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
+    nl = "\r\n" if "\r\n" in original else "\n"
+    candidate = config_set_keys(original, {("basics", attr): None}, nl)
+    ok, why = verify_candidate(canonical, {canonical: candidate}, {f"shared.{attr}"})
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+    if err := write_config_atomically(canonical, candidate):
+        return jsonify(error="write",
+                       message=f"Could not update {canonical.name}: {err}"), 500
+
+    # Re-point even though no file moved: the effective value is now the shipped spelling, and
+    # `config_drift` compares the config value against the startup value as STRINGS — so
+    # without this the banner would claim a restart is due for a path that didn't change.
+    _repoint_pinned(attr, target)
+    return jsonify(ok=True, changed=1, message=(
+        f"{UNEDITABLE_FIELDS[field].capitalize()} now follows the shipped default "
+        f"({target}). Nothing moved — that is the same file, spelled the short way."))
 
 
 @app.post("/settings/relocate")
@@ -2928,11 +3002,11 @@ def relocate_pinned():
     mode = (payload.get("mode") or "").strip()
     if field not in UNEDITABLE_FIELDS:
         return jsonify(error="invalid", message="That isn't a relocatable setting."), 400
-    if not target:
-        return jsonify(error="invalid", message="A path is required."), 400
-    if mode not in ("move", "fresh"):
+    if mode not in ("move", "fresh", "default"):
         return jsonify(error="invalid", message=(
             "Say whether to move the existing data or start fresh.")), 400
+    if not target and mode != "default":
+        return jsonify(error="invalid", message="A path is required."), 400
     # An env override makes the file value permanently inert, so we would move the data and
     # the process would keep using the old path — the one case where the restart banner
     # cannot even be right. Refused rather than half-done.
@@ -2944,6 +3018,8 @@ def relocate_pinned():
 
     cfg = current_config()
     current = DB_PATH if attr == "db_path" else UPLOADS_DIR
+    if mode == "default":
+        return _reset_pinned_to_default(cfg, field, attr, current)
     if os.path.realpath(target) == os.path.realpath(current):
         return jsonify(error="invalid", message="That is where it already is."), 400
 

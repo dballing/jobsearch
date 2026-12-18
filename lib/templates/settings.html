@@ -770,6 +770,20 @@
         <div class="small text-muted" data-relocate-from></div>
         <div class="small text-danger mt-2 d-none" data-relocate-error></div>
 
+        {# The third thing you might want, and the reason it is not an ordinary Reset button:
+           clearing one of these is only SOMETIMES a no-op. If the shipped default names the
+           same file, deleting the key just re-spells the path and nothing moves. If it names
+           a different one, deleting the key is a relocation with no data move — which is how
+           you end up serving an empty database that looks like a working one. The server
+           decides which case this is; the row only renders once it has. #}
+        <div class="alert alert-secondary py-2 px-3 mt-3 d-none" data-relocate-default>
+          <div class="d-flex align-items-center gap-3">
+            <div class="flex-grow-1 small" data-relocate-default-what></div>
+            <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                    onclick="relocateGo('default')" data-relocate-default-btn>Use the default</button>
+          </div>
+        </div>
+
         {# Hidden until Check has answered: every number below comes from the server looking at
            this install, so there is nothing truthful to show before then. #}
         <div class="d-none mt-3" data-relocate-options>
@@ -1174,6 +1188,7 @@ const relocEl = (sel) => document.querySelector('#relocate-modal ' + sel);
 
 function relocateReset() {
   relocEl('[data-relocate-options]').classList.add('d-none');
+  relocEl('[data-relocate-default]').classList.add('d-none');
   relocEl('[data-relocate-error]').classList.add('d-none');
   relocEl('[data-relocate-status]').textContent = '';
   for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = false;
@@ -1184,6 +1199,7 @@ function relocateFail(msg) {
   el.textContent = msg;
   el.classList.remove('d-none');
   relocEl('[data-relocate-options]').classList.add('d-none');
+  relocEl('[data-relocate-default]').classList.add('d-none');
 }
 
 function relocatePinned(btn) {
@@ -1263,23 +1279,49 @@ async function relocateCheck() {
   relocEl('[data-relocate-move-what]').textContent = moveWhat;
   relocEl('[data-relocate-fresh-what]').textContent = freshWhat;
   relocEl('[data-relocate-options]').classList.remove('d-none');
+
+  // Only when the key is actually in the file: with nothing declared, "go back to the
+  // default" is already where you are, and offering it would be a button that does nothing.
+  const row = relocEl('[data-relocate-default]');
+  if (info.declared && info.default_to) {
+    relocEl('[data-relocate-default-what]').textContent = info.default_same_file
+      ? `Or just stop spelling it out: the shipped default is "${info.default_to}", which is `
+        + `this very same file. Clearing the setting changes nothing on disk — the app keeps `
+        + `running on it and no restart is needed.`
+      : `The shipped default is "${info.default_to}", which is NOT where your data is. `
+        + `Clearing the setting would point the app there and leave your data behind — enter `
+        + `that path above and pick one of the two options instead.`;
+    relocEl('[data-relocate-default-btn]').disabled = !info.default_same_file;
+    row.classList.remove('d-none');
+  } else {
+    row.classList.add('d-none');
+  }
 }
 
 async function relocateGo(mode) {
-  if (!relocState.to) { relocateFail('Check the path first.'); return; }
-  // The last confirm, and the only one: by here both options are on screen with their costs,
-  // so this is "yes, that one" rather than a dialog doing the explaining.
-  const what = mode === 'move'
-    ? `Move ${relocState.label.toLowerCase()} to:\n\n${relocState.to}`
-    : `Start fresh at:\n\n${relocState.to}\n\nYour current data stays where it is and this `
-      + `app stops showing it.`;
+  // `default` needs no destination — it IS the absence of one — but it does need the Check
+  // that established the two spellings name the same file.
+  if (mode !== 'default' && !relocState.to) {
+    relocateFail('Check the path first.');
+    return;
+  }
+  let what;
+  if (mode === 'move') {
+    what = `Move ${relocState.label.toLowerCase()} to:\n\n${relocState.to}`;
+  } else if (mode === 'fresh') {
+    what = `Start fresh at:\n\n${relocState.to}\n\nYour current data stays where it is and `
+         + `this app stops showing it.`;
+  } else {
+    what = `Remove this setting and follow the shipped default instead?\n\nNothing moves — `
+         + `it is the same file, spelled the short way.`;
+  }
   if (!confirm(what)) return;
 
   for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = true;
   relocEl('[data-relocate-status]').textContent = 'Working…';
   try {
     const [resp, data] = await postJSON('/settings/relocate',
-      {field: relocState.field, to: relocState.to, mode});
+      {field: relocState.field, to: relocState.to || '', mode});
     if (resp.ok) {
       relocEl('[data-relocate-status]').textContent = data.message || 'Done.';
       leavingDeliberately = true;
