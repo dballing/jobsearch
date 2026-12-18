@@ -4,6 +4,12 @@ set -euo pipefail
 # This wrapper lives in tools/, but everything it touches (.venv, config.toml, jobs.db) is
 # keyed to the REPO ROOT, so resolve that — one level up — rather than the script's own dir.
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Unlike the other wrappers, this one takes a FILE argument — and the `cd` below would
+# silently re-resolve a relative one against the repo root instead of against wherever you
+# typed it, which reads as "that file isn't there" for a file plainly in front of you. Hand
+# the original directory through so the tool can anchor a relative path to it.
+JOBSEARCH_CWD="$PWD"
+export JOBSEARCH_CWD
 cd "$REPO_ROOT"
 
 if [ ! -d .venv ]; then

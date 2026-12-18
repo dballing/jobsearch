@@ -12,12 +12,14 @@ if it ever would — see `resume_store.adopt_path`).
 
 Usage (always via the wrapper, which activates .venv and puts lib/ on PYTHONPATH):
     ./tools/resumes.sh list
+    ./tools/resumes.sh import --adopt --name "Platform engineering"   # the one you already use
     ./tools/resumes.sh import FILE --name "Platform engineering" [--adopt]
     ./tools/resumes.sh rename STORED_NAME "New name"
     ./tools/resumes.sh remove STORED_NAME
 """
 
 import argparse
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -61,22 +63,83 @@ def cmd_list(cfg, conn, args) -> int:
     return 0
 
 
+def _declared_resume_paths(cfg) -> list[Path]:
+    """Every distinct resume file the searches' own files already name, resolved.
+
+    These paths are relative to the LENS FILE's directory, not to the repo root or to your
+    shell — which is the single most confusing thing about the setting, and the reason
+    `import --adopt` can take no file at all: the config already says which file it is.
+    """
+    seen: dict[str, Path] = {}
+    for s in cfg.searches:
+        if (declared := resume_store.declared_resume_path(s)) is not None:
+            seen.setdefault(str(declared.resolve() if declared.exists() else declared), declared)
+    return list(seen.values())
+
+
+def _resolve_file(cfg, raw: str) -> "Path | None":
+    """The file the user meant, or None with an explanation printed.
+
+    A relative path is anchored to the directory the wrapper was invoked FROM (it `cd`s to the
+    repo root, which would otherwise reinterpret it), then — only if that misses — to the repo
+    root itself, so an old habit keeps working.
+    """
+    candidates = [Path(raw)] if os.path.isabs(raw) else [
+        Path(os.environ.get("JOBSEARCH_CWD") or os.getcwd()) / raw, Path(raw)]
+    for c in candidates:
+        if c.is_file():
+            return c
+    print(f"ERROR: no file at {candidates[0]}.", file=sys.stderr)
+    if declared := _declared_resume_paths(cfg):
+        # The common case by far, and the reason this is worth more than "not found": the
+        # path in a lens file is relative to THAT FILE, so the name you read there does not
+        # work from your shell. Print the ones that do.
+        print("\nThe searches already name these resume files:", file=sys.stderr)
+        for d in declared:
+            print(f"    {d}{'' if d.is_file() else '   (also missing)'}", file=sys.stderr)
+        print("\nTo import what you already use, with no path at all:\n"
+              "    ./tools/resumes.sh import --adopt --name \"Your name for it\"",
+              file=sys.stderr)
+    return None
+
+
 def cmd_import(cfg, conn, args) -> int:
     """Store a file under a name. With --adopt, also re-point every search already using it."""
-    name = args.name or Path(args.file).stem
+    if args.file:
+        src = _resolve_file(cfg, args.file)
+        if src is None:
+            return 1
+    else:
+        # No file given: only legal with --adopt, where the config itself is the answer.
+        declared = _declared_resume_paths(cfg)
+        if not args.adopt:
+            print("ERROR: which file? (or use --adopt to import the one your searches already "
+                  "name).", file=sys.stderr)
+            return 1
+        if len(declared) != 1:
+            print("ERROR: " + ("no search names a resume file, so there is nothing to adopt — "
+                              "give a file." if not declared else
+                              f"the searches name {len(declared)} different resume files, so "
+                              f"--adopt can't choose; give one explicitly:"), file=sys.stderr)
+            for d in declared:
+                print(f"    {d}", file=sys.stderr)
+            return 1
+        src = declared[0]
+        print(f"Adopting {src}, which every search already points at.")
+    args.file = str(src)
+    name = args.name or src.stem
     if args.adopt:
         # One call, because the hash guard is only meaningful if the import and the re-point
         # are decided together — see resume_store.adopt_path.
-        entry, message, ok = resume_store.adopt_path(conn, cfg, args.file, name)
+        entry, message, ok = resume_store.adopt_path(conn, cfg, src, name)
         print(message)
         return 0 if ok else 1
     try:
-        data = Path(args.file).read_bytes()
+        data = src.read_bytes()
     except OSError as exc:
-        print(f"ERROR: could not read {args.file} ({exc}).", file=sys.stderr)
+        print(f"ERROR: could not read {src} ({exc}).", file=sys.stderr)
         return 1
-    entry, err = resume_store.add_resume(conn, cfg.aliases_path.parent, name,
-                                         Path(args.file).name, data)
+    entry, err = resume_store.add_resume(conn, cfg.aliases_path.parent, name, src.name, data)
     if entry is None:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
@@ -121,7 +184,10 @@ def main(argv=None) -> int:
     sub.add_parser("list", help="show every resume and which searches use it")
 
     imp = sub.add_parser("import", help="store a resume file under a name")
-    imp.add_argument("file")
+    imp.add_argument("file", nargs="?",
+                     help="the resume file; omit it with --adopt to take the one the searches "
+                          "already name (their paths are relative to each search's own file, "
+                          "so the name written there usually won't work from your shell)")
     imp.add_argument("--name", help="what to call it (defaults to the filename)")
     imp.add_argument("--adopt", action="store_true",
                      help="also re-point every search that already uses this file; refuses if "

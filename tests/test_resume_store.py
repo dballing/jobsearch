@@ -7,6 +7,7 @@ hash and goes through the re-score dialog. `adopt_path` asserts the first rather
 it, because being wrong about it bills a full re-score of every job in every affected search
 with nothing visibly wrong.
 """
+import argparse
 import os
 import shutil
 import sqlite3
@@ -449,3 +450,78 @@ def test_pointing_a_search_at_a_different_resume_does_move_the_hash(db, tmp_path
         encoding="utf-8")
     second = scoring_hash_for_config(config.load_config(canonical).get_search("one").config)
     assert first != second
+
+
+# ── The CLI's path resolution ─────────────────────────────────────────────────────────────
+# Its own section because the wrapper does something the other wrappers don't have to care
+# about: it `cd`s to the repo root, and this is the one tool that takes a FILE argument.
+
+def test_a_relative_file_is_anchored_to_where_you_typed_it(tmp_path, monkeypatch):
+    """`tools/resumes.sh` cds to the repo root, so without this a relative path is silently
+    re-resolved there — reported as "claims the file isn't there" for a file plainly in front
+    of you. The wrapper hands the original directory through in JOBSEARCH_CWD."""
+    import resumes
+    canonical = _install(tmp_path, lenses={"one": None})
+    cfg = config.load_config(canonical)
+    elsewhere = tmp_path / "desktop"
+    elsewhere.mkdir()
+    (elsewhere / "cv.md").write_text("body", encoding="utf-8")
+    monkeypatch.setenv("JOBSEARCH_CWD", str(elsewhere))
+    monkeypatch.chdir(tmp_path)          # what the wrapper's `cd` leaves behind
+    assert resumes._resolve_file(cfg, "cv.md") == elsewhere / "cv.md"
+
+
+def test_the_repo_root_still_works_as_a_fallback(tmp_path, monkeypatch):
+    """Anchoring to the caller's directory must not BREAK the habit of running it from the
+    repo root with a repo-relative path — so the cwd is tried too, second."""
+    import resumes
+    canonical = _install(tmp_path, lenses={"one": None})
+    cfg = config.load_config(canonical)
+    (tmp_path / "cv.md").write_text("body", encoding="utf-8")
+    monkeypatch.setenv("JOBSEARCH_CWD", str(tmp_path / "nowhere"))
+    monkeypatch.chdir(tmp_path)
+    assert resumes._resolve_file(cfg, "cv.md") == Path("cv.md")
+
+
+def test_a_missing_file_is_answered_with_the_paths_the_config_already_names(tmp_path,
+                                                                            monkeypatch, capsys):
+    """The common failure is typing the name as the LENS FILE spells it, which is relative to
+    that file's own directory and so means nothing from a shell. "Not found" is true and
+    useless; the paths that do work are the answer."""
+    import resumes
+    searches = tmp_path / "searches"
+    canonical = _install(tmp_path, lenses={"one": "cv.md"})
+    searches.joinpath("cv.md").write_text("body", encoding="utf-8")
+    cfg = config.load_config(canonical)
+    monkeypatch.setenv("JOBSEARCH_CWD", str(tmp_path))
+    monkeypatch.chdir(tmp_path)          # so neither candidate can land on a repo-root file
+    assert resumes._resolve_file(cfg, "cv.md") is None
+    err = capsys.readouterr().err
+    assert str(searches / "cv.md") in err
+    assert "--adopt" in err
+
+
+def test_adopt_with_no_file_takes_the_one_the_searches_name(tmp_path):
+    """The whole migration as one command, because the config already answers "which file?".
+    Its paths are relative to each lens file, which is exactly why asking the user to retype
+    one is asking them to get it wrong."""
+    canonical = _install(tmp_path, lenses={"one": "cv.md", "two": "cv.md"})
+    (tmp_path / "searches" / "cv.md").write_text("body", encoding="utf-8")
+    cfg = config.load_config(canonical)
+    import resumes
+    [only] = resumes._declared_resume_paths(cfg)
+    assert only.resolve() == (tmp_path / "searches" / "cv.md").resolve()
+
+
+def test_adopt_with_no_file_refuses_when_the_searches_disagree(tmp_path, capsys):
+    """Two different resumes is a real arrangement (one search per discipline), and guessing
+    between them would re-point a search at the wrong person's history."""
+    canonical = _install(tmp_path, lenses={"one": "a.md", "two": "b.md"})
+    for name in ("a.md", "b.md"):
+        (tmp_path / "searches" / name).write_text(name, encoding="utf-8")
+    cfg = config.load_config(canonical)
+    import resumes
+    assert len(resumes._declared_resume_paths(cfg)) == 2
+    args = argparse.Namespace(file=None, adopt=True, name="x")
+    assert resumes.cmd_import(cfg, None, args) == 1
+    assert "can't choose" in capsys.readouterr().err
