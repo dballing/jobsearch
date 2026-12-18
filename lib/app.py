@@ -27,6 +27,7 @@ from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
                    render_template, request, send_file, url_for)
 from werkzeug.utils import secure_filename
 import ai_config
+import apify_catalog
 import inert
 import relocate
 import settings_schema
@@ -38,8 +39,10 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
                     load_shipped_defaults, materialize_pinned_paths, remove_aggregator_name,
-                    resolve_pinned_path, toml_basic_string, undeclared_pinned_paths,
-                    verify_candidate, write_config_atomically)
+                    append_table_entry, delete_table_entry, resolve_pinned_path,
+                    set_table_entry, strip_empty_stanza, table_entry_spans,
+                    toml_basic_string,
+                    undeclared_pinned_paths, verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
 from config import set_keys as config_set_keys
@@ -1147,6 +1150,31 @@ def format_salary(row: dict) -> str:
 _FX_POS_TTL = 60 * 60        # trust a successful rate load for an hour
 _FX_NEG_TTL = 60             # after a failure, allow a retry within a minute — don't stay dark
 _fx_memo: "dict[str, object]" = {"rates": None, "loaded_at": 0.0}
+
+
+# The Apify account listing, memoized the same way and for the same reason, with the same
+# asymmetric TTLs: a good answer is cheap to hold (the module also caches it on disk for a day)
+# and a None must not stick, or one blip leaves the feeds editor as plain text boxes for an
+# hour after the network came back.
+_APIFY_POS_TTL = 60 * 60
+_APIFY_NEG_TTL = 60
+_apify_memo: "dict[str, object]" = {"catalog": None, "loaded_at": 0.0}
+
+
+def get_apify_catalog() -> "apify_catalog.Catalog | None":
+    """The account's tasks and schedules, or None when they can't be had.
+
+    Every caller must treat None as "say nothing": the catalog turns the feed editor's text
+    boxes into dropdowns and lets a typo'd task name be caught at entry, and neither is worth
+    making someone unable to edit their own config when Apify is down or the token is unset.
+    """
+    now = time.time()
+    ttl = _APIFY_POS_TTL if _apify_memo["catalog"] is not None else _APIFY_NEG_TTL
+    if _apify_memo["loaded_at"] and (now - float(_apify_memo["loaded_at"])) < ttl:
+        return _apify_memo["catalog"]
+    _apify_memo["catalog"] = apify_catalog.load_catalog(current_config().api_token)
+    _apify_memo["loaded_at"] = now
+    return _apify_memo["catalog"]
 
 
 def get_fx_rates() -> "dict[str, float] | None":
@@ -2604,7 +2632,8 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
                         canonical_raw: dict | None = None,
                         shipped: dict | None = None,
                         labels: dict | None = None,
-                        lens_defaults: dict | None = None) -> dict:
+                        lens_defaults: dict | None = None,
+                        catalog: "apify_catalog.Catalog | None" = None) -> dict:
     """One search ("lens") as the settings page shows it.
 
     Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
@@ -2633,11 +2662,18 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
         # fields themselves render from `own` — the same split everything else here observes.
         "sections": _lens_resolved(search, canonical_raw or {}, shipped or {},
                                    lens_defaults or {}),
-        # Each feed paired with its inert keys, so the table marks them in place instead of
-        # carrying a hand-written special case per rule — which is how the careersite version
-        # of this started, and it would have grown a branch per rule from here.
-        "tasks": [{"task": t, "inert": inert.task_settings(t, labels)}
-                  for t in (own.get("tasks") or [])],
+        # Each feed paired with its index, because an array of tables is edited BY POSITION
+        # (`config.set_table_entry`) — the page has to hand back the address it was looking at,
+        # and `name` is not one: a file may already hold two feeds with the same name. The name
+        # travels too, as the guard that refuses the write if the file moved underneath.
+        "tasks": [{"index": i, "task": t,
+                   # Two producers, one vocabulary. `inert` knows which settings this config
+                   # gates off; `apify_catalog` knows what the ACCOUNT does and doesn't have.
+                   # The account's verdict goes last — "there is no such task" outranks any
+                   # observation about a key on a feed that was never going to run.
+                   "inert": {**inert.task_settings(t, labels),
+                             **apify_catalog.feed_notes(t, catalog)}}
+                  for i, t in enumerate(own.get("tasks") or [])],
         "labels": dict(own.get("labels") or {}),
         # The loader already extracted the resume (and would have refused to load at all if it
         # couldn't), so its length is free here and is the one fact that says "the file you
@@ -2659,14 +2695,25 @@ def settings():
     all_labels = {}
     for se in cfg.searches:
         all_labels.update(se.config.get("labels") or {})
+    catalog = get_apify_catalog()
+    # Every task name any search pulls from, so the page can say which of the account's tasks
+    # nothing is reading. Across ALL searches deliberately: two lenses sharing one task is a
+    # supported arrangement, so "unreferenced" is a question about the install, not a lens.
+    configured_tasks = {str(t.get("name") or "")
+                        for se in cfg.searches for t in (se.own or {}).get("tasks") or []}
     return render_template(
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
         global_sections=_global_resolved(cfg),
         lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""),
                                     cfg.raw_canonical, cfg.shipped_defaults, all_labels,
-                                    cfg.lens_defaults)
+                                    cfg.lens_defaults, catalog)
                 for s in cfg.searches],
+        # The account listing drives the two dropdowns and nothing else; None means the page
+        # renders free-text boxes instead, which is a degraded editor rather than no editor.
+        catalog=catalog,
+        actor_kinds=apify_catalog.ACTOR_KINDS,
+        unreferenced_tasks=apify_catalog.unreferenced_tasks(configured_tasks, catalog),
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,
         extract_labels=settings_schema.EXTRACT_FIELD_LABELS,
@@ -3226,6 +3273,193 @@ def settings_alias():
         f"Feed postings for {variant!r} will be stored as {canonical!r} from the next ingest. "
         f"Jobs already stored keep the name they have."
         if added else f"{variant!r} is already stored as {canonical!r}."))
+
+
+def _lens_target(cfg, search_id: str):
+    """``(search, path, original_text, error_response)`` for a per-lens collection write.
+
+    Shared by the feeds and labels editors because they ask the same four questions of the
+    request before they differ at all, and because getting any of them wrong writes to the
+    wrong file.
+    """
+    search = cfg.get_search(search_id) if search_id else None
+    if search is None:
+        return None, None, None, (jsonify(error="unknown",
+                                          message=f"No such search: {search_id}"), 404)
+    try:
+        return search, search.path, search.path.read_text(encoding="utf-8"), None
+    except OSError as e:
+        return None, None, None, (jsonify(
+            error="unreadable", message=f"Could not read {search.path.name}: {e}"), 500)
+
+
+@app.post("/settings/feeds")
+def settings_feeds():
+    """Add, edit or remove ONE `[[tasks]]` entry in a search's own file.
+
+    Separate from `/settings/save` for the same reason the alias and board editors are: a feed
+    is a collection member, so there is no catalogued field to render, nothing to dirty-track,
+    and the write is per-ENTRY rather than per-key. What is specific here is that the entry is
+    addressed by INDEX (`config.set_table_entry`) with the name carried alongside as a guard —
+    a file may legally already contain two feeds with the same name, so the name alone is not
+    an address, and a page rendered before a hand-edit must refuse rather than edit whichever
+    feed now sits in that slot.
+
+    Two refusals earn their place:
+
+    * **A duplicate task name within this search** — the starvation trap. See
+      `settings_write.duplicate_feed_message`; the fix is a second schedule on the existing
+      entry, which the message says, because nothing about the symptom would ever suggest it.
+    * **A task the Apify account doesn't have**, behind `confirm.unknown_task`. A mistyped
+      task name is this app's quietest failure — ingest asks for something that isn't there
+      and the search simply receives no jobs — and the account can be listed for free, so it
+      is caught at entry. It is a confirm rather than a hard refusal because the list is up to
+      24h old and someone may have just created the task. Note the deliberate asymmetry with
+      `schedule_name`, which is NOT gated: an unresolvable schedule already makes ingest warn
+      and list the alternatives, so it is diagnosable, where a bad task name is not.
+    """
+    payload = request.get_json(silent=True) or {}
+    action = (payload.get("action") or "add").strip()
+    confirm = payload.get("confirm") or {}
+    cfg = current_config()
+    search, path, original, err = _lens_target(cfg, payload.get("search_id") or "")
+    if err:
+        return err
+    existing = list((search.own or {}).get("tasks") or [])
+    nl = "\r\n" if "\r\n" in original else "\n"
+    expect = {f"{search.id}.tasks"}
+
+    if action == "remove":
+        index = payload.get("index")
+        if not isinstance(index, int):
+            return jsonify(error="invalid", message="Which feed? No index was sent."), 400
+        # `expect_name` is what the PAGE thought was in that slot, sent by both the remove and
+        # the update paths; `name` on an update is the new value. Keeping them separate is what
+        # lets a feed be renamed and still be guarded against a stale index.
+        candidate, why = delete_table_entry(original, "tasks", index,
+                                            expect_name=payload.get("expect_name"))
+        if why:
+            return jsonify(error="refused", message=why), 409
+        gone = str((existing[index] if 0 <= index < len(existing) else {}).get("name") or "")
+        ok, why = verify_candidate(cfg.aliases_path, {path: candidate}, expect)
+        if not ok:
+            return jsonify(error="refused", message=why), 400
+        if werr := write_config_atomically(path, candidate):
+            return jsonify(error="write", message=werr), 500
+        # Said rather than discovered: removing a feed removes the SOURCE, not its results.
+        # Every job it already brought in keeps its label, its status and its scores, and the
+        # ingest bookmark survives too — which is why re-adding it resumes instead of
+        # re-importing, and why `--seed` exists for when you'd rather it didn't.
+        return jsonify(ok=True, changed=1, message=(
+            f"{search.name} no longer pulls from {gone!r}. Jobs it already brought in stay "
+            f"exactly as they are — statuses, labels and scores included. If you add it back, "
+            f"ingest resumes from where it left off rather than re-importing the backlog "
+            f"(use ./ingest.sh --seed {search.id} if you want to skip it)."))
+
+    values, errors = settings_write.coerce_feed(payload, apify_catalog.ACTOR_KINDS)
+    if errors:
+        return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
+    name = str(values["name"])
+
+    index = payload.get("index") if action == "update" else None
+    if action == "update" and not isinstance(index, int):
+        return jsonify(error="invalid", message="Which feed? No index was sent."), 400
+    if clash := [i for i, t in enumerate(existing)
+                 if str(t.get("name") or "") == name and i != index]:
+        return jsonify(error="refused", clash=clash[0],
+                       message=settings_write.duplicate_feed_message(name)), 409
+
+    catalog = get_apify_catalog()
+    if (catalog is not None and not catalog.task(name)
+            and not confirm.get("unknown_task")):
+        known = ", ".join(catalog.task_names[:8]) or "none at all"
+        return jsonify(error="unknown_task", task=name, message=(
+            f"Your Apify account has no task called {name!r}"
+            f"{' (going by a cached list that could not be refreshed)' if catalog.stale else ''}"
+            f". A feed naming a task that isn't there fetches nothing, for ever, without "
+            f"saying so. Tasks it does have: {known}. Add it anyway?")), 409
+
+    if action == "update":
+        candidate, why = set_table_entry(original, "tasks", index, values, nl,
+                                         expect_name=payload.get("expect_name"))
+        if why:
+            return jsonify(error="refused", message=why), 409
+    else:
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        candidate = append_table_entry(original, "tasks",
+                                       settings_write.feed_order(values), nl,
+                                       comment=f"# Added {stamp} via the settings page.")
+
+    ok, why = verify_candidate(cfg.aliases_path, {path: candidate}, expect)
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+    if werr := write_config_atomically(path, candidate):
+        return jsonify(error="write", message=werr), 500
+    return jsonify(ok=True, changed=1, message=(
+        f"{search.name} now pulls from {name!r}. Nothing is fetched until the next ingest "
+        f"run; it starts from that task's current backlog unless you seed it."
+        if action == "add" else f"Saved the {name!r} feed."))
+
+
+@app.post("/settings/labels")
+def settings_labels():
+    """Set or remove one `[labels]` entry — the short code stored with a job, and its name.
+
+    `[labels]` is an open-ended MAP like `[company_aliases]`, so it gets its own row-at-a-time
+    writer rather than a field on the per-tab save. It does NOT get the alias table's
+    whole-block re-emitter: that exists to preserve a grouped, column-aligned layout that a
+    hand-maintained alias table has and `set_keys` would flatten, and a label map has no such
+    convention — two keys and a display name. `set_keys` is also what already handles a key
+    needing quotes (`"us-east" = …`), which a label code may well.
+
+    Removing a label removes the NAME, not the label: jobs keep the code they were ingested
+    with and the filter bar falls back to showing the raw code. That is reversible by adding
+    the name back, which is why this needs no confirmation where removing a feed does.
+    """
+    payload = request.get_json(silent=True) or {}
+    action = (payload.get("action") or "set").strip()
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        return jsonify(error="invalid", message="A label code is required."), 400
+    cfg = current_config()
+    search, path, original, err = _lens_target(cfg, payload.get("search_id") or "")
+    if err:
+        return err
+    declared = dict((search.own or {}).get("labels") or {})
+    nl = "\r\n" if "\r\n" in original else "\n"
+
+    if action == "remove":
+        if key not in declared:
+            return jsonify(ok=True, changed=0, message=f"{key!r} has no name set here.")
+        value = None
+    else:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return jsonify(error="invalid", message="A display name is required."), 400
+        if declared.get(key) == name:
+            return jsonify(ok=True, changed=0,
+                           message=f"{key!r} is already shown as {name!r}.")
+        value = name
+
+    try:
+        candidate = config_set_keys(
+            original, {("labels", key): None if value is None else encode_toml_value(value)},
+            nl)
+    except ConfigError as e:
+        return jsonify(error="invalid", message=f"{e} Nothing was written."), 400
+    # Removing the last name must leave no `[labels]` behind — same call and same reason as
+    # the alias writer's: an empty table is valid and inert, but on a page that exists to say
+    # what is configured it reads as something rather than nothing.
+    candidate = strip_empty_stanza(candidate, "labels")
+    ok, why = verify_candidate(cfg.aliases_path, {path: candidate},
+                               {f"{search.id}.labels.{key}"})
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+    if werr := write_config_atomically(path, candidate):
+        return jsonify(error="write", message=werr), 500
+    return jsonify(ok=True, changed=1, message=(
+        f"Jobs labelled {key!r} are now shown as {value!r}." if value is not None else
+        f"Removed the name for {key!r} — those jobs now show the raw code in the filter bar."))
 
 
 @app.post("/settings/aggregators/fork")

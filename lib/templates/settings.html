@@ -201,6 +201,111 @@
    Same wording as the ingest/rescore startup notes, from the same rules in lib/inert.py. #}
 {% macro inert_note(entry) %}{% if entry %}<span class="text-warning small">— inactive: {{ entry.why }}</span>{% endif %}{% endmacro %}
 
+{# One feed's editable fields. Shared by the per-row editor and the "add a feed" form so the
+   two cannot drift — the add form IS the edit form with nothing in it, which is also why a
+   field only present on one of them would be a bug rather than a design.
+
+   The task and schedule boxes are <input list=…> against a <datalist>, not <select>. That is
+   the one control that offers the account's real names AND still accepts something not on the
+   list, which matters because the list can be up to 24h old and because with no token (or no
+   network) there is no list at all — the same markup then degrades to a plain text box with
+   nothing extra to do. The server still checks the name against the account and asks before
+   accepting an unknown one; the datalist is help, not the gate. #}
+{% macro feed_fields(lens_id, index, t, kinds) %}
+{# A real <form>, purely so Cancel can be `reset()`. That restores every control to the value
+   the server rendered — which is what "exit without changes" has to mean here, since the
+   panel is a Bootstrap collapse: merely hiding it leaves the half-typed edits in the DOM to
+   reappear the next time it is opened, looking exactly like saved state. Nothing is ever
+   submitted (`onsubmit` is cancelled); the page posts JSON like every other control on it. #}
+<form onsubmit="return false" data-feed-form>
+<div class="row g-2">
+  <div class="col-md-5">
+    <label class="form-label small mb-0">Apify task</label>
+    <input class="form-control form-control-sm font-monospace" data-feed-name
+           list="apify-tasks" placeholder="e.g. my-tpm-search"
+           value="{{ t.get('name', '') }}">
+  </div>
+  <div class="col-md-3">
+    <label class="form-label small mb-0">Kind</label>
+    <select class="form-select form-select-sm" data-feed-actor>
+      {% for kind in kinds %}
+      <option value="{{ kind }}" {{ 'selected' if t.get('actor', kinds[0]) == kind }}>
+        {{ 'LinkedIn' if kind == 'linkedin' else 'Career sites' }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-4">
+    <label class="form-label small mb-0">Label</label>
+    <input class="form-control form-control-sm" data-feed-label placeholder="e.g. nyc"
+           value="{{ t.get('label', '') }}">
+    <div class="form-text small">Groups these jobs in the filter bar.</div>
+  </div>
+  <div class="col-12">
+    <label class="form-label small mb-0">Only from schedule</label>
+    <input class="form-control form-control-sm" data-feed-schedules list="apify-schedules"
+           placeholder="any schedule"
+           value="{% set s = t.get('schedule_name') %}{{ s if s is string else (s or []) | join(', ') }}">
+    {# The list form is the whole reason this is a text box rather than a picker: one search
+       spreading across sibling Apify schedules needs SEVERAL names on ONE entry, because a
+       second [[tasks]] entry for the same task starves one of the two. #}
+    <div class="form-text small">
+      Blank means every run of that task. Separate several with commas — that is how one
+      search spreads across sibling schedules.
+    </div>
+  </div>
+</div>
+<details class="mt-2">
+  <summary class="small text-muted">Advanced</summary>
+  <div class="row g-2 mt-1">
+    <div class="col-md-6">
+      <label class="form-label small mb-0">Take the label from the run's input</label>
+      <input class="form-control form-control-sm font-monospace" data-feed-label-from
+             placeholder="e.g. _jobsearch_label"
+             value="{{ t.get('label_from_input', '') }}">
+      <div class="form-text small">
+        For one generic task driven by several schedules, each overriding this field.
+      </div>
+    </div>
+    {# Three tri-states, and "not set" is NOT a synonym for off: two of these override a global
+       setting, so writing `false` where someone meant "leave it to the global" quietly pins
+       the feed against a global they may change later. #}
+    <div class="col-md-6">
+      <label class="form-label small mb-0">Skip LinkedIn reposts of career-site jobs</label>
+      <select class="form-select form-select-sm" data-feed-bool="exclude_ats_duplicates">
+        <option value="" {{ 'selected' if 'exclude_ats_duplicates' not in t }}>not set (off)</option>
+        <option value="true" {{ 'selected' if t.get('exclude_ats_duplicates') is true }}>on</option>
+        <option value="false" {{ 'selected' if t.get('exclude_ats_duplicates') is false }}>off</option>
+      </select>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label small mb-0">Re-surface edited postings</label>
+      <select class="form-select form-select-sm" data-feed-bool="reset_on_change">
+        <option value="" {{ 'selected' if 'reset_on_change' not in t }}>follow the shared setting</option>
+        <option value="true" {{ 'selected' if t.get('reset_on_change') is true }}>on for this feed</option>
+        <option value="false" {{ 'selected' if t.get('reset_on_change') is false }}>off for this feed</option>
+      </select>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label small mb-0">Group near-duplicate postings</label>
+      <select class="form-select form-select-sm" data-feed-bool="fuzzy_dedup">
+        <option value="" {{ 'selected' if 'fuzzy_dedup' not in t }}>follow the shared setting</option>
+        <option value="true" {{ 'selected' if t.get('fuzzy_dedup') is true }}>on for this feed</option>
+        <option value="false" {{ 'selected' if t.get('fuzzy_dedup') is false }}>off for this feed</option>
+      </select>
+    </div>
+  </div>
+</details>
+<div class="mt-2">
+  <button type="button" class="btn btn-sm btn-primary" data-search-id="{{ lens_id }}"
+          data-feed-index="{{ index }}" data-feed-expect="{{ t.get('name', '') }}"
+          onclick="saveFeed(this)">
+    {{ 'Save this feed' if index != '' else 'Add this feed' }}</button>
+  <button type="button" class="btn btn-sm btn-outline-secondary"
+          onclick="cancelFeed(this)">Cancel</button>
+</div>
+</form>
+{% endmacro %}
+
 {# A whole section's fields, non-advanced first, advanced tucked into a <details>. The split
    is per-section rather than page-wide so an advanced knob stays next to the plain settings
    it modifies instead of in a distant pile. #}
@@ -601,6 +706,31 @@
       </div>
     </div>
 
+    {# Account-wide, so it belongs on the shared tab next to the credentials rather than in
+       any one lens. Deliberately stated as information and never as a warning: an Apify task
+       no search reads is as likely to be a retired region or an experiment as a mistake, and
+       this is the one cross-check where we have no idea which. #}
+    {% if unreferenced_tasks %}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Apify tasks nothing is reading</div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">
+          Your account has {{ unreferenced_tasks | length }}
+          task{{ '' if unreferenced_tasks | length == 1 else 's' }} that no search pulls from.
+          That's fine if it's deliberate — a retired region, or something you're still setting
+          up. If one of them is a feed you meant to be running, add it under the search it
+          belongs to.
+        </p>
+        <div class="d-flex flex-wrap gap-2">
+          {% for name in unreferenced_tasks %}
+          <span class="badge bg-body-tertiary border text-body-secondary fw-normal
+                       font-monospace">{{ name }}</span>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
     {# The raw text closes the tab: by here the reader has seen everything in the file laid
        out as fields, so this is the "show me the actual file" escape hatch rather than the
        lede. Each lens tab ends the same way with its own file. #}
@@ -658,21 +788,37 @@
     </div>
     {% endif %}
 
-    {# Feeds: the [[tasks]] that bring postings into this search. #}
+    {# Feeds: the [[tasks]] that bring postings into this search. Editable per ENTRY, outside
+       the tab's own save, for the same reasons the alias and board editors are — a feed is a
+       collection member, so there is no catalogued field to render and no dirty-tracking to
+       diff — plus one of its own: an array of tables is addressed by position, and the page
+       has to hand that position back. #}
     <h6 class="mt-4">Where jobs come from</h6>
     <p class="small text-muted">
       Each row is a saved search set up in your Apify account. The app checks them on a
       schedule and files whatever's new into this search.
+      {# Said out loud because it changes what the fields below can promise. With no listing,
+         a typo'd task name can't be caught at entry — and a feed naming a task that isn't
+         there fetches nothing for ever without a symptom. #}
+      {% if not catalog %}
+      <br><span class="text-warning">Your Apify account couldn't be listed just now (no API
+      token, or no network), so there's nothing to pick from and a mistyped task name can't be
+      spotted here — type it exactly as it appears in Apify.</span>
+      {% elif catalog.stale %}
+      <br><span class="text-warning">Working from a cached copy of your Apify account — it
+      couldn't be refreshed just now, so a task you created today may not be listed.</span>
+      {% endif %}
     </p>
     {% if lens.tasks %}
     <table class="table table-sm align-middle">
       <thead><tr><th>Apify task</th><th>Kind</th><th>Label</th><th>Only from schedule</th>
-                 <th>Overrides</th></tr></thead>
+                 <th>Overrides</th><th></th></tr></thead>
       <tbody>
         {% for feed in lens.tasks %}
         {% set t = feed.task %}
         <tr>
-          <td class="font-monospace small">{{ t.get('name', '—') }}</td>
+          <td class="font-monospace small">{{ t.get('name', '—') }}
+            {{ inert_note(feed.inert.get('name')) }}</td>
           <td class="small">{{ 'Career sites' if t.get('actor') == 'careersite' else 'LinkedIn' }}</td>
           <td class="small">
             {% if t.get('label_from_input') %}
@@ -689,6 +835,7 @@
             {% if sched is string %}{{ sched }}
             {% elif sched %}{{ sched | join(', ') }}
             {% else %}<span class="text-muted">any</span>{% endif %}
+            {{ inert_note(feed.inert.get('schedule_name')) }}
           </td>
           <td class="small">
             {% if t.get('exclude_ats_duplicates') %}
@@ -711,6 +858,23 @@
                        or 'fuzzy_dedup' in t or t.get('display') or extras) %}
             <span class="text-muted">—</span>{% endif %}
           </td>
+          <td class="text-nowrap">
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    data-bs-toggle="collapse"
+                    data-bs-target="#feed-{{ lens.id }}-{{ feed.index }}">Edit</button>
+            {# The target travels in data-*, never inside the onclick string: `tojson` there
+               emits a literal quote that ENDS the attribute, which silently truncated three
+               handlers on this page once already. #}
+            <button type="button" class="btn btn-sm btn-outline-danger"
+                    data-search-id="{{ lens.id }}" data-feed-index="{{ feed.index }}"
+                    data-feed-expect="{{ t.get('name', '') }}"
+                    onclick="removeFeed(this)">Remove</button>
+          </td>
+        </tr>
+        <tr class="collapse" id="feed-{{ lens.id }}-{{ feed.index }}">
+          <td colspan="6" class="bg-body-tertiary">
+            {{ feed_fields(lens.id, feed.index, t, actor_kinds) }}
+          </td>
         </tr>
         {% endfor %}
       </tbody>
@@ -721,17 +885,74 @@
     </p>
     {% endif %}
 
-    {% if lens.labels %}
-    <h6 class="mt-4">Label names</h6>
-    <p class="small text-muted">Short codes stored with each job, and what they're shown as.</p>
-    <div class="d-flex flex-wrap gap-2">
-      {% for key, name in lens.labels | dictsort %}
-      <span class="badge bg-body-tertiary border text-body-secondary fw-normal">
-        <code>{{ key }}</code> → {{ name }}
-      </span>
-      {% endfor %}
+    <div class="card mb-3">
+      <div class="card-body py-2">
+        <button class="btn btn-sm btn-outline-primary mb-2" type="button"
+                data-bs-toggle="collapse" data-bs-target="#add-feed-{{ lens.id }}">
+          <i class="bi bi-plus-lg"></i> Add a feed
+        </button>
+        <div class="collapse" id="add-feed-{{ lens.id }}">
+          {{ feed_fields(lens.id, '', {}, actor_kinds) }}
+        </div>
+        <div data-feed-status></div>
+      </div>
     </div>
+
+    {# ── Labels ──────────────────────────────────────────────────────────────────────────
+       An open-ended map like [company_aliases], so it is edited a row at a time rather than
+       through the tab's save. Unlike the alias table it does NOT get a whole-block
+       re-emitter: that exists to preserve a grouped, column-aligned layout, and this has no
+       such convention — a code and a name. #}
+    <h6 class="mt-4">Label names</h6>
+    <p class="small text-muted">
+      Short codes stored with each job (from a feed's <code>label</code>), and what the filter
+      bar shows instead. Removing a name doesn't change any job — those jobs just show the
+      raw code again.
+    </p>
+    {% if lens.labels %}
+    <table class="table table-sm align-middle w-auto">
+      <thead><tr><th>Code</th><th>Shown as</th><th></th></tr></thead>
+      <tbody>
+        {% for key, name in lens.labels | dictsort %}
+        <tr>
+          <td class="font-monospace small">{{ key }}</td>
+          <td>
+            <input class="form-control form-control-sm" data-label-name value="{{ name }}">
+          </td>
+          <td class="text-nowrap">
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    data-search-id="{{ lens.id }}" data-label-key="{{ key }}"
+                    onclick="setLabel(this)">Save</button>
+            <button type="button" class="btn btn-sm btn-outline-danger"
+                    data-search-id="{{ lens.id }}" data-label-key="{{ key }}"
+                    onclick="removeLabel(this)">Remove</button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="small text-muted">
+      No names set — jobs show whatever code their feed stamped them with.
+    </p>
     {% endif %}
+    <div class="row g-2 align-items-end">
+      <div class="col-auto">
+        <label class="form-label small mb-0">Code</label>
+        <input class="form-control form-control-sm font-monospace" data-newlabel-key
+               placeholder="e.g. nyc">
+      </div>
+      <div class="col-auto">
+        <label class="form-label small mb-0">Shown as</label>
+        <input class="form-control form-control-sm" data-newlabel-name
+               placeholder="e.g. New York">
+      </div>
+      <div class="col-auto">
+        <button type="button" class="btn btn-sm btn-outline-primary"
+                data-search-id="{{ lens.id }}" onclick="addLabel(this)">Add</button>
+      </div>
+    </div>
+    <div data-label-status></div>
 
     {{ raw_file(lens.file) }}
 
@@ -740,6 +961,20 @@
   {% endfor %}
 
   </div>{# /tab-content #}
+
+{# One datalist for the page rather than one per lens: the account listing is the same in
+   every tab, and duplicating it per search would put the same few hundred option elements in
+   the document once per lens. Absent entirely when there is no catalog — an <input list=…>
+   pointing at a missing datalist is simply a text box, which is exactly the fallback. #}
+{% if catalog %}
+<datalist id="apify-tasks">
+  {% for name in catalog.task_names %}<option value="{{ name }}"></option>{% endfor %}
+</datalist>
+<datalist id="apify-schedules">
+  {% for name in catalog.schedule_names %}<option value="{{ name }}"></option>{% endfor %}
+</datalist>
+{% endif %}
+
 </div>
 
 {# ── Moving a pinned path ─────────────────────────────────────────────────────────────────
@@ -1063,7 +1298,10 @@ function reloadSoon() { leavingDeliberately = true; setTimeout(() => location.re
 function blockedByUnsaved(btn, statusSel) {
   const scope = scopeOf(btn);
   if (!scope || !controlsIn(scope).some(isDirty)) return false;
-  showNote(statusSel, btn.closest('.card-body'),
+  // Falls back to the tab pane: the feed and label buttons live in a bare <table>, not in a
+  // card, and without this the note would land in whichever pane happens to hold the
+  // document's first matching status line — another lens's, usually.
+  showNote(statusSel, btn.closest('.card-body') || scope,
            'Save or discard your other changes on this tab first — this writes to the same '
            + 'file straight away and would discard them.', false);
   return true;
@@ -1108,6 +1346,144 @@ async function removeAlias(btn) {
     showNote('[data-alias-status]', card, 'Could not reach the server.', false);
     btn.disabled = false;
   }
+}
+
+// ── Feeds ─────────────────────────────────────────────────────────────────────────────
+// A feed is addressed by POSITION, so every write sends the index the page rendered PLUS the
+// name it believed was there. The server refuses the mismatch: a file can legally hold two
+// feeds with the same name, so the name alone is not an address, and an index alone would
+// edit whichever feed now occupies that slot if the file changed underneath.
+function feedPayload(btn) {
+  const box = btn.closest('[data-feed-form]');
+  const val = sel => (box.querySelector(sel)?.value || '').trim();
+  const tri = key => {
+    const v = box.querySelector(`[data-feed-bool="${key}"]`)?.value;
+    return v === '' || v === undefined ? null : v === 'true';
+  };
+  return {
+    search_id: btn.dataset.searchId,
+    name: val('[data-feed-name]'),
+    actor: val('[data-feed-actor]'),
+    label: val('[data-feed-label]'),
+    label_from_input: val('[data-feed-label-from]'),
+    // Split here rather than server-side: the server's contract is a list, and a comma is a
+    // presentation choice this page made. One name still writes a bare string in the file.
+    schedule_name: val('[data-feed-schedules]').split(',')
+                     .map(s => s.trim()).filter(Boolean),
+    exclude_ats_duplicates: tri('exclude_ats_duplicates'),
+    reset_on_change: tri('reset_on_change'),
+    fuzzy_dedup: tri('fuzzy_dedup'),
+  };
+}
+
+async function saveFeed(btn) {
+  if (blockedByUnsaved(btn, '[data-feed-status]')) return;
+  const index = btn.dataset.feedIndex;
+  const body = feedPayload(btn);
+  if (!body.name) {
+    showNote('[data-feed-status]', btn.closest('.tab-pane'),
+             'An Apify task name is needed.', false);
+    return;
+  }
+  if (index !== '') {
+    body.action = 'update';
+    body.index = parseInt(index, 10);
+    body.expect_name = btn.dataset.feedExpect;
+  } else {
+    body.action = 'add';
+  }
+  await sendFeed(btn, body);
+}
+
+// Shared by save and remove so the unknown-task confirm exists in exactly one place. The
+// server answers 409 `unknown_task` with the account's real task names in the message; saying
+// yes re-sends the same body with the confirm set, which is the same shape as the re-score
+// confirmation on the per-tab save.
+async function sendFeed(btn, body) {
+  const pane = btn.closest('.tab-pane');
+  btn.disabled = true;
+  try {
+    let [resp, data] = await postJSON('/settings/feeds', body);
+    if (resp.status === 409 && data.error === 'unknown_task') {
+      if (!confirm(data.message)) { btn.disabled = false; return; }
+      [resp, data] = await postJSON('/settings/feeds',
+        {...body, confirm: {unknown_task: true}});
+    }
+    showNote('[data-feed-status]', pane, data.message || 'Failed.', resp.ok);
+    if (resp.ok && data.changed) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-feed-status]', pane, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+// Reset FIRST, then collapse. The other order works too but reads as "hide it and hope";
+// this says plainly that leaving the panel is what discards the edits.
+function cancelFeed(btn) {
+  const form = btn.closest('[data-feed-form]');
+  if (form) form.reset();
+  const panel = btn.closest('.collapse');
+  if (panel) bootstrap.Collapse.getOrCreateInstance(panel).hide();
+}
+
+async function removeFeed(btn) {
+  if (blockedByUnsaved(btn, '[data-feed-status]')) return;
+  const name = btn.dataset.feedExpect;
+  // States what SURVIVES, because that is the surprising half: this removes the source, not
+  // the jobs it brought in, and the ingest bookmark survives too.
+  if (!confirm(`Stop this search pulling from "${name}"?\n\n`
+             + `Jobs it already brought in stay exactly as they are — statuses, labels and `
+             + `scores included. Adding it back later resumes from where ingest left off.`)) return;
+  await sendFeed(btn, {action: 'remove', search_id: btn.dataset.searchId,
+                       index: parseInt(btn.dataset.feedIndex, 10),
+                       expect_name: name});
+}
+
+// ── Labels ────────────────────────────────────────────────────────────────────────────
+async function postLabel(btn, body) {
+  const pane = btn.closest('.tab-pane');
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/labels', body);
+    showNote('[data-label-status]', pane, data.message || 'Failed.', resp.ok);
+    if (resp.ok && data.changed) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-label-status]', pane, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+async function setLabel(btn) {
+  if (blockedByUnsaved(btn, '[data-label-status]')) return;
+  const name = (btn.closest('tr').querySelector('[data-label-name]').value || '').trim();
+  if (!name) {
+    showNote('[data-label-status]', btn.closest('.tab-pane'),
+             'A display name is needed — use Remove to drop it instead.', false);
+    return;
+  }
+  await postLabel(btn, {action: 'set', search_id: btn.dataset.searchId,
+                        key: btn.dataset.labelKey, name});
+}
+
+async function addLabel(btn) {
+  if (blockedByUnsaved(btn, '[data-label-status]')) return;
+  const row = btn.closest('.row');
+  const key = (row.querySelector('[data-newlabel-key]').value || '').trim();
+  const name = (row.querySelector('[data-newlabel-name]').value || '').trim();
+  if (!key || !name) {
+    showNote('[data-label-status]', btn.closest('.tab-pane'),
+             'Both a code and a name are needed.', false);
+    return;
+  }
+  await postLabel(btn, {action: 'set', search_id: btn.dataset.searchId, key, name});
+}
+
+async function removeLabel(btn) {
+  if (blockedByUnsaved(btn, '[data-label-status]')) return;
+  const key = btn.dataset.labelKey;
+  if (!confirm(`Remove the name for "${key}"?\n\n`
+             + `No job changes — those jobs just show "${key}" in the filter bar again.`)) return;
+  await postLabel(btn, {action: 'remove', search_id: btn.dataset.searchId, key});
 }
 
 async function forkBoards(btn) {

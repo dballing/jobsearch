@@ -443,3 +443,220 @@ def test_inserting_a_bare_safe_key_stays_bare():
 ])
 def test_render_toml_key_quotes_only_what_it_must(key, expected):
     assert config.render_toml_key(key) == expected
+
+
+# ── Arrays of tables: editing ONE entry ───────────────────────────────────────────────────
+# `[[tasks]]` is the first collection edited per-entry rather than per-key, which is the thing
+# `set_keys`'s `within=` was built for. The tests below pin the two properties that make that
+# safe: an edit cannot reach outside the entry it was given, and the entry's boundary is
+# computed rather than assumed.
+
+_FEEDS = '''[viability]
+enabled = true
+prompt = """
+Some prose that happens to contain a line that looks like a stanza:
+[labels]
+and a line that looks like an assignment: name = "not a key"
+"""
+
+[[tasks]]
+name  = "alpha"
+label = "dc"
+
+# A note about beta, which sits beneath the entry it describes.
+[[tasks]]
+name  = "beta"
+label = "nyc"
+schedule_name = ["one", "two"]
+
+[[tasks]]
+name = "gamma"
+
+[labels]
+dc = "Washington DC"
+'''
+
+
+def _feeds(text=_FEEDS):
+    return config.table_entry_spans(text.splitlines(keepends=True), "tasks")
+
+
+def test_every_feed_is_found_in_order():
+    assert [e.get("name") for e, _a, _b in _feeds()] == ["alpha", "beta", "gamma"]
+
+
+def test_a_prompt_that_looks_like_a_stanza_is_not_one():
+    """The reason `header_lines` goes through `assignment_spans` instead of matching a regex.
+
+    A viability prompt is user-written prose in the same file as `[[tasks]]`, and this one
+    contains both a bracketed word on its own line and a `name =` line. Either would cut the
+    file up wrongly: the fake `[labels]` would end a span early, and the fake assignment would
+    register as a key. Both sit INSIDE a triple-quoted value, which is the one fact that
+    settles it.
+    """
+    assert len(_feeds()) == 3
+    heads = config.header_lines(_FEEDS.splitlines(keepends=True))
+    assert [name for _i, name, _arr in heads] == ["viability", "tasks", "tasks", "tasks",
+                                                  "labels"]
+
+
+def test_the_last_feeds_span_stops_at_the_label_map():
+    """The bound that the aggregator version never needed and this one cannot do without.
+
+    `aggregators.toml` holds nothing after its boards, so "run to the next [[aggregators]] or
+    to end of file" was sufficient there. A lens file ends with `[labels]`, so the same rule
+    would put the label map inside the last feed — and removing that feed would silently take
+    the label names with it.
+    """
+    _entry, _start, end = _feeds()[-1]
+    assert "".join(_FEEDS.splitlines(keepends=True)[end:]).lstrip().startswith("[labels]")
+    out, err = config.delete_table_entry(_FEEDS, "tasks", 2)
+    assert err is None
+    assert tomllib.loads(out)["labels"] == {"dc": "Washington DC"}
+    assert [t["name"] for t in tomllib.loads(out)["tasks"]] == ["alpha", "beta"]
+
+
+def test_a_sub_table_travels_with_its_entry():
+    """`[[aggregators.extract]]` belongs inside its board — the same rule, generalised."""
+    text = ('[[aggregators]]\nname = "A"\n\n  [[aggregators.extract]]\n  host = "a.com"\n\n'
+            '[[aggregators]]\nname = "B"\n')
+    out, err = config.delete_table_entry(text, "aggregators", 0)
+    assert err is None and "extract" not in out
+    assert [a["name"] for a in tomllib.loads(out)["aggregators"]] == ["B"]
+
+
+def test_editing_the_middle_feed_leaves_its_neighbours_byte_identical():
+    out, err = config.set_table_entry(_FEEDS, "tasks", 1, {"label": "ny"})
+    assert err is None
+    parsed = tomllib.loads(out)["tasks"]
+    assert [t["name"] for t in parsed] == ["alpha", "beta", "gamma"]
+    assert parsed[1]["label"] == "ny" and parsed[0]["label"] == "dc"
+    # The lines of entries 0 and 2, and the prompt, come through untouched.
+    assert 'name  = "alpha"' in out and 'name = "gamma"' in out
+    assert 'name = "not a key"' in out
+
+
+def test_a_new_key_lands_inside_the_entry_it_was_given():
+    """`within=` has to bound the INSERT, not just the replace.
+
+    Without that, a key absent from entry #2 is inserted after the last assignment of any
+    `tasks` entry in the file — which is entry #3 here, so `./ingest.sh` would read it as a
+    setting on the wrong feed. Nothing about the resulting file looks wrong.
+    """
+    out, err = config.set_table_entry(_FEEDS, "tasks", 1, {"fuzzy_dedup": False})
+    assert err is None
+    parsed = tomllib.loads(out)["tasks"]
+    assert parsed[1]["fuzzy_dedup"] is False
+    assert "fuzzy_dedup" not in parsed[0] and "fuzzy_dedup" not in parsed[2]
+
+
+def test_deleting_a_key_keeps_the_entry_boundary_honest():
+    """A deletion inside the span moves every line below it, `hi` included.
+
+    Delete one key and add another in the same call: if `hi` isn't adjusted, the insert's
+    bound is one line too long and can reach past the entry.
+    """
+    out, err = config.set_table_entry(_FEEDS, "tasks", 1,
+                                      {"label": None, "exclude_ats_duplicates": True})
+    assert err is None
+    parsed = tomllib.loads(out)["tasks"]
+    assert "label" not in parsed[1] and parsed[1]["exclude_ats_duplicates"] is True
+    assert parsed[2] == {"name": "gamma"}
+
+
+def test_a_stale_index_is_refused_rather_than_editing_the_wrong_feed():
+    """The guard that makes an index-addressed write safe on a page that may be out of date.
+
+    The page sends the position it rendered AND the name it saw there. A file edited in the
+    meantime fails loudly; without this, the write lands on whichever feed now occupies that
+    slot — the quietest possible wrong answer.
+    """
+    out, err = config.set_table_entry(_FEEDS, "tasks", 1, {"label": "x"},
+                                      expect_name="alpha")
+    assert out == _FEEDS
+    assert "not 'alpha'" in err and "reload" in err.lower()
+    out, err = config.delete_table_entry(_FEEDS, "tasks", 7, expect_name="beta")
+    assert out == _FEEDS and "no entry #8" in err
+
+
+def test_a_new_entry_joins_its_siblings_not_the_end_of_the_file():
+    out = config.append_table_entry(_FEEDS, "tasks",
+                                    {"name": "delta", "label": "sf"},
+                                    comment="# Added 2026-12-18 via the settings page.")
+    parsed = tomllib.loads(out)
+    assert [t["name"] for t in parsed["tasks"]] == ["alpha", "beta", "gamma", "delta"]
+    # It must land ABOVE [labels], or the label map would end up inside the new entry.
+    # `rindex`, because the decoy `[labels]` inside the prompt comes first — which is the
+    # fixture doing its job rather than a quirk of the assertion.
+    assert out.index('name = "delta"') < out.rindex("[labels]")
+    assert parsed["labels"] == {"dc": "Washington DC"}
+    assert "# Added 2026-12-18 via the settings page." in out
+
+
+def test_the_provenance_comment_rides_the_name_line_not_the_header():
+    """Above the header it would belong to the PREVIOUS entry's span (prose below an entry
+    describes it), so removing the feed before this one would delete this one's note."""
+    out = config.append_table_entry("", "tasks", {"name": "solo"}, comment="# why")
+    assert 'name = "solo"  # why' in out
+    assert "# why" not in out.split("name")[0]
+
+
+def test_an_array_of_tables_without_within_is_refused_not_guessed():
+    """Spelled out because the failure it prevents is invisible: `set_keys` keyed by
+    (stanza, key) would keep only the LAST `name`, so "rename the feed" would rename whichever
+    entry came last and leave the others alone."""
+    with pytest.raises(config.ConfigError) as e:
+        config.set_keys(_FEEDS, {("tasks", "name"): '"x"'})
+    assert "array of tables" in str(e.value) and "within=" in str(e.value)
+
+
+# ── An emptied stanza is not content ──────────────────────────────────────────────────────
+
+def test_removing_the_last_key_can_take_the_stanza_with_it():
+    text = '[viability]\nenabled = true\n\n[labels]\ndc = "Washington DC"\n'
+    gone = config.set_keys(text, {("labels", "dc"): None})
+    assert tomllib.loads(gone)["labels"] == {}      # valid, inert, and reads as "something"
+    tidied = config.strip_empty_stanza(gone, "labels")
+    assert "labels" not in tomllib.loads(tidied)
+    assert tidied == '[viability]\nenabled = true\n'
+
+
+def test_a_stanza_that_still_holds_something_is_left_alone():
+    text = '[labels]\ndc = "DC"\nnyc = "NY"\n'
+    assert config.strip_empty_stanza(config.set_keys(text, {("labels", "dc"): None}),
+                                     "labels") == '[labels]\nnyc = "NY"\n'
+
+
+def test_stripping_keeps_the_comments_around_it_and_is_a_no_op_when_absent():
+    text = '# banner\n\n[labels]\n\n[viability]\nenabled = true\n'
+    out = config.strip_empty_stanza(text, "labels")
+    assert out == '# banner\n\n[viability]\nenabled = true\n'
+    assert config.strip_empty_stanza(out, "labels") == out
+
+
+def test_deleting_a_multi_line_value_keeps_the_entry_boundary_honest():
+    """Why the replace loop adjusts `hi` as it goes, which a one-line deletion cannot show.
+
+    Removing a four-line array shifts everything below it up by four, and the stale `hi` is
+    then four lines too generous — far enough to take in the NEXT entry's assignments. The
+    insert's "after the last single-line assignment in range" then lands inside that entry, so
+    `./ingest.sh` reads the new setting on the wrong feed. The file is valid TOML and nothing
+    about it looks wrong.
+    """
+    text = '''[[tasks]]
+name = "alpha"
+schedule_name = [
+  "one",
+  "two",
+]
+
+[[tasks]]
+name = "beta"
+label = "nyc"
+'''
+    out, err = config.set_table_entry(text, "tasks", 0,
+                                     {"schedule_name": None, "fuzzy_dedup": False})
+    assert err is None
+    first, second = tomllib.loads(out)["tasks"]
+    assert first == {"name": "alpha", "fuzzy_dedup": False}
+    assert second == {"name": "beta", "label": "nyc"}

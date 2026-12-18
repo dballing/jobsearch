@@ -420,6 +420,36 @@ What it covers:
   setting. A key the table has no column for is listed verbatim rather than dropped — so a
   setting can't be in the file and absent from the page, and a mistyped key shows up instead
   of looking like nothing at all.
+- **Feeds**, in each lens tab — **editable**, a row at a time. **Edit** opens the row's fields
+  below it, **Remove** takes the feed out, and **Add a feed** opens the same form empty. The
+  task and schedule boxes offer your Apify account's real names as you type (see below), and
+  the per-feed overrides are three-way — *on*, *off*, or **left to the shared setting**, which
+  is not the same as off: these override a global, so pinning one to "off" would hold the feed
+  against a global you might later change.
+  Two things it refuses. **A second feed for a task this search already pulls from**, because
+  the two would share one ingest history — whichever runs first marks the other's runs as
+  seen, and the other never sees a job again, silently, every cycle. (To spread one search
+  across sibling Apify schedules, put both schedule names on the existing entry; the field
+  takes several.) And **a task your Apify account doesn't have**, which it asks about rather
+  than blocking: a feed naming a task that isn't there fetches nothing, for ever, with no
+  symptom but missing jobs — but the listing can be up to a day old, so if you created the
+  task five minutes ago, say yes.
+  Removing a feed removes the *source*, not its results: jobs it already brought in keep their
+  status, label and scores, and the ingest bookmark survives too, so adding it back resumes
+  where it left off instead of re-importing the backlog.
+- **Label names**, in each lens tab — the short code a feed stamps on its jobs, and what the
+  filter bar shows instead. Editable the same way: change a name and **Save**, **Remove** one,
+  or add a new code and name. Removing a name changes no job — those jobs just show the raw
+  code again, which is why this one needs no confirmation.
+- **What your Apify account actually contains.** The app lists your tasks and schedules (a
+  free read, cached for a day) and uses it three ways: to offer real names as you type, to ask
+  about an unknown task name, and to mark a feed that can't be working — a schedule that is
+  **switched off** in Apify, one that doesn't exist, or one that doesn't run that task. Those
+  appear in the same "— inactive: …" wording as any other setting that's configured but can't
+  do anything. The `config.toml` tab also lists tasks **no search is reading**, stated as
+  information rather than a warning: a task nothing reads is as likely to be a retired region
+  as a mistake. With no API token or no network there's no listing, the boxes are plain text,
+  and the page says so — a typo can't be caught there, so it tells you that up front.
 - **Employer name corrections**, in the `config.toml` tab — which feed spelling maps to which
   stored name. This one is plain data you own, so it's **editable row by row**: type a pair and
   **Add**, or **Remove** one you no longer want. The app also adds to it every time you rename

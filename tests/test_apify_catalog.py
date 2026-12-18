@@ -1,0 +1,254 @@
+"""The Apify account listing: parsing, the 24h cache, and the cross-check it feeds.
+
+Everything here runs offline. The module's only contact with the world is `_list_all`, and
+every test either injects a `fetch` or works on parsed data, which is the split the module was
+written for — a page that must render cannot depend on a third party being up.
+"""
+import json
+
+import pytest
+
+import apify_catalog
+from inert import Inert
+
+
+_TASKS = [
+    {"id": "t1", "name": "tpm-linkedin", "title": "TPM (LinkedIn)", "actId": "act-li"},
+    {"id": "t2", "name": "tpm-career-sites", "title": "TPM (sites)", "actId": "act-cs"},
+    {"id": "t3", "name": "europe-tpm", "title": "", "actId": "act-li"},
+]
+_SCHEDULES = [
+    {"id": "s1", "name": "tpm-usa", "isEnabled": True,
+     "actions": [{"type": "RUN_ACTOR_TASK", "actorTaskId": "t1"}]},
+    {"id": "s2", "name": "tpm-usa-old", "isEnabled": False,
+     "actions": [{"type": "RUN_ACTOR_TASK", "actorTaskId": "t1"}]},
+    {"id": "s3", "name": "runs-an-actor", "isEnabled": True,
+     "actions": [{"type": "RUN_ACTOR", "actorId": "a9"}]},
+]
+
+
+def _catalog(tasks=None, schedules=None, **kw):
+    return apify_catalog.Catalog(
+        tasks=apify_catalog.parse_tasks(_TASKS if tasks is None else tasks),
+        schedules=apify_catalog.parse_schedules(_SCHEDULES if schedules is None
+                                                else schedules),
+        fetched_at=1000.0, **kw)
+
+
+# ── Parsing ───────────────────────────────────────────────────────────────────────────
+
+def test_tasks_parse_and_sort_by_name():
+    assert [t.name for t in apify_catalog.parse_tasks(_TASKS)] == [
+        "europe-tpm", "tpm-career-sites", "tpm-linkedin"]
+
+
+@pytest.mark.parametrize("payload", [None, {}, "nope", [None, 3, {}, {"name": "  "}]])
+def test_a_shape_we_do_not_recognise_yields_nothing_rather_than_raising(payload):
+    """Tolerance is the point: an entry missing the one field that matters is dropped and an
+    unexpected envelope is empty. Raising here would take the settings page down over a
+    cosmetic change to someone else's API."""
+    assert apify_catalog.parse_tasks(payload) == ()
+    assert apify_catalog.parse_schedules(payload) == ()
+
+
+def test_a_schedule_with_no_isEnabled_reads_as_enabled():
+    """Not truthiness: a payload that omits the field must not report every schedule as
+    switched off, or the real one is buried among false alarms — the exact failure this
+    cross-check exists to avoid."""
+    (sched,) = apify_catalog.parse_schedules([{"name": "x", "actions": []}])
+    assert sched.enabled is True
+
+
+def test_a_schedule_running_a_bare_actor_is_not_claimed_to_run_tasks():
+    """`runs_tasks_only` is what licenses the "that schedule doesn't run this task" note. A
+    schedule whose action is an ACTOR has no task id to compare, so silence is the only honest
+    answer."""
+    by_name = {s.name: s for s in apify_catalog.parse_schedules(_SCHEDULES)}
+    assert by_name["runs-an-actor"].runs_tasks_only is False
+    assert by_name["tpm-usa"].runs_tasks_only is True
+
+
+def test_a_task_is_matched_exactly_not_normalized():
+    """The opposite rule to board names, deliberately. An Apify task name is half a URL path
+    (`username~task-name`), so `tpm_linkedin` and `tpm-linkedin` are two different tasks —
+    folding them together would hide the typo this module exists to catch."""
+    cat = _catalog()
+    assert cat.task("tpm-linkedin") is not None
+    assert cat.task("TPM Linkedin") is None and cat.task("tpm_linkedin") is None
+
+
+def test_a_schedule_is_found_by_name_or_by_opaque_id():
+    """`ingest.resolve_schedule_id` accepts both, so a config using an id must not read here
+    as a typo."""
+    cat = _catalog()
+    assert cat.schedule("tpm-usa").id == "s1"
+    assert cat.schedule("s1").name == "tpm-usa"
+
+
+# ── Cache and failure ─────────────────────────────────────────────────────────────────
+
+def test_no_token_means_no_lookup():
+    """Not an error state — plenty of installs have no Apify token at all, and the feeds
+    editor degrades to text boxes rather than refusing to render."""
+    assert apify_catalog.load_catalog("") is None
+    assert apify_catalog.load_catalog(None) is None
+
+
+def test_the_cache_is_keyed_by_a_hash_of_the_token_and_never_holds_it(tmp_path):
+    a = apify_catalog.cache_path_for("token-one", str(tmp_path))
+    b = apify_catalog.cache_path_for("token-two", str(tmp_path))
+    assert a != b
+    assert "token-one" not in a and "token-two" not in b
+
+
+def test_a_fresh_cache_is_served_without_fetching(tmp_path):
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"fetched_at": 900, "tasks": _TASKS,
+                                "schedules": _SCHEDULES}))
+
+    def _boom(_endpoint):
+        raise AssertionError("fetched despite a fresh cache")
+
+    cat = apify_catalog.load_catalog("tok", cache_path=str(path), now=1000, fetch=_boom)
+    assert [t.name for t in cat.tasks] == ["europe-tpm", "tpm-career-sites", "tpm-linkedin"]
+    assert cat.stale is False
+
+
+def test_a_stale_cache_is_refreshed_and_rewritten(tmp_path):
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"fetched_at": 0, "tasks": [], "schedules": []}))
+    calls = []
+
+    def _fetch(endpoint):
+        calls.append(endpoint)
+        return _TASKS if endpoint == "actor-tasks" else _SCHEDULES
+
+    cat = apify_catalog.load_catalog("tok", cache_path=str(path), now=1e9, fetch=_fetch)
+    assert calls == ["actor-tasks", "schedules"]
+    assert len(cat.tasks) == 3 and cat.stale is False
+    assert json.loads(path.read_text())["fetched_at"] == 1e9
+
+
+def test_a_failed_fetch_falls_back_to_a_stale_cache_and_says_so(tmp_path):
+    """A week-old list is a better answer than none — but "your account has no task called X"
+    is a very different claim when the list is a week old, so the page is told."""
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"fetched_at": 0, "tasks": _TASKS, "schedules": _SCHEDULES}))
+
+    def _fetch(_endpoint):
+        raise OSError("network is down")
+
+    cat = apify_catalog.load_catalog("tok", cache_path=str(path), now=1e9, fetch=_fetch)
+    assert cat is not None and cat.stale is True and len(cat.tasks) == 3
+
+
+def test_a_failed_fetch_with_nothing_cached_is_simply_none(tmp_path):
+    def _fetch(_endpoint):
+        raise OSError("network is down")
+
+    assert apify_catalog.load_catalog("tok", cache_path=str(tmp_path / "nope.json"),
+                                      fetch=_fetch) is None
+
+
+def test_an_empty_answer_does_not_overwrite_a_good_one(tmp_path):
+    """An empty account and a changed response shape are indistinguishable, and both mean
+    "don't claim anything about what exists"."""
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"fetched_at": 0, "tasks": _TASKS, "schedules": _SCHEDULES}))
+    cat = apify_catalog.load_catalog("tok", cache_path=str(path), now=1e9,
+                                     fetch=lambda _e: [])
+    assert cat.stale is True and len(cat.tasks) == 3
+    assert json.loads(path.read_text())["tasks"] == _TASKS
+
+
+def test_an_unwritable_cache_still_returns_the_answer(tmp_path):
+    cat = apify_catalog.load_catalog(
+        "tok", cache_path=str(tmp_path / "no-such-dir" / "c.json"), now=1,
+        fetch=lambda e: _TASKS if e == "actor-tasks" else _SCHEDULES)
+    assert cat is not None and len(cat.tasks) == 3
+
+
+def test_a_corrupt_cache_file_is_ignored_not_fatal(tmp_path):
+    path = tmp_path / "c.json"
+    path.write_text("{ this is not json")
+    cat = apify_catalog.load_catalog(
+        "tok", cache_path=str(path), now=1,
+        fetch=lambda e: _TASKS if e == "actor-tasks" else _SCHEDULES)
+    assert cat is not None and len(cat.tasks) == 3
+
+
+# ── The cross-check ───────────────────────────────────────────────────────────────────
+
+def test_a_feed_naming_a_task_the_account_lacks_is_reported():
+    notes = apify_catalog.feed_notes({"name": "tpm-linkdin"}, _catalog())
+    assert isinstance(notes["name"], Inert)
+    assert "no task called 'tpm-linkdin'" in notes["name"].why
+    assert "brings in nothing" in notes["name"].why
+
+
+def test_a_disabled_schedule_is_reported():
+    """The live case this check was written for: two feeds scoped to schedules that had been
+    switched off in Apify months earlier, with the config still naming them and nothing
+    anywhere saying so."""
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": "tpm-usa-old"}, _catalog())
+    assert "switched off" in notes["schedule_name"].why
+
+
+def test_a_schedule_that_does_not_run_this_task_is_reported():
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-career-sites", "schedule_name": "tpm-usa"}, _catalog())
+    assert "doesn't run 'tpm-career-sites'" in notes["schedule_name"].why
+
+
+def test_a_schedule_running_a_bare_actor_draws_no_conclusion():
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-career-sites", "schedule_name": "runs-an-actor"}, _catalog())
+    assert "schedule_name" not in notes
+
+
+def test_an_unknown_schedule_is_reported_and_the_list_form_is_checked_too():
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": ["tpm-usa", "tpm-eu"]}, _catalog())
+    assert "no schedule called 'tpm-eu'" in notes["schedule_name"].why
+
+
+def test_a_healthy_feed_draws_no_notes():
+    assert apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": "tpm-usa"}, _catalog()) == {}
+
+
+def test_without_a_catalog_nothing_is_claimed():
+    """With nothing to compare against, "no such task" is a statement about our own
+    connectivity, not about the config."""
+    assert apify_catalog.feed_notes({"name": "whatever"}, None) == {}
+    assert apify_catalog.unreferenced_tasks({"a"}, None) == ()
+
+
+def test_a_stale_catalog_hedges_every_note_it_makes():
+    notes = apify_catalog.feed_notes({"name": "nope"}, _catalog(stale=True))
+    assert "could not be refreshed" in notes["name"].why
+
+
+def test_unreferenced_tasks_are_listed_only_from_a_fresh_list():
+    """Stated as information, never as a warning — an unreferenced task is as likely to be a
+    retired region as a mistake. And never at all from a stale list, where the answer would
+    be about what we last saw rather than what is there."""
+    assert apify_catalog.unreferenced_tasks({"tpm-linkedin"}, _catalog()) == (
+        "europe-tpm", "tpm-career-sites")
+    assert apify_catalog.unreferenced_tasks({"tpm-linkedin"}, _catalog(stale=True)) == ()
+
+
+# ── Guessing a new feed's kind ────────────────────────────────────────────────────────
+
+def test_a_new_feed_inherits_the_kind_of_a_sibling_running_the_same_actor():
+    """Inferred from the ACTOR, not the name. Guessing from a `*-career-sites` suffix would be
+    a naming convention this app invented and the account has never heard of."""
+    configured = {"tpm-linkedin": "linkedin", "tpm-career-sites": "careersite"}
+    assert apify_catalog.actor_kind_for("europe-tpm", _catalog(), configured) == "linkedin"
+
+
+def test_an_unknown_or_unmatched_task_gets_no_guess():
+    assert apify_catalog.actor_kind_for("europe-tpm", _catalog(), {}) is None
+    assert apify_catalog.actor_kind_for("nope", _catalog(), {"a": "linkedin"}) is None
+    assert apify_catalog.actor_kind_for("europe-tpm", None, {"a": "linkedin"}) is None

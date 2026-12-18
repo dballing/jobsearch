@@ -90,6 +90,16 @@ the page and an editor are two views of the same thing. See
 [Features → Settings page](features.md#settings-page) for what saving does and what it asks
 before doing it.
 
+The open-ended lists are edited a **row at a time** rather than through the tab's save,
+because their contents are your own data and there is no fixed field to render: employer name
+corrections (`[company_aliases]`, on the shared tab), the job-board list once forked
+(`[[aggregators]]`), and — per search — its **feeds** (`[[tasks]]`) and **label names**
+(`[labels]`). Those write the moment you click, so a tab with unsaved field edits asks you to
+save or discard them first. The feeds editor offers your Apify account's real task and
+schedule names, refuses a second feed for a task the search already pulls from (the two would
+starve each other — see [Features](features.md#settings-page)), and asks before accepting a
+task name your account doesn't have.
+
 `db_path` and `uploads_dir` bind the open database and the attachments folder, so pointing one
 somewhere else has to move your data rather than just the setting. They get a **Move…** button
 instead of an editable field, which asks where to and then whether to bring the data along or

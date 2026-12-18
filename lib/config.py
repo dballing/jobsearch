@@ -1553,6 +1553,10 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
         encoded = pending.pop((stanza, key))
         if encoded is None:
             lines[a:b] = []
+            # Deleting shrinks the range an insert is confined to, exactly as replacing does.
+            # Adjusting on only one of the two paths is a bug with no visible symptom: the
+            # file stays valid TOML, and the new key simply lands in the NEXT entry.
+            hi -= b - a
             continue
         m = _ASSIGN_LINE_RE.match(lines[a].rstrip("\r\n"))
         if b - a > 1:                            # was a block: no EOL comment to preserve
@@ -1565,6 +1569,11 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
         lines[a:b] = [_render_assignment(m.group("key"), encoded, indent=m.group("indent"),
                                          pad=m.group("pad") or " ", comment=comment,
                                          gap=gap or "  ", nl=nl)]
+        # Replacing a 48-line prompt with one line moves every line below it — including the
+        # end of the range an insert is confined to. `lo` is safe (edits are all at or after
+        # it) but `hi` is not, and a stale `hi` puts a new key outside the entry the caller
+        # said to stay inside. Edits run highest-first, so accumulating the delta is exact.
+        hi += 1 - (b - a)
     if not pending:
         return "".join(lines)
 
@@ -1575,7 +1584,8 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
             by_stanza.setdefault(stanza, []).append((key, encoded))
     for stanza, items in by_stanza.items():
         rendered = [_render_assignment(render_toml_key(k), v, nl=nl) for k, v in items]
-        here = [(a, b) for s, _k, a, b in assignment_spans(lines) if s == stanza]
+        here = [(a, b) for s, _k, a, b in assignment_spans(lines)
+                if s == stanza and lo <= a < hi]
         # After the last SINGLE-LINE assignment, not simply the last one. In a real lens file
         # the final assignment in [viability] is a 48-line prompt block, so "after the last"
         # drops a new `effort = "medium"` below a wall of prose, nowhere near the short keys
@@ -1590,15 +1600,48 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
         if at is not None:
             lines[at:at] = rendered
             continue
-        header = next((i for i, l in enumerate(lines)
-                       if (h := _HEADER_RE.match(l)) and h.group("name").split(".")[0] == stanza),
-                      None)
+        header = next((i for i, name, _arr in header_lines(lines)
+                       if name.split(".")[0] == stanza and lo <= i < hi), None)
         if header is not None:
             lines[header + 1:header + 1] = rendered
         else:
             if lines and not lines[-1].endswith(("\n", "\r")):
                 lines[-1] += nl
             lines += [nl, f"[{stanza}]{nl}"] + rendered
+    return "".join(lines)
+
+
+def strip_empty_stanza(text: str, stanza: str) -> str:
+    """``text`` with ``[stanza]`` removed if it now holds nothing. Pure; a no-op otherwise.
+
+    The same call the alias writer makes for the same reason: an empty `[labels]` is valid
+    TOML and changes no behaviour, but it reads as "there is something here" on a page whose
+    entire job is saying what is configured — and the next person to open the file has to
+    work out whether an empty table means something. Deleting the last entry should leave no
+    trace of the table, exactly as never having had one.
+
+    Only a single-bracket stanza, and only when the parse says it is empty: an array of
+    tables has no such state (an entry is either there or it isn't), and an unparseable file
+    is left alone for the caller's verify step to refuse.
+    """
+    lines = text.splitlines(keepends=True)
+    try:
+        if tomllib.loads(text).get(stanza) != {}:
+            return text
+    except tomllib.TOMLDecodeError:
+        return text
+    heads = header_lines(lines)
+    start = next((i for i, name, is_array in heads
+                  if name == stanza and not is_array), None)
+    if start is None:
+        return text
+    end = next((i for i, _n, _a in heads if i > start), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    # Take the blank line above the header too, so the gap doesn't widen where it used to be.
+    while start > 0 and not lines[start - 1].strip():
+        start -= 1
+    del lines[start:end]
     return "".join(lines)
 
 
@@ -1684,6 +1727,168 @@ def write_config_atomically(path, text: str) -> "str | None":
     return None
 
 
+# ── Arrays of tables: one entry at a time ──────────────────────────────────────────────────
+# `[[tasks]]` and `[[aggregators]]` are both repeated tables, and both are edited one ENTRY at
+# a time — which `set_keys` alone cannot express, because an array of tables repeats its keys
+# and "set name" would otherwise mean "set the last entry's name". The missing piece is
+# therefore not a second writer but a way to say WHICH entry: these helpers find the entry's
+# line span and hand it to `set_keys` as `within=`.
+#
+# Entries are addressed by INDEX, not by name. Two reasons, and the second is the one that
+# matters: a lens file is allowed to contain two feeds with the same name (it is a bug we
+# refuse to CREATE, not one we can pretend doesn't exist in a file someone already wrote), and
+# an index is the only address that stays unambiguous there. The caller pairs the index with
+# the name it believes is there, and `expect_name=` refuses the mismatch — a page rendered
+# before a hand-edit then fails loudly instead of deleting the neighbouring feed.
+
+
+def header_lines(lines: list[str]) -> list[tuple[int, str, bool]]:
+    """Every LIVE stanza header, as ``(line index, base name, is_array_of_tables)``.
+
+    "Live" means the same thing it means in :func:`assignment_spans`: a commented-out header
+    is a note, and a line that merely LOOKS like a header because it sits inside a
+    triple-quoted value is prose. The second is not hypothetical — a viability prompt is a
+    wall of user-written text in the same file as ``[[tasks]]``, and a prompt containing a
+    bracketed word on a line of its own would otherwise cut an entry in half. The line ranges
+    `assignment_spans` already identified as the inside of a value are what makes that cheap:
+    the multi-line tracking stays in one place instead of being written a second time here.
+
+    The name is reported in FULL, dots included, because the two questions callers ask of it
+    need different halves: "is this the start of an entry?" means the exact name
+    (``[[aggregators.extract]]`` starts a sub-table, not a board — reading only the base name
+    here made every pattern block look like a board, and the span then parsed as a table
+    rather than an array), while "does this header END the entry above?" means the base name,
+    since a sub-table belongs inside its parent. Callers split; this reports the fact.
+    """
+    inside: set[int] = set()
+    for _stanza, _key, start, end in assignment_spans(lines):
+        inside.update(range(start + 1, end))     # start is the assignment; the rest is value
+    out: list[tuple[int, str, bool]] = []
+    for i, line in enumerate(lines):
+        if i in inside or line.lstrip().startswith("#"):
+            continue
+        if m := _HEADER_RE.match(line):
+            out.append((i, m.group("name"), line.lstrip().startswith("[[")))
+    return out
+
+
+def table_entry_spans(lines: list[str], stanza: str) -> list[tuple[dict, int, int]]:
+    """Every ``[[stanza]]`` entry as ``(parsed entry, start, end)``, spans half-open.
+
+    A span runs from its own header to whichever comes first: the next ``[[stanza]]`` header,
+    or the next header belonging to a DIFFERENT table. The first bound is what keeps entries
+    apart; the second is what keeps an entry's own sub-tables (``[[aggregators.extract]]``)
+    inside it while stopping a ``[labels]`` stanza that follows the last ``[[tasks]]`` from
+    being swallowed by it — delete-the-last-feed would otherwise delete the label map too.
+
+    Prose BETWEEN two entries belongs to the FIRST, which is right where a note explains the
+    entry it sits beneath, and is why a dated provenance comment goes on the entry's own
+    `name` line rather than above its header: a comment above entry two lives inside entry
+    one's span, and removing one feed must not silently take the next one's explanation with
+    it. Prose above the FIRST entry (the file's banner) belongs to no entry and is never
+    touched.
+
+    The span is parsed with ``tomllib`` rather than scanned for assignments, for the reason
+    the aggregator version learned the hard way: a value's EOL comment can itself contain a
+    quote, and splitting on the last quote hands back a "name" with half the prose attached.
+    A span beginning at a top-level header is a valid TOML document on its own, so the real
+    parser is both exact and less code. An unparseable span yields an empty dict rather than
+    raising — the writer's job is to refuse, and it cannot refuse what it cannot see.
+
+    Trailing blank lines are trimmed off each span, so removing an entry doesn't leave a
+    widening gap behind and re-adding one reads the way it did before.
+    """
+    heads = header_lines(lines)
+    starts = [i for i, name, is_array in heads if name == stanza and is_array]
+    spans: list[tuple[dict, int, int]] = []
+    for n, start in enumerate(starts):
+        end = next((i for i, name, _a in heads
+                    if i > start and name.split(".")[0] != stanza), len(lines))
+        if n + 1 < len(starts):
+            end = min(end, starts[n + 1])
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        entry: dict = {}
+        try:
+            parsed = tomllib.loads("".join(lines[start:end])).get(stanza) or [{}]
+        except tomllib.TOMLDecodeError:
+            parsed = [{}]
+        if parsed and isinstance(parsed[0], dict):
+            entry = parsed[0]
+        spans.append((entry, start, end))
+    return spans
+
+
+def _entry_span(text: str, stanza: str, index: int,
+                expect_name: "str | None") -> tuple[list[str], int, int, "str | None"]:
+    """``(lines, start, end, error)`` for one entry, with the stale-page guard applied."""
+    lines = text.splitlines(keepends=True)
+    spans = table_entry_spans(lines, stanza)
+    if not 0 <= index < len(spans):
+        return lines, 0, 0, (f"There is no entry #{index + 1} in [[{stanza}]] any more — the "
+                             f"file has {len(spans)}. Reload the page.")
+    entry, start, end = spans[index]
+    if expect_name is not None and str(entry.get("name") or "") != expect_name:
+        # The page named the entry it was looking at; the file now has something else there.
+        # Writing anyway would edit whichever feed happens to occupy that position now.
+        return lines, start, end, (
+            f"Entry #{index + 1} is {entry.get('name') or 'unnamed'!r} now, not "
+            f"{expect_name!r} — the file changed since this page was loaded. Nothing was "
+            f"written; reload the page.")
+    return lines, start, end, None
+
+
+def set_table_entry(text: str, stanza: str, index: int,
+                    changes: dict[str, "object | None"], nl: str = "\n",
+                    *, expect_name: "str | None" = None) -> tuple[str, "str | None"]:
+    """``(new_text, error)`` with one ``[[stanza]]`` entry's keys set, or deleted when None.
+
+    Values are raw Python here (not pre-encoded, unlike `set_keys`) because every caller is a
+    route holding a parsed JSON body, and `encode_toml_value` is the only correct answer for
+    all of them. Everything outside the entry's own lines is byte-identical.
+    """
+    lines, start, end, err = _entry_span(text, stanza, index, expect_name)
+    if err:
+        return text, err
+    encoded = {(stanza, k): (None if v is None else encode_toml_value(v))
+               for k, v in changes.items()}
+    return set_keys("".join(lines), encoded, nl, within=(start, end)), None
+
+
+def delete_table_entry(text: str, stanza: str, index: int,
+                       *, expect_name: "str | None" = None) -> tuple[str, "str | None"]:
+    """``(new_text, error)`` with one ``[[stanza]]`` entry and its sub-tables removed."""
+    lines, start, end, err = _entry_span(text, stanza, index, expect_name)
+    if err:
+        return text, err
+    del lines[start:end]
+    return "".join(lines), None
+
+
+def append_table_entry(text: str, stanza: str, values: dict, nl: str = "\n",
+                       *, comment: "str | None" = None) -> str:
+    """``text`` with a new ``[[stanza]]`` entry appended, keys in the order given.
+
+    Inserted after the LAST existing entry of this table rather than at end-of-file, so a new
+    feed joins its siblings instead of landing below the label map it has nothing to do with.
+    ``comment`` rides on the first key's line — see `table_entry_spans` for why it cannot go
+    above the header.
+    """
+    lines = text.splitlines(keepends=True)
+    spans = table_entry_spans(lines, stanza)
+    rendered = [f"[[{stanza}]]{nl}"]
+    for n, (key, value) in enumerate(values.items()):
+        tail = f"  {comment}" if comment and n == 0 else ""
+        rendered.append(f"{render_toml_key(key)} = {encode_toml_value(value)}{tail}{nl}")
+    if spans:
+        at = spans[-1][2]
+        lines[at:at] = [nl] + rendered
+        return "".join(lines)
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] += nl
+    return "".join(lines) + nl + "".join(rendered)
+
+
 # ── The forked board list: adding and removing a board BY NAME ─────────────────────────────
 # Deliberately names only. Extraction patterns stay upstream's job — reading each field twice
 # (once off the rendered page, once off the JSON-LD) is what turns a layout change into a
@@ -1696,51 +1901,17 @@ def write_config_atomically(path, text: str) -> "str | None":
 # explains why), so the only install that can edit it is one that has already forked. An
 # unforked install has nothing of its own to edit.
 
-_AGGREGATOR_HEADER_RE = re.compile(r"^\s*\[\[\s*aggregators\s*\]\]\s*$")
-
-
 def aggregator_entry_spans(lines: list[str]) -> list[tuple[str, int, int, int]]:
-    """Every ``[[aggregators]]`` entry as ``(name, start, end, pattern_count)``, spans half-open.
+    """Every ``[[aggregators]]`` entry as ``(name, start, end, pattern_count)``.
 
-    A span runs from its own header to the line before the NEXT ``[[aggregators]]`` header, so
-    the entry's ``[[aggregators.extract]]`` sub-tables travel with it — which is the whole
-    reason this exists instead of reusing ``_toml_segments``. That helper splits on every
-    header and flattens ``aggregators.extract`` to the same base name, so it cannot tell a
-    board from one of the board's own pattern blocks, and deleting "the segment" would strand
-    the patterns under whichever board happened to come next.
-
-    Prose BETWEEN two boards belongs to the first — which is right in the shipped file, where
-    the note explaining Remote Hunter's signal-to-noise ratio sits beneath its entry. Prose
-    ABOVE the first board (the file's banner) belongs to no board and is never touched. A
-    group heading written above a board therefore stays behind when that board goes; it is
-    visible, and deleting someone's explanation would not be.
-
-    Trailing blank lines are trimmed off each span so removing an entry doesn't leave a
-    widening gap behind, and so re-adding reads the same as it did before.
+    A thin projection of :func:`table_entry_spans` — the span-finding rules (sub-tables travel
+    with their entry, prose below an entry belongs to it, trailing blanks trimmed, the span
+    parsed by `tomllib` rather than scanned) are general and live there. What is specific to a
+    board is only which two facts the page needs: its name, and how many extraction patterns
+    would go with it if it were removed.
     """
-    heads = [i for i, ln in enumerate(lines) if _AGGREGATOR_HEADER_RE.match(ln)]
-    spans: list[tuple[str, int, int, int]] = []
-    for n, start in enumerate(heads):
-        end = heads[n + 1] if n + 1 < len(heads) else len(lines)
-        while end > start + 1 and not lines[end - 1].strip():
-            end -= 1
-        # The span is parsed by tomllib rather than scanned for `name = "…"`. Both the shipped
-        # file's bare entries carry an EOL comment that itself contains a quote
-        # (`name = "Jobgether"  # … says only "a partner company"`), and `_split_eol_comment`
-        # re-splits on the value's LAST quote — which lands inside that comment and hands back
-        # a "name" with half the prose attached. A span starting at a top-level header is a
-        # valid TOML document on its own, sub-tables included, so the real parser is both
-        # exact and less code.
-        name, patterns = "", 0
-        try:
-            entries = tomllib.loads("".join(lines[start:end])).get("aggregators") or [{}]
-        except tomllib.TOMLDecodeError:
-            entries = [{}]
-        if isinstance(entries[0], dict):
-            name = str(entries[0].get("name") or "")
-            patterns = len(entries[0].get("extract") or [])
-        spans.append((name, start, end, patterns))
-    return spans
+    return [(str(entry.get("name") or ""), start, end, len(entry.get("extract") or []))
+            for entry, start, end in table_entry_spans(lines, "aggregators")]
 
 
 def find_aggregator_entry(lines: list[str], name: str) -> "tuple[str, int, int, int] | None":

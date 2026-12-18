@@ -113,6 +113,18 @@ def _shipped_defaults_beside_every_tmp_config(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_apify_network(monkeypatch):
+    """Keep the suite hermetic. `/settings` calls `app.get_apify_catalog()` to populate the
+    feeds editor's dropdowns, which on a cold cache would list the real Apify account over the
+    network — and with the retry layer that is several seconds per page render, not just a
+    privacy problem. None is the module's own "no token / no network" answer, so this pins the
+    degraded path (free-text boxes, no cross-check) as the suite's default; a test about the
+    catalog stubs in a `Catalog` of its own, and the parse/cache logic is tested directly."""
+    import app
+    monkeypatch.setattr(app, "get_apify_catalog", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_fx_network(monkeypatch):
     """Keep the suite hermetic. The index/preview routes call app.get_fx_rates(), which on a cold
     cache would fetch live FX rates over the network — so force it to None (⇒ salaries render with

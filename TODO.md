@@ -107,26 +107,15 @@ Open questions:
 
 Discussed: 2026-12-17.
 
-## Settings page: feeds, labels, and creating a search
+## Settings page: creating a search
 
 The settings page became editable on 2026-12-18 for every **catalogued scalar** — one save per
 tab, verified against the real loader, with a counted-and-priced confirmation for anything that
-moves a scoring hash — and, the same day, for the two open-ended collections that are plain
-data the user owns (`[company_aliases]` row by row, and, once forked, the `[[aggregators]]`
-board list by name) and for the two startup-pinned paths, which the app moves for you. Three
-things it still sends you to a text editor for:
+moves a scoring hash — for the collections that are plain data the user owns
+(`[company_aliases]` and, once forked, the `[[aggregators]]` board list, both by name;
+`[[tasks]]` and `[labels]` per search, a row at a time), and for the two startup-pinned paths,
+which the app moves for you. One thing it still sends you to a text editor for:
 
-- **`[[tasks]]` (feeds)** are read-only. The array-of-tables writer exists (`config.set_keys`
-  takes `within=`), but the editor needs Apify account lookups to be worth anything: a
-  mistyped task name ingests nothing, forever, with no symptom. `GET /v2/actor-tasks` and the
-  schedules endpoint are free; a 24h disk cache modelled on `fx_rates.py` would make the fields
-  dropdowns and fail soft to free text. It would also surface a real finding from when this was
-  scoped — two of the author's lenses scope both feeds to a schedule that is **disabled** in
-  Apify, and two tasks are referenced by no lens. That cross-check belongs to a new producer,
-  **not** `inert.py`, which must stay pure and I/O-free.
-- **`[labels]`** are read-only. The groundwork is now in place — `set_keys` handles quoted
-  keys (a label key has spaces in it), and `[company_aliases]` showed the shape a row-by-row
-  editor takes — so this is the small one of the three.
 - **Creating a search** is the one that makes the rest matter for a new user: two files
   (lens before manifest, per the `split_lenses` ordering rule), `SEARCH_ID_RE` validation, both
   candidates through one `verify_candidate`, and an offer to `ingest.seed_search` so a new
@@ -136,6 +125,17 @@ things it still sends you to a text editor for:
 "remove the lens" and "remove the jobs" are two questions.
 
 Discussed: 2026-12-18.
+
+## Done: feeds and labels are editable (2026-12-18)
+
+`[[tasks]]` and `[labels]` are edited per row from each lens's tab. The array-of-tables
+writers (`config.table_entry_spans` / `set_table_entry` / `delete_table_entry` /
+`append_table_entry`) generalise what `aggregator_entry_spans` was doing, and
+`lib/apify_catalog.py` lists the Apify account (24h disk cache, fail-soft) so the task and
+schedule fields autocomplete, an unknown task name is confirmed rather than silently accepted,
+and a disabled or mismatched schedule is reported in `inert.py`'s vocabulary from a producer
+outside it. The finding that motivated the cross-check — two lenses scoping feeds to a
+schedule disabled in Apify, and tasks no lens references — is what it now reports.
 
 ## Done: the app can bootstrap an empty database (2026-12-18)
 

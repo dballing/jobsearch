@@ -243,6 +243,113 @@ def expected_snapshot_keys(plan: dict[tuple[str, str], object], scope: str,
     return keys
 
 
+# ── Feeds: the one collection whose inner keys ARE a known vocabulary ──────────────────────
+# `[[tasks]]` sits between the two kinds of thing this module handles. Its keys are not
+# catalogued `Field`s (there is no single "the label" setting — there is one per feed), but
+# unlike `[company_aliases]` they are not the user's own words either: the set is fixed and
+# `ingest.py` reads exactly these names. So the coercion is hand-written here rather than
+# derived from the catalog, and kept pure for the same reason everything else here is.
+
+# Keys the editor owns, and what shape each has to be. `display` is deliberately absent: it is
+# the legacy predecessor of `[labels]`, the page says so, and offering a field for it would
+# invite new uses of a key we want to see less of. An existing one is left untouched, since a
+# per-entry write only touches the keys it is given.
+FEED_BOOL_KEYS = ("exclude_ats_duplicates", "reset_on_change", "fuzzy_dedup")
+FEED_TEXT_KEYS = ("label", "label_from_input")
+
+
+def coerce_feed(submitted: dict, kinds: "tuple[str, ...]") -> tuple[dict, list[str]]:
+    """One feed form as ``({key: value|None}, errors)``; None means *delete this key*.
+
+    The tri-state is the whole job. A feed's booleans are "on", "off" and **absent**, and
+    absent is not a synonym for off: `reset_on_change` and `fuzzy_dedup` are per-feed
+    OVERRIDES of a global, so writing `false` where the user meant "don't override" pins the
+    feed against a global they may later change, silently and in the direction they didn't
+    choose. The form sends null for that, and null deletes the line.
+
+    An empty text box is likewise a deletion rather than `""` — `label = ""` is a label, and a
+    job carrying it lands in a filter-bar group with no name.
+    """
+    values: dict[str, "object | None"] = {}
+    errors: list[str] = []
+
+    name = str(submitted.get("name") or "").strip()
+    if not name:
+        errors.append("An Apify task name is required — it is what the feed fetches.")
+    values["name"] = name
+
+    actor = submitted.get("actor")
+    actor = str(actor).strip() if actor is not None else ""
+    if actor and actor not in kinds:
+        errors.append(f"{actor!r} isn't a kind of feed this app can read "
+                      f"({' or '.join(kinds)}).")
+    # Absent rather than written when it is the default: `actor = "linkedin"` is what the
+    # loader assumes anyway, and a config that states its defaults back to itself is the thing
+    # `--trimdefaults` exists to undo.
+    values["actor"] = actor if actor and actor != kinds[0] else None
+
+    for key in FEED_TEXT_KEYS:
+        raw = submitted.get(key)
+        text = str(raw).strip() if raw is not None else ""
+        values[key] = text or None
+
+    for key in FEED_BOOL_KEYS:
+        raw = submitted.get(key)
+        if raw is None or raw == "":
+            values[key] = None
+        elif isinstance(raw, bool):
+            values[key] = raw
+        elif str(raw).lower() in ("true", "false"):
+            values[key] = str(raw).lower() == "true"
+        else:
+            errors.append(f"{key} has to be on, off, or left to the global setting.")
+            values[key] = None
+
+    raw_sched = submitted.get("schedule_name")
+    if isinstance(raw_sched, str):
+        raw_sched = [raw_sched]
+    names = [str(s).strip() for s in (raw_sched or []) if str(s or "").strip()]
+    if len(set(names)) != len(names):
+        errors.append("The same schedule is listed twice.")
+    # One name writes a BARE STRING and several write a list, because `schedule_names()`
+    # normalizes both and churning an existing single value into a one-element list would be a
+    # diff nobody asked for. The list form is not sugar: it is how one search spreads across
+    # sibling schedules, which a second `[[tasks]]` entry for the same task cannot do without
+    # starving one of them.
+    values["schedule_name"] = (names[0] if len(names) == 1 else names) if names else None
+
+    return values, errors
+
+
+def feed_order(values: dict) -> dict:
+    """The same keys, in the order a hand-written entry puts them, dropping the Nones.
+
+    Only for a NEW entry: an edit replaces keys in place and never re-orders a file. The order
+    matters just enough to be worth fixing — `name` first because it is the identity, then the
+    kind, then the label, then the narrowing, then the overrides — so two feeds added months
+    apart read the same.
+    """
+    order = ("name", "actor", "label", "label_from_input", "schedule_name") + FEED_BOOL_KEYS
+    return {k: values[k] for k in order if values.get(k) is not None}
+
+
+def duplicate_feed_message(name: str) -> str:
+    """Why a second `[[tasks]]` entry naming the same task is refused.
+
+    This surfaces in the UI a trap that previously only a test knew about
+    (`test_second_task_entry_for_one_task_would_starve_itself`): `state_key` has no schedule
+    component and `runs_to_process` filters against the whole search's ingest history, so of
+    two entries naming one task the one that runs first marks the other's runs seen. The
+    second then finds nothing, every cycle, for ever, and says nothing about it.
+    """
+    return (f"This search already pulls from {name!r}. A second entry for the same task "
+            f"would permanently starve one of the two — they share one ingest history, so "
+            f"whichever runs first marks the other's runs as seen and the other never sees a "
+            f"job again. To split one search across sibling Apify schedules, add the extra "
+            f"schedule to the existing entry instead: its 'Only from schedule' field takes "
+            f"more than one.")
+
+
 def rescore_message(lens_name: str, search_id: str, count: int, autoskipped: int,
                     rate: "float | None") -> str:
     """The sentence the confirm dialog shows before a hash-affecting save. Pure.
