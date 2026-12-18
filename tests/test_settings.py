@@ -907,6 +907,44 @@ def test_ghosting_is_its_own_visible_card():
     assert not any(f.advanced for f in sec.fields())
 
 
+def test_the_viability_fields_read_in_setup_order():
+    """Pinned because the ORDER is the feature, and a careless catalog edit is how it goes.
+
+    The sequence is the order the questions actually arise when a search is being set up: who
+    you are, your resume, where you'll work, which model judges it, whether poor matches get
+    hidden, and the two never-lists. `effort` and `auto_skip_confidence` sit below the Advanced
+    line because each only means something once the switch above it has been decided — shown
+    alongside their switches they read as two more decisions to make before anything works.
+    """
+    sec = next(s for s in ss.SECTIONS if s.key == "viability")
+    assert [f.key for f in sec.fields() if not f.advanced] == [
+        "enabled", "prompt", "location_prompt", "resume_file", "model",
+        "auto_skip", "reject_companies", "reject_domains",
+    ]
+    # The two free-text answers are ADJACENT: they are the pair someone has to write, the
+    # resume is a file path, and splitting them put a one-line box between two paragraphs.
+    keys = [f.key for f in sec.fields()]
+    assert keys.index("location_prompt") == keys.index("prompt") + 1
+    assert [f.kind for f in sec.fields() if f.kind == "longtext"] == ["longtext"] * 2
+    assert [f.key for f in sec.fields() if f.advanced] == [
+        "effort", "auto_skip_confidence",
+        "location_model", "location_effort", "location_use_description", "api_key",
+    ]
+
+
+def test_a_sections_gate_names_a_boolean_field_of_its_own():
+    """`Section.gate` is what lets the create tab render the switch apart from what it switches
+    on without this project's one rule — no per-field markup — being broken in the template.
+    A gate pointing at a field that is in another section, or isn't a checkbox, would render a
+    card that can never be revealed."""
+    for sec in ss.SECTIONS:
+        if sec.gate is None:
+            continue
+        gate = next((f for f in sec.fields() if f.dotted == sec.gate), None)
+        assert gate is not None, f"{sec.key}: gate {sec.gate} is not one of its fields"
+        assert gate.kind == "bool", f"{sec.key}: gate {sec.gate} is not a switch"
+
+
 def test_an_all_advanced_section_has_nothing_left_to_fold():
     """The template flattens the per-field split inside an advanced section. That is only
     correct while such sections really are advanced to a one — if a plain field lands in
@@ -1027,9 +1065,62 @@ def test_a_lens_on_the_bulk_tidying_model_is_advised(tmp_path):
 
 
 def test_a_lens_on_a_capable_model_is_not_advised():
-    assert app._lens_advice(
+    # Asserted per key rather than `== {}`: the dict carries more than one axis now, and a
+    # whole-dict assertion here would start failing for reasons that have nothing to do with
+    # the model.
+    assert "viability.model" not in app._lens_advice(
         {"ai": {"model": "claude-haiku-5-5"},
-         "viability": {"prompt": "p", "model": "claude-sonnet-5-5"}}) == {}
+         "viability": {"prompt": "p", "model": "claude-sonnet-5-5"}})
+
+
+# ── advice: the geography criteria, which are recommended rather than required ─
+
+def test_a_scoring_lens_with_no_location_criteria_is_advised():
+    """Strongly recommended, not required, because a fully-remote-anywhere search genuinely has
+    nothing to say here. Worth saying at all because the omission is silent and total: with no
+    location criteria the geography sub-call never runs, so every job is rated as though where
+    it is didn't matter and nothing on the job list hints a dimension was skipped."""
+    advice = app._lens_advice({"viability": {"enabled": True, "prompt": "p"}})
+    assert "Strongly recommended" in advice["viability.location_prompt"]
+    # ...and it says when leaving it empty is the right answer, or it reads as a defect.
+    assert "doesn't matter" in advice["viability.location_prompt"]
+
+
+def test_location_criteria_that_are_set_draw_no_advice():
+    advice = app._lens_advice(
+        {"viability": {"enabled": True, "prompt": "p", "location_prompt": "Boston"}})
+    assert "viability.location_prompt" not in advice
+    # Whitespace is not an answer, here or in the required check.
+    advice = app._lens_advice(
+        {"viability": {"enabled": True, "prompt": "p", "location_prompt": "  \n "}})
+    assert "viability.location_prompt" in advice
+
+
+def test_a_lens_that_does_not_score_is_not_advised_about_geography():
+    """Advising about a feature that isn't running is noise, and this page has to stay worth
+    reading — `inert.py` already reports the location_* trio as idle in that state."""
+    assert "viability.location_prompt" not in app._lens_advice(
+        {"viability": {"enabled": False, "prompt": "p"}})
+
+
+# ── required: what a NEW search cannot be created without ─────────────────────
+
+def test_only_the_candidate_description_is_required():
+    """One flag, one field, and the restraint is the point: everything else in the catalog has
+    a defensible empty state. `resume_file` is deliberately NOT required — getting a resume in
+    there means touching the filesystem today, which is its own piece of work."""
+    assert [f.dotted for f in ss.FIELDS if f.required] == ["viability.prompt"]
+
+
+def test_a_required_field_lives_under_a_gate_that_can_be_switched_off():
+    """`required` is enforced only while the field's section is gated ON, so a required field
+    in a section with no gate would be unconditionally mandatory — which is a different and
+    much stronger claim than any field here makes."""
+    for f in ss.FIELDS:
+        if not f.required:
+            continue
+        secs = [s for s in ss.SECTIONS if f in s.fields()]
+        assert secs and all(s.gate for s in secs), f"{f.dotted} is required under no gate"
 
 
 def test_the_scoring_model_is_not_a_shipped_default():

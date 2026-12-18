@@ -162,15 +162,15 @@ Typical cron line chains ingest then rescore:
 | `search.toml.DEFAULT` | The same thing one tier down: the shipped `[viability]` defaults, overlaid under each `searches/<id>.toml`. Tiny by nature (four behaviour switches) because a lens is mostly the user's own content. `[[tasks]]`/`[labels]`/system stanzas are refused at load — see the convention above. `search.toml.example` stays the *worked example* (how to write a prompt); this file is the *values*. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
-| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
+| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`), the per-entry editors (`/settings/feeds`, `/settings/labels`), the create-a-search route (`/settings/search`) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
 | `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. |
 | `lib/viability.py` | Shared scoring helpers: `prompt_hash`, `score_job`, `compose_candidate_prompt` (folds a configured resume into the candidate prompt, mandating the `application_competitiveness` factor). |
 | `lib/unmask.py` | Reads the real employer **and anything else the page names** off an aggregator job page the user pastes (`extract_fields`, `rule_for_host`, `fetch_and_extract`). Generic over fields: configured patterns per `[[aggregators.extract]]` block, `_BUILTINS` as the per-field fallback. Pure except the fetch, so parsing is tested against a saved page offline. The module docstring records why the URL cannot be discovered automatically — every route was tried and is closed. |
 | `lib/inert.py` | The "configured but does nothing" rules: a setting another setting gates off (`auto_ghost_days` with ghosting off, the `fuzzy_*` thresholds with dedup off, `[descriptions]` tuning with tidying off, `auto_skip_confidence` with auto-skip off, the `location_*` trio with no `location_prompt`, `exclude_ats_duplicates` on a careersite feed, a task `display` that `[labels]` already overrides). Pure, keyed by the settings catalog's dotted path, so the ingest/rescore startup NOTEs and the settings page's badges come from ONE rule set. **`Inert.declared` splits the audience**: a value the user wrote reads `inactive` and is logged; a shipped/inherited value behind an off switch reads `default (dormant)` and is NOT logged (a fresh install would otherwise restate the shipped defaults six times a day). `Inert.gate` names the control to switch on, rendered via `settings_schema.label_for` in the page's own words. **Gates read the EFFECTIVE config; membership reads the DECLARED file** — collapse the two and every shipped default reports as hand-written (it did). Never fatal; only an explicitly-set key is reported. |
-| `lib/settings_schema.py` | Declarative catalog of every config key (path, plain-English label/help, kind, choices, `bounds`, advanced flag) behind the editable `/settings` page. The catalog is what makes a field *editable* as well as visible — the form control, the validator and the reset affordance all come from the entry, so a new key is editable the moment it is catalogued. Carries the *schema*, not the values — a global key's default lives in `config.toml.DEFAULT`. `Resolved` has three mutually-exclusive badge states in precedence order (set → `default` → `inherited`); the inherited value and its parent PATH come from `ai_config.inherited_settings` (the real resolvers, so the page can't invent a cascade), and `app._inherited_labels` turns that path into a label, adding ", itself from config.toml.DEFAULT" when the parent is shipped too. Also owns secret masking/redaction — `SECRET_PATHS` is *derived* from `kind == "secret"`, and doubles as the reveal endpoint's allowlist. Pure: no I/O, no Flask. |
+| `lib/settings_schema.py` | Declarative catalog of every config key (path, plain-English label/help, kind, choices, `bounds`, advanced flag) behind the editable `/settings` page. Field ORDER within a section is the order the questions arise when a search is being set up; `Section.gate` names the switch that turns a whole section on (the create tab renders that switch apart from what it gates, so the template never names a setting); and `Field.required` means a NEWLY CREATED search must supply it while that gate is on — never that the app refuses to run without it. The catalog is what makes a field *editable* as well as visible — the form control, the validator and the reset affordance all come from the entry, so a new key is editable the moment it is catalogued. Carries the *schema*, not the values — a global key's default lives in `config.toml.DEFAULT`. `Resolved` has three mutually-exclusive badge states in precedence order (set → `default` → `inherited`); the inherited value and its parent PATH come from `ai_config.inherited_settings` (the real resolvers, so the page can't invent a cascade), and `app._inherited_labels` turns that path into a label, adding ", itself from config.toml.DEFAULT" when the parent is shipped too. Also owns secret masking/redaction — `SECRET_PATHS` is *derived* from `kind == "secret"`, and doubles as the reveal endpoint's allowlist. Pure: no I/O, no Flask. |
 | `lib/apify_catalog.py` | What your Apify account actually holds — tasks and schedules, cached 24h on disk, fail-soft to None. Drives the feed editor's autocomplete, the unknown-task confirm, and the cross-check notes (a schedule that is disabled, missing, or doesn't run this task). Pure except `_list_all`, which reuses `ingest.apify_get` so there is one idea of which Apify failures are worth retrying. |
 | `lib/relocate.py` | Moving the two startup-pinned paths: `move_database` (checkpoints the WAL away, then ONE file move), `create_database` (base schema only — see below), `move_uploads` (only the files the DB names, collision-checked up front, rolls back mid-way), `attachment_inventory` / `missing_attachment_files` (the counts the confirm dialog quotes), `destination_problem`, `sidecar_paths`. Filesystem only, no Flask and no config loading, so the refusals are testable against the bytes on disk. |
-| `lib/settings_write.py` | Turns a settings-form submission into a set of TOML key writes: `coerce_field` (per `kind`, with `bounds`/`choices`), `plan_changes` (drops no-ops, refuses the illegal), `encoded_changes`, `expected_snapshot_keys`, `rescore_message`. Pure — the route does the reading, verifying and writing. Three guards earn the module: a masked secret posted back **destroys the key**, a browser posts a textarea as **CRLF** (which would restamp every score via `prompt_hash`), and a submitted value equal to what the page *displayed* must not be written (or one save pins every inherited and shipped value into the file). |
+| `lib/settings_write.py` | Turns a settings-form submission into a set of TOML key writes: `coerce_field` (per `kind`, with `bounds`/`choices`), `plan_changes` (drops no-ops, refuses the illegal), `encoded_changes`, `expected_snapshot_keys`, `rescore_message`, `coerce_feed`/`feed_order` (one `[[tasks]]` entry, tri-states and all) and `new_lens_keys`/`DRAFT_LENS_OWN`/`missing_required` (what a brand-new lens file should declare, and what it may not be created without). Pure — the route does the reading, verifying and writing. Three guards earn the module: a masked secret posted back **destroys the key**, a browser posts a textarea as **CRLF** (which would restamp every score via `prompt_hash`), and a submitted value equal to what the page *displayed* must not be written (or one save pins every inherited and shipped value into the file). |
 | `lib/templates/settings.html` | The settings page: **one tab per config file** (shared first, then one per lens in its `_lens_colors()` hue). Fields render from the catalog, no per-field markup; collapsed Advanced; each tab ends with its own raw TOML (redacted). The `[[aggregators]]` block renders its real extraction regexes, but sits **with the advanced cards and folded away**, and its blurb points upstream: that list ships in `config.toml.example` so a board nobody covers is reported, not hand-regexed into one person's config — don't promote it back up as if it were a setting someone tunes. Tab state lives in a `#lens-<id>` hash — deliberately NOT the pane's element id, or the browser jumps to it and scrolls the tab bar away. Its JS is in `{% block scripts %}`, not inline: base.html renders `content` before loading Bootstrap, so anything touching `bootstrap.Tab` from there dies silently. |
 | `lib/resume.py` | Extracts a `[viability].resume_file` (`.md`/`.txt`/`.pdf`/`.docx`) to plain text for the scorer; `pypdf`/`python-docx` are lazy imports. `config.load_config` folds the text into the viability prompt (so it's covered by the staleness hash) and registers the file for mtime reload; failures are loud (`ConfigError`), not fail-soft. Letter-spaced PDF headers (`P R O F E S S I O N A L`) are auto-repaired (`_collapse_letterspaced`, conservative/line-wise). Also a CLI (`tools/preview_resume.sh`) that prints the extracted text so remaining PDF/DOCX garble is caught before use. |
 | `lib/rescore_viability.py` | Batch AI viability scoring driver (selection logic, auto-skip, progress output). |
@@ -516,21 +516,91 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     alternatives, so gating it too would put a dialog in front of a mistake that already
     announces itself. It is a confirm rather than a refusal because the listing is up to 24h
     old and the task may have been created five minutes ago.
-- **The create-a-search FORM is on the shared tab; the way in is the TAB BAR.** The form has
-  to live there — `[[searches]]` is a `config.toml` stanza — but it first shipped reachable
-  only by scrolling past every advanced card on that tab, which is to say not reachable, and
-  was reported as missing. `jumpToNewSearch()` switches tab, scrolls, flashes the card and
-  focuses the field; the card moved above the advanced pass so scrolling finds it too.
-  `test_the_tab_bar_button_points_at_something_that_exists` parses the ids and selectors out
-  of that function and checks the page actually has them — renaming either leaves a button
-  that silently does nothing, the same invisible-to-a-hand-check failure as a truncated
-  `onclick`.
+- **A search is created FURNISHED, from its own TAB, and "it's only two files" is the reading
+  that got this wrong twice.** `[[searches]]` is a `config.toml` stanza, so the first version
+  put a two-field card (id, name) on the shared tab, wrote a lens file that declared nothing,
+  and left the user to find three more editors — criteria, feeds, the scoring switch — before
+  the search did anything. Both halves were reported as defects: the card was reachable only
+  by scrolling past every advanced card (fixed with a tab-bar *jump*, which was then reported
+  again as "I don't see where I click to ADD a search"), and the flow itself as the wrong
+  methodology. The fix is not a better jump. **`#tab-new-search` is a real tab, last in the
+  bar, and the pane is a LENS pane for a lens that does not exist yet** — the id and name,
+  every catalogued `[viability]` field, and one optional feed, created in one write. You
+  cannot put any of that in `config.toml` before the search exists, which is exactly why it
+  cannot be a second step.
+  - **The draft renders through `_lens_resolved`, from a synthetic `Search`** (`app._draft_search`:
+    `path=None`, `own = settings_write.DRAFT_LENS_OWN`, `config` built the way `load_config`
+    builds a real one). A hand-written copy of the fourteen fields in the template is the
+    obvious alternative and drifts the first time a setting is catalogued — silently, since
+    the create form would simply stop offering the new one.
+    `test_the_draft_tab_renders_every_lens_setting_from_the_catalog` walks the catalog against
+    the rendered pane.
+  - **The draft pane deliberately has NO `data-save-scope`.** Nothing there is saved, it is
+    created: there is no file to write a key into and no mtime to guard, so letting the
+    per-tab machinery see those controls would hand them a save bar posting to a file path of
+    `None`. `scopeOf()` returning null is what makes that impossible (`refreshBar` guards it
+    on its first line). The cost is that `beforeunload`'s visible-bar test misses it, so
+    `draftDirty()` is checked alongside — a half-written 5,000-character prompt must not go
+    without a word.
+  - **The feed block is the live editor's macro with `buttons=False`.** Its fields are
+    COLLECTED by Create rather than posted, because there is no file yet; a Save button there
+    would `POST /settings/feeds` for a search that doesn't exist. And "no feed" means the block
+    was left ALONE, not "the task name is blank" — someone who typed a label and forgot the
+    name is told so with their draft intact instead of being handed a search with no feeds and
+    no explanation.
+  - **The pane asks its questions in SETUP order, and that order is the feature** — name it,
+    point it at a feed, then say how to judge what arrives. It first shipped with the criteria
+    second, which put four screens of prompt-writing between naming the search and giving it
+    anything to judge; reported as laid out unnaturally.
+    `test_the_draft_tab_asks_its_questions_in_setup_order` pins the card sequence, because the
+    cards are just markup and nothing else would notice them being reordered.
+  - **`Section.gate` is a catalog field, not a template special case.** The create tab renders
+    the switch APART from what it switches on (the criteria appear once scoring is on), and a
+    template naming `viability.enabled` itself would be the one piece of per-field markup on a
+    page whose whole design is not having any. A section that declares no gate falls through
+    to rendering all its fields, which is what every other tab wants. The reveal **hides**
+    rather than badges, and only here: on an established lens the same fields stay on screen
+    with `inert.py` marking them dormant, because a key the file DECLARES and the page omits
+    is the bug the read-only feeds table was fixed not to have. Note the JS reads "will this
+    be written as on", not `.checked` — Reset leaves the box ticked AND disabled while posting
+    `null`, which lands back on the shipped `false`.
+  - **`Field.required` means "a NEW search must supply this", not "the app refuses to run
+    without it".** That distinction is why it is a catalog flag and not a check in the save
+    route: a file that already lacks the key is a real state (hand-written, or written before
+    the field existed), so the page must still render it and still let it be saved — refusing
+    there would strand someone who cleared a prompt to rewrite it. It bites only where there is
+    no file yet, and only while the field's section gate is ON, which
+    `settings_write.missing_required` resolves from the new file's own keys falling back to the
+    shipped lens defaults. The route holds no list of its own; a second required field is one
+    catalog edit (pinned by a test that marks `viability.model` required and watches the
+    refusal grow).
+  - **Exactly ONE field is required, and the restraint is the decision.** `viability.prompt`,
+    because scoring with nothing to judge against rates nothing at all and shows no symptom for
+    it — the old flow's exact failure. Scoring OFF is a deliberate choice the app fully
+    supports (AI is optional and fail-soft throughout) and owes no criteria. `location_prompt`
+    is **advice, not a requirement**: a fully-remote-anywhere search genuinely has nothing to
+    say there, so it rides `Resolved.advice` (the third axis — running, just less good than it
+    could be) alongside the scoring-model nudge, and only while scoring is on. It is worth
+    saying at all because the omission is silent and total: with no location criteria the
+    geography sub-call never runs, so every job is rated as though where it is didn't matter.
+    `resume_file` is deliberately NOT required — getting a resume in without touching the
+    filesystem is its own piece of work (`TODO.md`). `name` is required for a smaller reason:
+    it used to fall back to `search_id`, and a filename sitting in the lens picker is the kind
+    of thing nobody comes back to fix.
+  - **The `required` badge is in the mutually-exclusive badge chain, not alongside it**, and
+    renders only while the field is MISSING. Both halves are the point: "required" already
+    says "not set" and says more, so showing both puts two badges on one empty box to make one
+    point; and a standing "required" on a field holding a 5,000-character prompt is decoration,
+    where on an empty one it is the reason Create is about to refuse. It is also the one
+    markup assertion in `test_create_search.py` — a deliberate exception, like the
+    handler-integrity check, because this badge is the only warning that arrives BEFORE the
+    click.
 - **Creating a search writes the LENS FILE first and verifies BOTH candidates together.**
   `POST /settings/search` + `config.new_lens_text` / `manifest_entry_text` /
-  `validate_new_search_id` / `expected_new_search_keys`. The ordering is `split_lenses`'s
-  rule, for its reason: an orphan lens file is harmless (nothing reads a file no
-  `[[searches]]` points at) while a manifest naming a file that isn't there is a config that
-  will not load — on a cron box that stops ingest until someone notices. One
+  `validate_new_search_id` / `expected_new_search_keys` / `settings_write.new_lens_keys`. The
+  ordering is `split_lenses`'s rule, for its reason: an orphan lens file is harmless (nothing
+  reads a file no `[[searches]]` points at) while a manifest naming a file that isn't there is
+  a config that will not load — on a cron box that stops ingest until someone notices. One
   `verify_candidate` over both texts, so a half-created search is not a state that exists.
   - **`load_config` lets a CANDIDATE satisfy the lens file's existence check.** Without that
     exemption a create can never be verified — the manifest names a file the writer has
@@ -542,21 +612,34 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     know what it declares, and keeping the guard means a create that also moved a setting on
     a search already running is refused. Pinned at both levels — the helper's behaviour and
     that the route passes it.
-  - **The starter lens file declares NOTHING** — comments and a bare `[viability]`. Writing
-    `enabled = false` into it would restate a shipped default, and then the page reports it
-    `set`, `--trimdefaults` offers to remove it, and the search is frozen against every later
-    improvement to that default. An empty search already works; that is what
-    `search.toml.DEFAULT` is for.
+  - **`new_lens_text` is the SKELETON — comments and a bare `[viability]`, declaring nothing.**
+    The values go on top of it with `set_keys` + `append_table_entry`, the same two primitives
+    the per-field and per-feed editors use, so a setting is encoded one way in this codebase
+    rather than two. `[viability]` is the file's LAST line for a mechanical reason: `set_keys`
+    inserts a key it can't find after the stanza's last assignment and, failing that, directly
+    under the header — a trailing comment block would get the form's values spliced into the
+    middle of the prose explaining the file.
+  - **A value equal to the shipped default is NOT written** (`settings_write.new_lens_keys`).
+    The case this catches is someone switching the draft's pre-set `enabled` back off: that
+    lands on `search.toml.DEFAULT`'s `false`, so the right file holds no line at all. Writing
+    `enabled = false` would report `set` on the page, be offered up by `--trimdefaults`, and
+    freeze the search against every later improvement to that default. `enabled` is pre-set
+    *on* in the draft for the complementary reason — a search created with scoring off is what
+    the redesign replaced — and that pre-set value differs from the shipped one, so it stays.
+    The same function also sorts the short settings ahead of the long ones, because `set_keys`
+    emits a batch in the order it is handed them and a 5,000-character prompt placed first
+    pushes `model` and `effort` below a wall of prose.
   - **On a failed manifest write the orphan is removed**, which is not a contradiction of the
     ordering rule: writing it first is what guarantees no reader sees a dangling manifest,
     and keeping it afterwards would guarantee nothing while making a retry hit the
     already-exists refusal with no way to tell a leftover from a real search. Safe only
-    because the file is a generated skeleton with nothing of the user's in it — an existing
-    file is never overwritten, since that is someone's prompt.
-- **"Only jobs posted from now on" lives on the FEED editor, not on create.** The plan put it
-  at search creation; a search created this second has no tasks, so `seed_search` would seed
-  nothing and the checkbox would promise something about a backlog that doesn't exist yet.
-  `ingest.seed_task` is the one-task split of `seed_search` for this. Two properties:
+    because nothing in it is the user's but what they just typed into a form they still have
+    open — an existing file is never overwritten, since that is someone's prompt.
+- **"Only jobs posted from now on" belongs to a FEED, never to a search.** The plan put the
+  checkbox at search creation, and `seed_search` on a search created this second seeds nothing
+  — it has no tasks — so the promise would be about a backlog that doesn't exist yet. It lives
+  on the feed editor, and on the create tab it rides the one optional feed rather than the
+  search. `ingest.seed_task` is the one-task split of `seed_search` for this. Two properties:
   the writer lock is **held** (not probed) across the seeding, because `mark_run_seen` writes
   the same ingest bookmarks a cron run writes — and it is keyed on **`DB_PATH`, not
   `cfg.db_path`**, since `db_path` is pinned and `get_db()` is still on the old file after an

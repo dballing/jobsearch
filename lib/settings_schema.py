@@ -70,6 +70,17 @@ class Field:
     # refused at the form rather than silently producing a dedup pass that matches nothing.
     bounds: "tuple[float | None, float | None] | None" = None
     doc_anchor: str | None = None
+    # "A NEWLY CREATED search must supply this" — not "the app refuses to run without it".
+    #
+    # The distinction is the whole reason this is a separate flag rather than a check in the
+    # save route. A file that already lacks the key is a real state (hand-written, or written
+    # before the field existed) and the page must still render it and still let it be saved —
+    # refusing there would strand someone who cleared a prompt to rewrite it. It bites only
+    # where there is no file yet and we are composing one, and only while the field's section
+    # is switched on: `viability.prompt` is required because scoring with nothing to judge
+    # against rates nothing at all, but a search with scoring OFF is a supported thing to want
+    # and owes no criteria.
+    required: bool = False
 
     @property
     def dotted(self) -> str:
@@ -123,33 +134,32 @@ FIELDS: tuple[Field, ...] = (
           "the roles you want, and your deal-breakers. Be specific — this is the whole basis "
           "for the rating. Wording matters: \"I won't do X\" rules a job out entirely, while "
           "\"I'd prefer to avoid X\" only counts against it.",
+          "longtext", doc_anchor="viability-scoring-viability", required=True),
+    # Directly after the description above, and before the resume, so the two free-text
+    # answers sit together: they are the pair someone actually has to WRITE, the resume is a
+    # file path, and splitting them put a one-line box between two paragraphs.
+    #
+    # "Locations where you'll work", not "Where you'll work" — the short form reads as a
+    # question about employers as easily as about geography, which is the opposite of the one
+    # thing this field exists to keep separate from the description above it.
+    Field(("viability", "location_prompt"), LENS, "Locations where you'll work",
+          "Where you live and which locations you'd accept, in your own words. Keep all "
+          "location and remote-work preferences here and out of the description above, so "
+          "they aren't weighed twice.",
           "longtext", doc_anchor="viability-scoring-viability"),
     Field(("viability", "resume_file"), LENS, "Your resume",
           "A resume file (.md, .txt, .pdf or .docx) read as the factual record of your "
           "actual experience, so the rating is judged against your real background rather "
           "than only your self-description. The path is relative to this search's own file.",
           "path", doc_anchor="viability-scoring-viability"),
-    Field(("viability", "location_prompt"), LENS, "Where you'll work",
-          "Where you live and which locations you'd accept, in your own words. Keep all "
-          "location and remote-work preferences here and out of the description above, so "
-          "they aren't weighed twice.",
-          "longtext", doc_anchor="viability-scoring-viability"),
     Field(("viability", "model"), LENS, "Model used for scoring",
           "Overrides the default model, for this search's ratings only. Worth setting to a "
           "capable model: the rating is a judgement call, not a simple classification.",
           "text", doc_anchor="viability-scoring-viability"),
-    Field(("viability", "effort"), LENS, "Thinking effort for scoring",
-          "How hard the model thinks when rating a job. Only applies to models that support "
-          "it.",
-          "choice", choices=EFFORT_CHOICES, doc_anchor="viability-scoring-viability"),
     Field(("viability", "auto_skip"), LENS, "Automatically hide poor matches",
           "When on, jobs that score badly are set aside for you instead of sitting in the "
           "new pile. You can still find them under the Autoskipped filter.",
           "bool", doc_anchor="viability-scoring-viability"),
-    Field(("viability", "auto_skip_confidence"), LENS, "How poor before hiding",
-          "\"low\" hides only the worst-rated jobs; \"medium\" also hides middling ones.",
-          "choice", choices=("low", "medium"),
-          doc_anchor="viability-scoring-viability"),
     Field(("viability", "reject_companies"), LENS, "Employers you'll never work for",
           "Jobs from these employers are hidden immediately, with no AI call and no cost. "
           "Names must match in full (not as a fragment) but ignore capitalisation.",
@@ -159,6 +169,20 @@ FIELDS: tuple[Field, ...] = (
           "Useful for a site that keeps sending you fabricated listings. Write a bare host "
           "name, e.g. example.com.",
           "list", doc_anchor="viability-scoring-viability"),
+    # Advanced from here. `effort` and `auto_skip_confidence` sit below the line because each
+    # is a REFINEMENT of the switch above it — "how hard does it think" only means something
+    # once you have chosen a model, and "how poor before hiding" only once hiding is on. Shown
+    # alongside their switches they read as two more decisions to make before the search works,
+    # on a page whose first job is getting someone to a working search.
+    Field(("viability", "effort"), LENS, "Thinking effort for scoring",
+          "How hard the model thinks when rating a job. Only applies to models that support "
+          "it.",
+          "choice", advanced=True, choices=EFFORT_CHOICES,
+          doc_anchor="viability-scoring-viability"),
+    Field(("viability", "auto_skip_confidence"), LENS, "How poor before hiding",
+          "\"low\" hides only the worst-rated jobs; \"medium\" also hides middling ones.",
+          "choice", advanced=True, choices=("low", "medium"),
+          doc_anchor="viability-scoring-viability"),
     Field(("viability", "location_model"), LENS, "Model for the location check",
           "The location match runs as its own small AI call. Leave unset to let it pick "
           "sensibly; set it if you want that one call on a different model.",
@@ -257,6 +281,16 @@ class Section:
     advanced: bool = False
     only: tuple[str, ...] = ()    # restrict to these leaf keys (splits one stanza in two)
     exclude: tuple[str, ...] = dc_field(default_factory=tuple)
+    # The dotted path of the field that switches this whole section on, when there is one.
+    #
+    # Declared rather than hard-coded in the template because the create tab renders the gate
+    # APART from what it gates — the criteria only appear once scoring is on — and a template
+    # that named `viability.enabled` itself would be the one piece of per-field markup on a
+    # page whose whole design is not having any. An established lens tab still renders the
+    # gate as the section's first field, deliberately: hiding settings a file DECLARES is the
+    # bug the read-only feeds table was fixed not to have, and `inert.py` already badges the
+    # dependants as dormant, which is the honest way to say it there.
+    gate: "str | None" = None
 
     def fields(self) -> tuple[Field, ...]:
         out = [f for f in FIELDS if f.stanza in self.stanzas
@@ -291,7 +325,7 @@ SECTIONS: tuple[Section, ...] = (
             GLOBAL, ("ai",), only=_AI_DEFAULTS),
     Section("viability", "What you're looking for",
             "How each job is judged. Every search has its own answers here.",
-            LENS, ("viability",)),
+            LENS, ("viability",), gate="viability.enabled"),
     # Not `advanced`: whether postings get tidied at all is an ordinary choice, and the
     # section-level flag also decides which PASS of the shared tab a card lands in. The three
     # tuning knobs inside it stay advanced, so the card shows the switch and folds the rest.

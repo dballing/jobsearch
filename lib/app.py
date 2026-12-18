@@ -36,9 +36,10 @@ import spend
 import fx_rates
 import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
-                    ConfigError, add_aggregator_name, aggregator_pattern_count,
+                    ConfigError, Search, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
-                    load_shipped_defaults, materialize_pinned_paths, remove_aggregator_name,
+                    load_shipped_defaults, materialize_pinned_paths, overlay_defaults,
+                    remove_aggregator_name,
                     append_table_entry, delete_table_entry, expected_new_search_keys,
                     manifest_entry_text, new_lens_text, resolve_pinned_path,
                     set_table_entry, strip_empty_stanza, table_entry_spans,
@@ -2588,12 +2589,28 @@ def _inherited_labels(effective: dict, canonical_raw: dict, shipped: dict,
 def _lens_advice(effective: dict) -> dict:
     """Per-field advice for one search, keyed by dotted path.
 
-    Separate from `inert.py` because this one needs the pricing table and that module is
-    deliberately pure. Only `[viability].model` has anything to say today; the dict shape is
-    what keeps adding the next one from touching the template.
+    Separate from `inert.py` because the first of these needs the pricing table and that
+    module is deliberately pure. The dict shape is what keeps adding the next one from
+    touching the template.
     """
-    advice = ai_config.scoring_model_advice(effective)
-    return {"viability.model": advice} if advice else {}
+    advice = {}
+    if model := ai_config.scoring_model_advice(effective):
+        advice["viability.model"] = model
+    vcfg = effective.get("viability") or {}
+    # Strongly recommended rather than REQUIRED, and the difference is a real case rather than
+    # timidity: a search for fully-remote work anywhere on earth has nothing to say here, and
+    # `inert.py` already reports the location_* trio as idle without it. What makes it worth
+    # saying out loud anyway is that the omission is silent and total — with no location
+    # criteria the geography sub-call never runs, so every job is rated as though where it is
+    # didn't matter, and nothing on the job list hints that a whole dimension was skipped.
+    # Only while scoring is on; advising about geography on a search that rates nothing is
+    # noise about a feature that isn't running.
+    if vcfg.get("enabled") and not str(vcfg.get("location_prompt") or "").strip():
+        advice["viability.location_prompt"] = (
+            "Strongly recommended: without it nothing checks a job's location against yours, "
+            "so a role you could never take is rated the same as one down the road. Leave it "
+            "empty only if location genuinely doesn't matter for this search.")
+    return advice
 
 
 def _global_resolved(cfg) -> list:
@@ -2627,6 +2644,27 @@ def _lens_resolved(search, canonical_raw: dict, shipped: dict, lens_defaults: di
 def _rendered_values(pairs: list) -> dict:
     """{dotted: the value the page put in that field} from either resolver's output."""
     return {r.field.dotted: r.raw for _sec, resolved in pairs for r in resolved}
+
+
+def _draft_search(cfg) -> Search:
+    """A search that does not exist yet, shaped like one that does.
+
+    The "New search" tab renders through the SAME `_lens_resolved` path a live lens does,
+    which is only possible because `Search` is a plain dataclass: a draft is one with
+    `path=None` and an `own` of our choosing. The alternative — a second, hand-written copy
+    of the fourteen `[viability]` fields in the template — drifts the first time a setting is
+    added, and silently: the create form would simply stop offering the new one.
+
+    `config` is built the way `load_config` builds a real search's (`{**shared,
+    **overlay_defaults(lens_defaults, own)}`), because that is what `inert` and the scoring
+    advice read — a draft inheriting `[ai].model` has to resolve it through the same cascade
+    or the page would report a different model than the search will use. `_apply_resume` is
+    deliberately not run: a draft has no resume_file, and that function REWRITES the prompt.
+    """
+    own = {stanza: dict(body) for stanza, body in settings_write.DRAFT_LENS_OWN.items()}
+    return Search(id="", name="",
+                  config={**cfg.shared, **overlay_defaults(cfg.lens_defaults, own)},
+                  own=own, path=None)
 
 
 def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
@@ -2710,6 +2748,10 @@ def settings():
                                     cfg.raw_canonical, cfg.shipped_defaults, all_labels,
                                     cfg.lens_defaults, catalog)
                 for s in cfg.searches],
+        # The "New search" tab, rendered from a synthetic Search so its fields come from the
+        # same catalog and the same resolver as a live lens's. See `_draft_search`.
+        draft_sections=_lens_resolved(_draft_search(cfg), cfg.raw_canonical,
+                                      cfg.shipped_defaults, cfg.lens_defaults),
         # The account listing drives the two dropdowns and nothing else; None means the page
         # renders free-text boxes instead, which is a degraded editor rather than no editor.
         catalog=catalog,
@@ -3447,35 +3489,88 @@ def _seed_new_feed(cfg, search_id: str, task_name: str) -> "str | None":
 
 @app.post("/settings/search")
 def settings_create_search():
-    """Create a new search: a lens file plus a `[[searches]]` entry. JSON `{search_id, name}`.
+    """Create a search from the "New search" tab: a whole lens file plus its manifest entry.
 
-    The last thing on this page that still needed a text editor, and the one that matters most
-    to someone setting the app up — every other part of a search is now editable, but only
-    once the search exists.
+    Body: `{search_id, name, settings: {dotted: value}, feed: {...}|null, confirm}`.
 
-    Three things are load-bearing, all inherited from `split_lenses`:
+    **A search is created FURNISHED, not empty**, and that is the redesign rather than a
+    nicety. The first version of this route took an id and a name, wrote a lens file that
+    declared nothing, and left the user to find three more editors — criteria, feeds, the
+    scoring switch — to make it do anything. You cannot put any of that in `config.toml`
+    before the search exists, so the fix is not a second step: it is to collect everything on
+    one tab and write it all in the create. `settings`, the feed and the id therefore arrive
+    together and leave as two files.
+
+    What that costs is one guard: a prompt is REQUIRED. A search with no criteria cannot
+    score, whatever `enabled` says, and shipping one is how the old flow produced a search
+    that looked finished and did nothing.
+
+    Everything else is `split_lenses`'s rules, kept:
 
     * **Both candidate texts go through ONE `verify_candidate`** before either is written, so
       a half-created search is not a state that exists. The expected-keys set is ENUMERATED
-      rather than skipped: we generated the lens file, so we know what it declares, and
-      keeping the guard means a create that somehow perturbed an existing search is refused.
+      from the generated lens text rather than waived with `expect_changed=None`, so a create
+      that somehow perturbed a search already running is refused.
     * **The lens file is written FIRST.** An orphan lens file is harmless — nothing reads a
       file no manifest points at — while a manifest naming a file that isn't there is a
       config that will not load, which on a cron box stops ingest until someone looks.
-    * **The starter file declares nothing.** Writing `enabled = false` into it would restate a
-      shipped default, and then the search would be frozen against every later improvement to
-      it while the page truthfully reported `set`.
-
-    Not offered here: "only jobs from now on". That belongs on the feed editor and is offered
-    there, because a search created this second has no tasks — seeding it would seed nothing,
-    and the checkbox would be a promise about a backlog that doesn't exist yet.
+    * **A shipped default is not written out.** See `settings_write.new_lens_keys`.
     """
     payload = request.get_json(silent=True) or {}
     search_id = str(payload.get("search_id") or "").strip()
+    confirm = payload.get("confirm") or {}
     cfg = current_config()
     if why := validate_new_search_id(search_id, {s.id for s in cfg.searches}):
         return jsonify(error="invalid", message=why), 400
-    name = str(payload.get("name") or "").strip() or search_id
+    # Required, where it used to fall back to the id. It is what the lens picker, the tab bar
+    # and every stats chart call this search, and `search_id` is a filename — "uk-sre" in the
+    # toolbar is the kind of thing nobody comes back to fix.
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return jsonify(error="invalid", message=(
+            "A name is needed — it's what the lens picker and the tabs call this search.")), 400
+
+    submitted = payload.get("settings") or {}
+    if not isinstance(submitted, dict):
+        return jsonify(error="bad request", message="settings must be an object"), 400
+    draft = _draft_search(cfg)
+    rendered = _rendered_values(_lens_resolved(draft, cfg.raw_canonical, cfg.shipped_defaults,
+                                               cfg.lens_defaults))
+    plan, errors = settings_write.plan_changes(submitted, draft.own,
+                                               settings_schema.LENS, rendered)
+    if errors:
+        return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
+    keys = settings_write.new_lens_keys(plan, draft.own, cfg.lens_defaults)
+    # Asked of the composed key set rather than of `submitted`, so it is a statement about the
+    # FILE about to be written: whatever route a value took to get here, the search ends up
+    # with what it needs or the create is refused. Which fields those are comes from the
+    # catalog (`Field.required`), so the route holds no list of its own.
+    if missing := settings_write.missing_required(keys, cfg.lens_defaults):
+        return jsonify(error="invalid", fields=[f.dotted for f in missing], message=(
+            "Scoring is on, so this search needs "
+            + " and ".join(f"a value for “{f.label}”" for f in missing)
+            + ". Without it there is nothing to judge a job against, so it would rate "
+              "nothing however it's configured — switch scoring off if you want it to "
+              "collect jobs without rating them.")), 400
+
+    feed, feed_values = payload.get("feed") or None, None
+    if feed:
+        feed_values, ferrors = settings_write.coerce_feed(feed, apify_catalog.ACTOR_KINDS)
+        if ferrors:
+            return jsonify(error="invalid", message=" ".join(ferrors), problems=ferrors), 400
+        task_name = str(feed_values["name"])
+        # Same gate, same wording, same reason as `/settings/feeds`: a mistyped task name is
+        # this app's quietest failure, and the account lists for free. A confirm rather than a
+        # refusal because the listing is up to 24h old.
+        catalog = get_apify_catalog()
+        if (catalog is not None and not catalog.task(task_name)
+                and not confirm.get("unknown_task")):
+            known = ", ".join(catalog.task_names[:8]) or "none at all"
+            return jsonify(error="unknown_task", task=task_name, message=(
+                f"Your Apify account has no task called {task_name!r}"
+                f"{' (going by a cached list that could not be refreshed)' if catalog.stale else ''}"
+                f". A feed naming a task that isn't there fetches nothing, for ever, without "
+                f"saying so. Tasks it does have: {known}. Create the search anyway?")), 409
 
     canonical = cfg.aliases_path
     rel = f"searches/{search_id}.toml"
@@ -3492,7 +3587,21 @@ def settings_create_search():
         return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
     nl = "\r\n" if "\r\n" in original else "\n"
 
-    lens_text = new_lens_text(name, nl)
+    # Composed with the same two primitives the per-field and per-feed editors use, against a
+    # skeleton that is nothing but comments and a bare `[viability]`. One encoder, so a
+    # multi-line prompt is rendered as a `"""` block here exactly as it is on an edit.
+    try:
+        lens_text = config_set_keys(
+            new_lens_text(name, nl),
+            settings_write.encoded_changes(dict(keys)), nl)
+    except ConfigError as e:
+        return jsonify(error="invalid", message=f"{e} Nothing was written."), 400
+    if feed_values:
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        lens_text = append_table_entry(lens_text, "tasks",
+                                       settings_write.feed_order(feed_values), nl,
+                                       comment=f"# Added {stamp} via the settings page.")
+
     pad = "" if not original or original.endswith(("\n", "\r")) else nl
     candidate = original + pad + manifest_entry_text(search_id, name, rel, nl)
     ok, why = verify_candidate(canonical, {canonical: candidate, lens_path: lens_text},
@@ -3510,15 +3619,31 @@ def settings_create_search():
         # Take the orphan back out. Writing it first is what guarantees no reader ever sees a
         # manifest pointing at a missing file; keeping it afterwards would guarantee nothing
         # and would make a retry hit the already-exists refusal above with no way to tell a
-        # leftover from a real search. Nothing of the user's is in it — it is a generated
-        # skeleton — which is exactly why removing it here is safe and keeping it isn't kind.
+        # leftover from a real search. Nothing of the user's is in it that they did not just
+        # type into a form they still have open, which is why removing it is the kinder half.
         with contextlib.suppress(OSError):
             lens_path.unlink()
         return jsonify(error="write", message=err), 500
-    return jsonify(ok=True, changed=1, search_id=search_id, message=(
-        f"Created {name!r}. It has its own tab now — give it a candidate prompt, add the "
-        f"Apify feeds it should pull from, then switch scoring on. It stays empty until "
-        f"it has at least one feed."))
+
+    # "with 0 settings" is accurate and reads like a bug report. A search that declares nothing
+    # is a legitimate outcome (scoring off, everything else shipped), so say that instead.
+    told = [f"Created {name!r} with {len(keys)} setting{'' if len(keys) == 1 else 's'}."
+            if keys else
+            f"Created {name!r}, taking every setting from the shipped defaults."]
+    if feed_values:
+        task_name = str(feed_values["name"])
+        told.append(f"It pulls from {task_name!r}.")
+        # Seeding comes AFTER both writes, for the reason `_seed_new_feed` is fail-soft: the
+        # search exists either way, and a seeding problem must not be reported as a failure to
+        # create it.
+        told.append(_seed_new_feed(cfg, search_id, task_name) if feed.get("seed") else (
+            f"Nothing is fetched until the next ingest run, and it starts from whatever that "
+            f"task already has — run ./ingest.sh --seed {search_id} first if you'd rather "
+            f"skip the backlog."))
+    else:
+        told.append("It has no feeds yet, so nothing arrives until you add one on its tab.")
+    return jsonify(ok=True, changed=1, search_id=search_id,
+                   message=" ".join(t for t in told if t))
 
 
 @app.post("/settings/labels")

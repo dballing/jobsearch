@@ -112,13 +112,54 @@ Discussed: 2026-12-17.
 Creating a search was the last thing that needed a text editor. `POST /settings/search`
 writes the lens file and the `[[searches]]` entry, verified together through one
 `verify_candidate` (`load_config` now lets a candidate text satisfy the lens file's existence
-check, which is what makes verify-before-write possible for a create at all). The starter
-file declares nothing — comments and a bare `[viability]` — so the new search inherits every
-shipped default rather than freezing today's copy of them.
+check, which is what makes verify-before-write possible for a create at all).
 
-"Only jobs posted from now on" ended up on the FEED editor rather than here: a search created
-this second has no tasks, so seeding it would seed nothing. `ingest.seed_task` is the
-one-task split of `seed_search` that the feed-add path uses.
+It shipped twice before it was right, and both corrections came from using it. The first
+version was a two-field card (id, name) on the shared tab — `[[searches]]` is a `config.toml`
+stanza, so that is where its manifest entry goes — which made it reachable only by scrolling
+past every advanced card, i.e. not reachable. A tab-bar *jump* fixed the scrolling and was
+reported again as "I don't see where I click to ADD a search". The real defect was the
+methodology: it created a search with no criteria, no feeds and scoring off, then told you to
+go and fix it in three more places — and none of that can live in `config.toml` before the
+search exists, so it could never have been a clean second step.
+
+**+ New search is now a real tab**, rendering a lens pane for a lens that doesn't exist yet
+from the same catalog and the same resolver a live lens uses (`app._draft_search` builds a
+synthetic `Search` with `path=None`). The whole thing — internal name, display name, every
+`[viability]` field, one optional feed — is written in one verified create. A prompt is
+required while scoring is on; a value equal to the shipped default is pruned rather than
+written (`settings_write.new_lens_keys`), so the file still holds only what the search
+actually says.
+
+The pane's *order* took a third pass, also from use: the criteria sat second, which put four
+screens of prompt-writing between naming the search and giving it anything to judge. It now
+reads name → feed → scoring → criteria, with the criteria revealed by the scoring switch via a
+new `Section.gate` in the catalog (the template never names a setting). `effort` and
+`auto_skip_confidence` moved below the Advanced line in the same pass — each is a refinement of
+the switch above it, and alongside those switches they read as two more decisions to make
+before anything works. That reorder lands on the established lens tabs too; the *reveal* does
+not, because hiding a key a file declares is the bug the read-only feeds table was fixed not to
+have.
+
+A fourth pass added the two axes a reader needs at setup time. `Field.required` (one field:
+`viability.prompt`) is enforced by `settings_write.missing_required` only while the section's
+gate is on and only where there is no file yet — never on a save, since a file that already
+lacks the key is a real state. `location_prompt` got **advice** rather than a requirement,
+because a fully-remote-anywhere search has nothing to say there; the two free-text answers were
+moved next to each other, the resume path after them, and both textareas given a row FLOOR so
+an empty one reads as a paragraph rather than a line. `location_prompt`'s label became
+"Locations where you'll work" — the short form read as a question about employers.
+
+Still pinned: **getting a resume in without touching the filesystem.** `resume_file` is a path
+relative to the lens file, so today configuring one means putting a file somewhere by hand —
+which is exactly the barrier this whole phase exists to remove, and is why the field is
+deliberately NOT `required`. An upload affordance is its own piece of work (where the file
+lives, what happens on a relocation, how it interacts with `prompt_hash` and the mtime reload)
+and has not been designed.
+
+"Only jobs posted from now on" belongs to a FEED, never to a search: seeding a search created
+this second would seed nothing, since it has no tasks. On the create tab it rides the optional
+feed. `ingest.seed_task` is the one-task split of `seed_search` that both paths use.
 
 **Deleting** a search stays out of scope on purpose: it owns `job_search_state` rows, so
 "remove the lens" and "remove the jobs" are two questions.

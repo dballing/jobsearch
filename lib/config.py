@@ -1764,18 +1764,22 @@ def validate_new_search_id(search_id: str, existing: "set[str] | frozenset[str]"
 
 
 def new_lens_text(search_name: str, nl: str = "\n") -> str:
-    """The starter file for a brand-new search.
+    """The commented SKELETON for a brand-new search: a banner and a bare ``[viability]``.
 
-    Deliberately declares NO settings — only the commented skeleton. Writing `enabled = false`
-    into it would restate a shipped default, which is the one thing every other part of this
-    system works to avoid: the settings page would report it `set` rather than `default`,
-    `--trimdefaults` would offer to remove it, and the search would be frozen against a later
-    improvement to that default. A new file holding nothing is the correct starting state —
-    the whole point of `search.toml.DEFAULT` is that an empty search still works.
+    The values are not here. The create route composes them on top of this with ``set_keys``
+    and ``append_table_entry`` — the same two primitives the per-field and per-feed editors
+    use — so a setting is encoded one way in this codebase rather than two. That is also why
+    ``[viability]`` is the LAST line: ``set_keys`` inserts a key it can't find after the
+    stanza's last assignment and, failing that, directly under the header, so everything the
+    form collected lands below the banner rather than in the middle of it.
 
-    The comments are the deliverable here. Someone who opens this file months later needs to
-    know what belongs in it and what does not, and the one thing a fresh search genuinely
-    lacks (a prompt) has to be findable.
+    What this file must never acquire is a shipped default written out as though the user had
+    chosen it. The page would then report it `set` rather than `default`, `--trimdefaults`
+    would offer to remove it, and the search would be frozen against every later improvement
+    to that value — `settings_write.new_lens_keys` prunes those before they reach here.
+
+    The comments are the deliverable. Someone who opens this file months later needs to know
+    what belongs in it and what does not.
     """
     stamp = date.today().isoformat()
     return nl.join([
@@ -1788,27 +1792,18 @@ def new_lens_text(search_name: str, nl: str = "\n") -> str:
         "# INHERITED from config.toml and are never restated here — a file that holds one",
         "# is a hard error, in both directions.",
         "#",
-        "# Anything you leave out comes from search.toml.DEFAULT, which ships with the app,",
-        "# so this file only ever needs what this search actually says. That is why it",
-        "# starts empty rather than pre-filled: a value copied in here on day one stops",
-        "# following later improvements to it.",
+        "# Anything NOT written below comes from search.toml.DEFAULT, which ships with the",
+        "# app, so this file only ever holds what this search actually says. That is why it",
+        "# is short: a value copied in here on day one stops following later improvements",
+        "# to it.",
         "#",
-        "# This search now has its own tab on the settings page, and everything below can",
-        "# be filled in from there. For how to WRITE a candidate prompt — the wording",
-        "# changes the ratings — see search.toml.example. Full reference:",
-        "# docs/configuration.md.",
+        "# All of it is editable from this search's own tab on the settings page. For how to",
+        "# WRITE a candidate prompt — the wording changes the ratings — see",
+        "# search.toml.example. Full reference: docs/configuration.md.",
         "# ─────────────────────────────────────────────────────────────────────────────",
         "",
         "[viability]",
-        "",
-        "# About you, and what you want: background, seniority, the kinds of role you're",
-        "# after, and your deal-breakers. UNTIL THIS IS SET THE SEARCH SCORES NOTHING,",
-        "# whatever `enabled` says — there is no basis to judge a job against. Keep",
-        "# geography out of it; that is location_prompt's job, and describing it twice",
-        "# gets it judged twice.",
-        '# prompt = """…"""',
-        "",
-    ])
+    ]) + nl
 
 
 def manifest_entry_text(search_id: str, search_name: str, rel: str, nl: str = "\n") -> str:

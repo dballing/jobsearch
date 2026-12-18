@@ -26,7 +26,7 @@ holds 5k and conclude the user had edited it.
 """
 from __future__ import annotations
 
-from settings_schema import Field, field_for, mask_secret, value_in
+from settings_schema import LENS, SECTIONS, Field, field_for, mask_secret, value_in
 
 # The character `mask_secret` pads with. Any submitted credential containing it is a mask
 # that came back from the page rather than a key someone typed, and is refused outright —
@@ -377,3 +377,109 @@ def rescore_message(lens_name: str, search_id: str, count: int, autoskipped: int
         head += (f" {autoskipped:,} auto-skipped jobs are NOT included; re-check those with "
                  f"`./rescore_viability.sh --autoskipped --search {search_id}`.")
     return head
+
+
+# ── A search that does not exist yet ───────────────────────────────────────────────────────
+# The create tab is the lens tab with nothing in it, posting to a route that writes a whole
+# file instead of one key. `plan_changes` still does the coercion and the two no-op filters —
+# the draft renders inherited and shipped values in its boxes exactly as a live lens does, so
+# "dropped because it equals what the page displayed" means the same thing on both. What is
+# different is only the last step: a live save hands the plan to `set_keys` against the user's
+# file, while a create hands it to `set_keys` against a generated skeleton.
+
+# What the draft DECLARES before the user touches anything. Pre-setting `enabled` is the whole
+# point of the redesign: the previous flow created a search with scoring off and no criteria,
+# then told you to go and fix it in three more places. It renders as a switch that is on and
+# badged `set`, so turning it off again is a visible choice rather than a default nobody saw.
+DRAFT_LENS_OWN = {"viability": {"enabled": True}}
+
+_LENS_POSITIONS: "dict[str, int] | None" = None
+
+
+def _lens_position(dotted: str) -> tuple[int, int]:
+    """Sort key for one lens setting: short values first, then catalog order.
+
+    Purely cosmetic and worth the twelve lines anyway. `set_keys` emits a batch of inserted
+    keys in the order it is given them, and a 5,000-character prompt placed first pushes
+    `model`, `effort` and the rest below a wall of prose — which is the same complaint that
+    made `set_keys` itself insert after the last SINGLE-LINE assignment rather than the last
+    one. A file someone has to read later should open with the knobs.
+    """
+    global _LENS_POSITIONS
+    if _LENS_POSITIONS is None:
+        _LENS_POSITIONS = {f.dotted: i for i, f in enumerate(
+            f for sec in SECTIONS if sec.scope == LENS for f in sec.fields())}
+    f = field_for(dotted)
+    multiline = 1 if (f is not None and f.kind in ("longtext", "list")) else 0
+    return (multiline, _LENS_POSITIONS.get(dotted, len(_LENS_POSITIONS)))
+
+
+def new_lens_keys(plan: dict[tuple[str, str], object], own: dict,
+                  lens_defaults: dict) -> dict[tuple[str, str], object]:
+    """The ``(stanza, key) -> value`` set a brand-new lens file should DECLARE.
+
+    ``own`` is the draft's pre-set content (`DRAFT_LENS_OWN`) and ``plan`` is
+    `plan_changes`'s delta from it, so the two together are the file's eventual contents.
+
+    The pruning is the part that matters. A value equal to what `search.toml.DEFAULT` ships
+    is dropped rather than written, for the reason every shipped default exists: a key in the
+    file reads as a deliberate choice, is reported `set` instead of `default`, is offered up
+    by `--trimdefaults`, and stops following later improvements to that value. The case this
+    actually catches is the user switching the draft's pre-set `enabled` back OFF — which
+    lands on the shipped `false` and must therefore write no line at all, rather than writing
+    `enabled = false` and freezing the search against it.
+    """
+    merged: dict[tuple[str, str], object] = {}
+    for stanza, body in (own or {}).items():
+        if isinstance(body, dict):
+            for key, value in body.items():
+                merged[(stanza, key)] = value
+    merged.update(plan)
+    out = {}
+    for (stanza, key), value in merged.items():
+        if value is None:                       # "reset to default" on a file with no lines
+            continue
+        shipped = (lens_defaults or {}).get(stanza) or {}
+        if key in shipped and _same(value, shipped[key]):
+            continue
+        out[(stanza, key)] = value
+    return {k: out[k] for k in sorted(out, key=lambda sk: _lens_position(f"{sk[0]}.{sk[1]}"))}
+
+
+def missing_required(keys: dict[tuple[str, str], object],
+                     lens_defaults: dict) -> "list[Field]":
+    """Catalogued fields a brand-new lens file must supply and doesn't. Pure.
+
+    ``keys`` is `new_lens_keys`' output — what the file is about to DECLARE — so a field
+    absent from it is a field the search will inherit or go without, which for a `required`
+    field is the same thing.
+
+    Two properties, both deliberate:
+
+    * **A field is only required while its section's gate is ON.** The gate's own value comes
+      from ``keys`` when the new file sets it and from the shipped lens defaults otherwise, so
+      this asks the question the created search will actually answer. `viability.prompt` is
+      required because scoring with nothing to judge against rates nothing at all and shows no
+      symptom for it; a search with scoring OFF is a supported thing to want and owes no
+      criteria.
+    * **Whitespace is not an answer.** A textarea holding three spaces coerces to a value, and
+      a prompt of three spaces is exactly the failure this check exists to prevent.
+    """
+    out: list[Field] = []
+    for sec in SECTIONS:
+        if sec.scope != LENS:
+            continue
+        if sec.gate is not None:
+            gf = field_for(sec.gate)
+            on = keys.get((gf.path[0], gf.path[1])) if gf else None
+            if on is None and gf is not None:
+                on = ((lens_defaults or {}).get(gf.path[0]) or {}).get(gf.path[1])
+            if not on:
+                continue
+        for f in sec.fields():
+            if not f.required:
+                continue
+            value = keys.get((f.path[0], f.path[1]))
+            if value is None or not str(value).strip():
+                out.append(f)
+    return out

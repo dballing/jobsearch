@@ -439,19 +439,30 @@ What it covers:
   where it left off instead of re-importing the backlog.
   Adding one offers **"only jobs posted from now on"**, ticked by default — it marks that
   Apify task's existing runs as already seen, so the first ingest doesn't import its whole
-  history. It's offered here rather than when you create a search because a search you just
-  created has no feeds yet, so there'd be no backlog to skip. If it can't be done (an ingest
-  is running, or Apify is unreachable) the feed is still added and the page gives you the
-  `./ingest.sh --seed <search>` command to run later.
-- **Adding a search** — the **+ New search** entry at the end of the tab bar, which takes you
-  to the form on the `config.toml` tab (that's where the list of searches is stored, even
-  though everything a search says about itself lives in its own file). A short id — permanent:
-  it names the file and tags every job the search tracks — and a display name. It's created empty on purpose:
-  no criteria, no feeds, scoring off. Fill those in on its own tab, which appears
-  immediately. Two files are written — the search's own, then the entry in `config.toml`
-  that points at it — and neither is written unless both would load, so a half-created
-  search isn't a state you can end up in. An existing file of that name is never overwritten;
-  that's someone's prompt.
+  history. It belongs to the *feed*, not the search, since a feed is the only thing that has a
+  backlog. If it can't be done (an ingest is running, or Apify is unreachable) the feed is
+  still added and the page gives you the `./ingest.sh --seed <search>` command to run later.
+- **Adding a search** — the **+ New search** tab at the end of the tab bar. It is a lens tab
+  for a search that doesn't exist yet, asking its questions in the order they actually come up:
+  1. **What to call it** — the **internal name** (permanent: it names the file and tags every
+     job the search tracks) and the **display name** the picker and tabs use.
+  2. **Where jobs come from** — its first feed, using the same fields the live feed editor has.
+     You can leave it for later, but a search with no feed never receives any jobs, so it
+     needs one eventually; once the search is saved its own tab is where feeds get added,
+     changed and removed.
+  3. **Scoring**, and then **what you're looking for** — the criteria appear once scoring is
+     switched on, since with it off there is nothing to fill in: the search still collects and
+     groups postings, it just doesn't rate them. **About you, and what you want** is badged
+     `required` there, and **Locations where you'll work** carries the lightbulb that says it's
+     strongly recommended.
+
+  Everything you fill in becomes the search's own file the moment you press **Create this
+  search**, so there's nothing to go back and fill in afterwards. Anything you leave alone
+  writes no line at all and keeps following the shipped default, exactly as on any other tab.
+  Two files are written — the search's own, then the `[[searches]]` entry in `config.toml`
+  that points at it — and neither is written unless both would load, so a half-created search
+  isn't a state you can end up in. An existing file of that name is never overwritten; that's
+  someone's prompt.
   Removing a search is deliberately not offered here: it owns every job it has tracked, so
   "remove the lens" and "remove the jobs" are two different questions.
 - **Label names**, in each lens tab — the short code a feed stamps on its jobs, and what the
@@ -510,6 +521,12 @@ the page never leaves you asking "then what *is* it using?". Three states:
   Where the parent is *itself* unset, the line says so (`↳ from [ai].model, itself from
   config.toml.DEFAULT`), because for a per-search setting the parent lives on another tab.
 - **`not set`** — nothing is in effect, from any source.
+- **`required`** — nothing is in effect *and* a new search can't be created without it while
+  scoring is on. Shown in place of `not set`, and only while the field is empty. Exactly one
+  field carries it: **About you, and what you want**, because scoring a job with nothing to
+  judge it against rates nothing at all and gives no sign that it didn't. It does not stop an
+  existing search being saved — a file that already lacks the key is a real state, and
+  refusing there would strand you halfway through rewriting a prompt.
 
 A setting that another setting switches off is marked too, independently of the three
 above, and the wording depends on whose value it is:
@@ -522,16 +539,23 @@ above, and the wording depends on whose value it is:
 - **`inactive`** — a value *you* wrote that isn't running. Either the switch was meant to be
   on, or the line is a leftover from a feature you turned off. Both carry the reason and,
   where there's a control to point at, which one to switch on: *"there is no location_prompt,
-  so the location sub-call never runs — switch on Where you'll work to use it"*.
+  so the location sub-call never runs — switch on Locations where you'll work to use it"*.
 
-One field carries a third kind of note, on a different axis again: **advice**, marked with a
-lightbulb. The value is set, in effect and working — we would simply counsel against it. Today
-there is exactly one, on a search's **Model used for scoring**: if it resolves to a model
-cheaper than Sonnet (usually by inheriting `[ai].model`, which is tuned for bulk description
-tidying) the page says so, because rating a job against your background is the one AI call
-where model capability visibly changes the answer.
+Some fields carry a third kind of note, on a different axis again: **advice**, marked with a
+lightbulb. Nothing is broken and nothing is idle — we would simply counsel differently. There
+are two:
 
-That is advice rather than a shipped default on purpose. A default would populate
+- A search's **Model used for scoring**: if it resolves to a model cheaper than Sonnet (usually
+  by inheriting `[ai].model`, which is tuned for bulk description tidying) the page says so,
+  because rating a job against your background is the one AI call where model capability
+  visibly changes the answer.
+- A scoring search with no **Locations where you'll work**: strongly recommended rather than
+  required, because a search for fully-remote work anywhere genuinely has nothing to say
+  there. Worth saying anyway because the omission is silent and total — with no location
+  criteria the geography check never runs, so a role you could never take is rated the same as
+  one down the road, and nothing on the job list hints that a whole dimension was skipped.
+
+The model one is advice rather than a shipped default on purpose. A default would populate
 `[viability].model` in every search and silently break the cascade: someone who points
 `[ai].model` at their best model — the person who has already got this right — would keep
 getting the shipped value for the call they most wanted it on, while this page truthfully

@@ -40,6 +40,13 @@
            title="Not set in your config — this value comes from {{ defaults_file or 'the built-in defaults' }}{% if r.is_dormant %}, and is waiting for the feature to be switched on{% endif %}">default{% if r.is_dormant %} (dormant){% endif %}</span>
     {% elif r.is_inherited %}<span class="badge text-bg-secondary ms-1 fw-normal"
            title="Not set here — this feature falls back to {{ r.inherited_from }}, and the value shown is what it resolves to">inherited{% if r.is_dormant %} (dormant){% endif %}</span>
+    {# In the same mutually-exclusive chain as the others, not alongside them: "required"
+       already says "not set" and says more, so rendering both puts two badges on one empty
+       box to make one point. Only shown while it IS missing, which is the only time it is
+       news — a standing "required" on a field holding a 5,000-character prompt is decoration,
+       where on an empty one it is the reason Create is about to refuse. #}
+    {% elif f.required and not r.is_set %}<span class="badge text-bg-danger ms-1 fw-normal"
+           title="A new search can't be created without this while scoring is on">required</span>
     {% elif not r.is_set %}<span class="badge bg-body-tertiary border text-body-secondary ms-1 fw-normal">not set</span>{% endif %}
     {% if r.is_inactive %}<span class="badge text-bg-warning ms-1 fw-normal"
            title="{{ r.inert.why }}">inactive</span>{% endif %}
@@ -104,9 +111,15 @@
       {# The leading newline is ours, not the value's: HTML drops a single newline directly
          after the open tag, so without it a value that began with one would lose it — and for
          `viability.prompt` a changed value is a changed scoring hash. #}
+      {# A FLOOR as well as a cap, the same shape the list fields already use. Sized to the
+         content alone, an unset prompt renders one row high and reads as a single-line box —
+         on the create tab, where both of these start empty, that is the page asking for a
+         sentence when it wants a paragraph. The floor is what makes "this takes prose"
+         legible before anything is typed; the cap is what stops a 5,000-character prompt
+         filling the window. #}
       <textarea class="form-control form-control-sm font-monospace"
                 data-setting="{{ f.dotted }}" data-kind="longtext" spellcheck="false"{% if locked %} disabled{% endif %}
-                rows="{{ [ (r.display.splitlines() | length) + 1, 14 ] | min }}"
+                rows="{{ [ [ (r.display.splitlines() | length) + 1, 8 ] | max, 14 ] | min }}"
                 placeholder="not set"
                 data-original="{{ r.display }}">
 {{ r.display }}</textarea>
@@ -211,7 +224,7 @@
    network) there is no list at all — the same markup then degrades to a plain text box with
    nothing extra to do. The server still checks the name against the account and asks before
    accepting an unknown one; the datalist is help, not the gate. #}
-{% macro feed_fields(lens_id, index, t, kinds) %}
+{% macro feed_fields(lens_id, index, t, kinds, buttons=True) %}
 {# A real <form>, purely so Cancel can be `reset()`. That restores every control to the value
    the server rendered — which is what "exit without changes" has to mean here, since the
    panel is a Bootstrap collapse: merely hiding it leaves the half-typed edits in the DOM to
@@ -300,13 +313,18 @@
    been running, and "skip the backlog" would mean skipping jobs it already brought in. #}
 <div class="form-check mt-2">
   <input class="form-check-input" type="checkbox" data-feed-seed
-         id="seed-{{ lens_id }}" checked>
-  <label class="form-check-label small" for="seed-{{ lens_id }}">
+         id="seed-{{ lens_id or 'new-search' }}" checked>
+  <label class="form-check-label small" for="seed-{{ lens_id or 'new-search' }}">
     Only jobs posted from now on — mark this task's existing Apify runs as already seen, so
     the first ingest doesn't import its whole history.
   </label>
 </div>
 {% endif %}
+{# No buttons on the draft: there is no file to write a feed into yet, so this block is
+   COLLECTED by the Create button rather than posted on its own. Same fields, same macro —
+   a second copy of them for the create form is how the two would drift, and the one that
+   would fall behind is the one nobody exercises twice a week. #}
+{% if buttons %}
 <div class="mt-2">
   <button type="button" class="btn btn-sm btn-primary" data-search-id="{{ lens_id }}"
           data-feed-index="{{ index }}" data-feed-expect="{{ t.get('name', '') }}"
@@ -315,6 +333,7 @@
   <button type="button" class="btn btn-sm btn-outline-secondary"
           onclick="cancelFeed(this)">Cancel</button>
 </div>
+{% endif %}
 </form>
 {% endmacro %}
 
@@ -467,14 +486,18 @@
       </button>
     </li>
     {% endfor %}
-    {# Not a tab — a jump to the form, which lives on the shared tab because `[[searches]]`
-       is a config.toml stanza. It belongs HERE because this bar is where searches are
-       represented, and that is where someone wanting another one looks first. The form was
-       discoverable only by scrolling past every advanced card on a long tab, which is to say
-       not discoverable: reported as missing. One copy of it, reached from two places. #}
+    {# A real tab, and the last of them. It first shipped as a jump to a card on the shared
+       tab — `[[searches]]` is a config.toml stanza, so that is where the manifest entry is
+       written — and that was the wrong reading of what the page's "one tab is one file" rule
+       is for. A new search is not an edit to config.toml that happens to create a file; it is
+       a whole lens, and the thing someone needs to see is the lens they are about to get. So
+       this pane IS a lens tab with nothing in it yet, and the two files it writes are an
+       implementation detail of the Create button. #}
     <li class="nav-item" role="presentation">
-      <button class="nav-link text-body-secondary" type="button"
-              onclick="jumpToNewSearch()" title="Add another job search">
+      <button class="nav-link text-body-secondary" id="tab-btn-new-search"
+              data-bs-toggle="tab" data-bs-target="#tab-new-search" type="button" role="tab"
+              aria-controls="tab-new-search" aria-selected="false"
+              title="Add another job search">
         <i class="bi bi-plus-lg"></i> New search
       </button>
     </li>
@@ -566,45 +589,6 @@
       </div>
     </div>
 
-
-    {# Creating a search belongs on THIS tab because `[[searches]]` is a config.toml stanza —
-       the manifest is shared, even though everything a search says about itself is not. #}
-    <div class="card mb-4" id="new-search-card">
-      <div class="card-header fw-semibold">Add another search</div>
-      <div class="card-body">
-        <p class="small text-muted">
-          A second search is a separate set of criteria over the same database — a different
-          kind of role, or a different region — scored on its own and switched between with
-          the picker in the toolbar. It gets its own file and its own tab here.
-        </p>
-        <div class="row g-2 align-items-end">
-          <div class="col-auto">
-            <label class="form-label small mb-0">Short id</label>
-            <input class="form-control form-control-sm font-monospace" data-newsearch-id
-                   placeholder="e.g. eu-tpm">
-            <div class="form-text small">
-              Letters, digits, <code>_</code> and <code>-</code>. Permanent — it names the
-              file and tags every job this search tracks.
-            </div>
-          </div>
-          <div class="col-auto">
-            <label class="form-label small mb-0">Name</label>
-            <input class="form-control form-control-sm" data-newsearch-name
-                   placeholder="e.g. Europe TPM">
-            <div class="form-text small">What the picker and the tabs call it.</div>
-          </div>
-          <div class="col-auto">
-            <button type="button" class="btn btn-sm btn-outline-primary"
-                    onclick="createSearch(this)">Create</button>
-          </div>
-        </div>
-        <p class="small text-muted mt-2 mb-0">
-          It starts empty: no criteria, no feeds, scoring off. Fill those in on its own tab
-          afterwards — nothing is fetched or scored until it has both.
-        </p>
-        <div data-newsearch-status></div>
-      </div>
-    </div>
 
     {# Second pass: the all-advanced sections, plus the aggregator list. Still above the raw
        file text, which stays the last thing in every tab. #}
@@ -1022,6 +1006,164 @@
   </div>{# /tab-<lens> #}
   {% endfor %}
 
+  {# ── The "New search" tab: a lens pane for a lens that does not exist yet ──────────────
+     Deliberately NOT `data-save-scope`. Everything in here is drafted, not saved: there is
+     no file to write a key into and no mtime to guard, so letting the per-tab save
+     machinery see these controls would give them a save bar that posts to a file path of
+     None. `scopeOf()` returning null for them is what keeps that impossible — `refreshBar`
+     guards it on its first line.
+
+     Fields come from the same catalog and the same resolver a live lens uses
+     (`app._draft_search`), so a setting added to the catalog is offered here for free. The
+     badges still mean what they mean: `default` is what search.toml.DEFAULT ships,
+     `inherited` is what config.toml's [ai] will give this search, and anything left alone
+     writes no line at all. #}
+  <div class="tab-pane fade" id="tab-new-search" role="tabpanel"
+       aria-labelledby="tab-btn-new-search">
+
+    <div class="mb-3">
+      <h5 class="mb-1">A new search</h5>
+      <div class="small text-muted">
+        a separate set of criteria over the same database — a different kind of role, or a
+        different region — scored on its own
+      </div>
+    </div>
+
+    <p class="small text-muted">
+      Everything below becomes this search's own file the moment you create it, so there is
+      nothing to go back and fill in afterwards. Switch between searches with the picker in
+      the toolbar; each keeps its own statuses, scores and notes.
+    </p>
+
+    {# The id and the name, the two things a live lens tab shows as read-only facts about
+       itself. This is the only place the id is ever editable, which is why its warning is
+       phrased in the future tense here and in the past tense there. #}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">What to call it</div>
+      <div class="card-body">
+        <div class="row mb-3 align-items-start">
+          <label class="col-lg-4 col-form-label col-form-label-sm">
+            <span class="fw-semibold">Internal name</span>
+            <div class="text-muted small" style="font-weight:400">
+              Tags everything stored for this search, and names its file. <strong>Choose it
+              now</strong> — it can't be changed later without orphaning every job, score
+              and note the search has collected. Letters, digits, <code>_</code> and
+              <code>-</code>.
+            </div>
+          </label>
+          <div class="col-lg-8">
+            <input type="text" class="form-control form-control-sm font-monospace"
+                   data-newsearch-id placeholder="e.g. eu-tpm" spellcheck="false">
+          </div>
+        </div>
+        <div class="row mb-0 align-items-start">
+          <label class="col-lg-4 col-form-label col-form-label-sm">
+            <span class="fw-semibold">Name</span>
+            <div class="text-muted small" style="font-weight:400">
+              What the picker, the tabs and the charts call it. Safe to change whenever.
+            </div>
+          </label>
+          <div class="col-lg-8">
+            <input type="text" class="form-control form-control-sm"
+                   data-newsearch-name placeholder="e.g. Europe TPM">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {# Second, because it is the next question anyone setting a search up actually asks: where
+       do the jobs come from? It used to sit below the criteria, which put four screens of
+       prompt-writing between naming the search and giving it anything to judge.
+
+       One feed, not many: a search with its first feed is a search that works, and the
+       per-entry editor on the search's own tab is better at the second than a form that has to
+       invent rows. Optional, because the Apify task may not exist yet — the criteria are worth
+       writing down either way. #}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Where jobs come from</div>
+      <div class="card-body">
+        {# Three things, in this order, because that is the order they matter in: you are not
+           blocked here, you are not finished either, and the real editor is one save away. The
+           middle one is the easiest to leave out and the one that costs a day — a search with
+           no feed looks entirely healthy and simply never receives a job. #}
+        <p class="small text-muted">
+          You can fill this in now or leave it for later — but a search with no feed never
+          receives any jobs, so it needs one eventually. A feed is a saved search set up in
+          your Apify account. Once this search is saved it gets its own tab, where you can add
+          more feeds, change them and remove them.
+          {% if not catalog %}
+          <br><span class="text-warning">Your Apify account couldn't be listed just now (no
+          API token, or no network), so there's nothing to pick from and a mistyped task name
+          can't be spotted here — type it exactly as it appears in Apify.</span>
+          {% elif catalog.stale %}
+          <br><span class="text-warning">Working from a cached copy of your Apify account — it
+          couldn't be refreshed just now, so a task you created today may not be listed.</span>
+          {% endif %}
+        </p>
+        {{ feed_fields('', '', {}, actor_kinds, buttons=False) }}
+        <div class="form-text small mt-2">
+          Leave the task name blank to create the search without a feed.
+        </div>
+      </div>
+    </div>
+
+    {# Third: the gate, then what it gates. `sec.gate` comes from the catalog rather than this
+       template naming `viability.enabled`, which would be the one piece of per-field markup on
+       a page whose whole design is not having any — and a section that never declares a gate
+       falls through to rendering all its fields, which is what every other tab wants.
+
+       The criteria are HIDDEN rather than badged when scoring is off, and that is a choice
+       specific to a search that does not exist yet: there is nothing written to hide. On an
+       established lens tab the same fields stay on screen and `inert.py` marks them dormant,
+       because a key a file DECLARES and the page omits is the bug the read-only feeds table
+       was fixed not to have. #}
+    {% for sec, resolved in draft_sections %}
+    {% set gate = resolved | selectattr('field.dotted', 'equalto', sec.gate) | list %}
+    {% set rest = resolved | rejectattr('field.dotted', 'equalto', sec.gate) | list %}
+    {% if gate %}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Scoring</div>
+      <div class="card-body">
+        {% for r in gate %}{{ field_row(r, '') }}{% endfor %}
+        {# Both halves render in their CORRECT starting state rather than being corrected by
+           `syncDraftGates()` on load. The script is blocking and runs before paint, so this
+           isn't about a flash — it is that the page should be right without asking the
+           browser to run anything, the same reason the badges are server-rendered. #}
+        <p class="small text-muted mb-0{{ ' d-none' if gate[0].raw }}"
+           data-gate-off="{{ sec.gate }}">
+          With this off the search still collects and groups postings — it just doesn't rate
+          them, so there is nothing to fill in below. You can switch it on later.
+        </p>
+      </div>
+    </div>
+    {% endif %}
+    <div class="card mb-4{{ ' d-none' if gate and not gate[0].raw }}"
+         {% if gate %}data-gated-by="{{ sec.gate }}"{% endif %}>
+      <div class="card-header fw-semibold">{{ sec.title }}</div>
+      <div class="card-body">
+        <p class="small text-muted">{{ sec.blurb }}</p>
+        {{ field_section(sec, rest, '') }}
+      </div>
+    </div>
+    {% endfor %}
+
+    {# Not a sticky save bar: this writes two files that do not exist yet, so there is no
+       "discard" to offer and nothing to compare against. A plain button, where the thing it
+       creates ends. #}
+    <div class="border-top pt-3 mb-4">
+      <button type="button" class="btn btn-primary" onclick="createSearch(this)">
+        Create this search
+      </button>
+      <div class="small text-muted mt-2">
+        Writes <span class="font-monospace">searches/&lt;id&gt;.toml</span> and adds a
+        <span class="font-monospace">[[searches]]</span> entry to
+        <span class="font-monospace">{{ canonical.name or 'config.toml' }}</span>. Both are
+        checked together before either is written.
+      </div>
+      <div data-newsearch-status></div>
+    </div>
+  </div>{# /tab-new-search #}
+
   </div>{# /tab-content #}
 
 {# One datalist for the page rather than one per lens: the account listing is the same in
@@ -1231,6 +1373,7 @@ function resetSetting(btn) {
   const note = row.querySelector('[data-reset-note]');
   if (note) note.classList.remove('d-none');
   refreshBar(scopeOf(el));
+  syncDraftGates();                 // resetting a gate turns it off, and fires no `change`
 }
 
 function refreshBar(scope) {
@@ -1248,7 +1391,11 @@ document.addEventListener('input', (e) => {
   if (e.target.dataset && e.target.dataset.setting) refreshBar(scopeOf(e.target));
 });
 document.addEventListener('change', (e) => {
-  if (e.target.dataset && e.target.dataset.setting) refreshBar(scopeOf(e.target));
+  if (!e.target.dataset || !e.target.dataset.setting) return;
+  refreshBar(scopeOf(e.target));
+  // Cheap enough to run on any change rather than matching the gate's own path here: the
+  // template owns which fields gate what, and this stays ignorant of it.
+  syncDraftGates();
 });
 
 // Reload rather than reverting in place: a save moves the badges (a field that said
@@ -1415,15 +1562,17 @@ async function removeAlias(btn) {
 // name it believed was there. The server refuses the mismatch: a file can legally hold two
 // feeds with the same name, so the name alone is not an address, and an index alone would
 // edit whichever feed now occupies that slot if the file changed underneath.
-function feedPayload(btn) {
-  const box = btn.closest('[data-feed-form]');
+// Takes the form element rather than the button, because the create tab's copy of this form
+// has no button of its own — its fields are collected by Create. One payload builder either
+// way: a second one would be the place the two forms' meanings quietly diverged.
+function feedPayload(box, searchId) {
   const val = sel => (box.querySelector(sel)?.value || '').trim();
   const tri = key => {
     const v = box.querySelector(`[data-feed-bool="${key}"]`)?.value;
     return v === '' || v === undefined ? null : v === 'true';
   };
   return {
-    search_id: btn.dataset.searchId,
+    search_id: searchId,
     name: val('[data-feed-name]'),
     actor: val('[data-feed-actor]'),
     label: val('[data-feed-label]'),
@@ -1443,7 +1592,7 @@ function feedPayload(btn) {
 async function saveFeed(btn) {
   if (blockedByUnsaved(btn, '[data-feed-status]')) return;
   const index = btn.dataset.feedIndex;
-  const body = feedPayload(btn);
+  const body = feedPayload(btn.closest('[data-feed-form]'), btn.dataset.searchId);
   if (!body.name) {
     showNote('[data-feed-status]', btn.closest('.tab-pane'),
              'An Apify task name is needed.', false);
@@ -1503,41 +1652,97 @@ async function removeFeed(btn) {
                        expect_name: name});
 }
 
-// Switch to the tab the form is on, bring it into view, and put the cursor in it. The
-// flash matters more than it looks: landing two-thirds of the way down a long tab with no
-// cue reads as "nothing happened", which is the complaint this is answering.
-function jumpToNewSearch() {
-  bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-btn-shared')).show();
-  const card = document.getElementById('new-search-card');
-  if (!card) return;
-  card.scrollIntoView({behavior: 'smooth', block: 'center'});
-  card.classList.add('border-primary');
-  setTimeout(() => card.classList.remove('border-primary'), 2000);
-  card.querySelector('[data-newsearch-id]').focus({preventScroll: true});
+// ── Creating a search ─────────────────────────────────────────────────────────────────
+// The draft tab collects what a lens tab EDITS, so the payload is the same shapes the other
+// two routes take: `settings` is `/settings/save`'s `changes` map and `feed` is
+// `/settings/feeds`' body. The server coerces both through the same functions, which is what
+// keeps a field behaving the same way on the day it is created as on every day after.
+const draftPane = () => document.getElementById('tab-new-search');
+
+// Reveal: a section's fields appear once the field that gates them is switched on. Driven off
+// `data-gated-by`, which the template fills from the catalog's own `Section.gate`, so nothing
+// here names a setting. Only the CREATE tab does this — on an established lens the same fields
+// stay on screen and are badged dormant instead, because hiding a key the file declares is the
+// bug the read-only feeds table was fixed not to have.
+function syncDraftGates() {
+  const pane = draftPane();
+  if (!pane) return;
+  // Not merely "is the box ticked": Reset leaves it ticked AND disabled while posting
+  // null, which lands back on the shipped default — so a reset gate is a gate that is off.
+  const on = (dotted) => {
+    const el = pane.querySelector(`[data-setting="${dotted}"]`);
+    return !!el && !isReset(el) && el.checked;
+  };
+  for (const box of pane.querySelectorAll('[data-gated-by]')) {
+    box.classList.toggle('d-none', !on(box.dataset.gatedBy));
+  }
+  for (const note of pane.querySelectorAll('[data-gate-off]')) {
+    note.classList.toggle('d-none', on(note.dataset.gateOff));
+  }
 }
 
-// ── Creating a search ─────────────────────────────────────────────────────────────────
-async function createSearch(btn) {
-  if (blockedByUnsaved(btn, '[data-newsearch-status]')) return;
-  const card = btn.closest('.card-body');
-  const id = (card.querySelector('[data-newsearch-id]').value || '').trim();
-  const name = (card.querySelector('[data-newsearch-name]').value || '').trim();
-  if (!id) {
-    showNote('[data-newsearch-status]', card, 'A short id is needed.', false);
-    return;
+function draftValues(pane) {
+  const changes = {};
+  for (const el of controlsIn(pane)) {
+    if (isReset(el)) { changes[el.dataset.setting] = null; continue; }
+    if (el.dataset.kind === 'bool') { changes[el.dataset.setting] = el.checked; continue; }
+    changes[el.dataset.setting] = el.value;
   }
+  return changes;
+}
+
+// Everything the draft holds that would be expensive to retype. The prompt is the whole of
+// it in practice — five thousand characters is the figure the beforeunload guard was written
+// for — but the id and name are cheap to include and make the check read as "is there a
+// draft here" rather than "is the prompt long".
+function draftDirty() {
+  const pane = draftPane();
+  if (!pane) return false;
+  if (controlsIn(pane).some(isDirty)) return true;
+  return ['[data-newsearch-id]', '[data-newsearch-name]'].some(
+    sel => (pane.querySelector(sel)?.value || '').trim() !== '');
+}
+
+async function createSearch(btn) {
+  const pane = draftPane();
+  const id = (pane.querySelector('[data-newsearch-id]').value || '').trim();
+  const name = (pane.querySelector('[data-newsearch-name]').value || '').trim();
+  const say = (text, ok) => showNote('[data-newsearch-status]', pane, text, ok);
+  // Said here as well as on the server, because a round-trip to be told "fill in the id" is
+  // a worse experience than a local check — but the server's version is the one that decides,
+  // since this one is a client claim.
+  if (!id) { say('An internal name is needed — it names the file and tags every job.', false); return; }
+  if (!name) { say('A name is needed — it is what the picker and the tabs will call it.', false); return; }
+
+  const feed = feedPayload(pane.querySelector('[data-feed-form]'), id);
+  // "No feed" means the block was left ALONE, not "the task name is blank". Someone who typed
+  // a label and a schedule and forgot the name should be told so with their draft intact — the
+  // server refuses a feed with no task name — rather than have those fields silently dropped
+  // and be handed a search with no feeds and no explanation.
+  const feedTouched = !!(feed.name || feed.label || feed.label_from_input
+                         || feed.schedule_name.length
+                         || [feed.exclude_ats_duplicates, feed.reset_on_change,
+                             feed.fuzzy_dedup].some(v => v !== null));
+  const body = {search_id: id, name, settings: draftValues(pane),
+                feed: feedTouched ? feed : null, confirm: {}};
   btn.disabled = true;
+  say('Creating…', true);
   try {
-    const [resp, data] = await postJSON('/settings/search', {search_id: id, name});
-    showNote('[data-newsearch-status]', card, data.message || 'Failed.', resp.ok);
+    let [resp, data] = await postJSON('/settings/search', body);
+    if (resp.status === 409 && data.error === 'unknown_task') {
+      if (!confirm(data.message)) { btn.disabled = false; say('Not created.', false); return; }
+      body.confirm.unknown_task = true;
+      [resp, data] = await postJSON('/settings/search', body);
+    }
+    say(data.message || 'Failed.', resp.ok);
     if (resp.ok) {
-      // Land ON the new tab rather than back on this one: the next thing to do is write its
-      // prompt, and that is over there.
+      // Land ON the new tab: it is now a real lens, and seeing it rendered from its own file
+      // is the confirmation that what was typed here is what got written.
       leavingDeliberately = true;
-      setTimeout(() => { location.hash = '#lens-' + data.search_id; location.reload(); }, 700);
+      setTimeout(() => { location.hash = '#lens-' + data.search_id; location.reload(); }, 900);
     } else { btn.disabled = false; }
   } catch (e) {
-    showNote('[data-newsearch-status]', card, 'Could not reach the server.', false);
+    say('Could not reach the server.', false);
     btn.disabled = false;
   }
 }
@@ -1815,11 +2020,16 @@ async function relocateGo(mode) {
   relocEl('[data-relocate-status]').textContent = '';
 }
 
+syncDraftGates();
+
 // Leaving with unsaved edits is almost always a mis-click on the tab bar or the navbar, and
 // a config edit is not cheap to retype — a prompt can be 5,000 characters.
+// The draft tab is checked separately because it deliberately has NO save bar — nothing is
+// saved there, it is created — so the visible-bar test the other tabs rely on would let a
+// half-written search go without a word.
 window.addEventListener('beforeunload', (e) => {
   if (leavingDeliberately) return;
-  if (document.querySelector('[data-save-bar]:not(.d-none)')) {
+  if (document.querySelector('[data-save-bar]:not(.d-none)') || draftDirty()) {
     e.preventDefault();
     e.returnValue = '';
   }
