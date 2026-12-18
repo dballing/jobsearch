@@ -522,6 +522,56 @@ def test_adopt_with_no_file_refuses_when_the_searches_disagree(tmp_path, capsys)
     cfg = config.load_config(canonical)
     import resumes
     assert len(resumes._declared_resume_paths(cfg)) == 2
-    args = argparse.Namespace(file=None, adopt=True, name="x")
+    args = argparse.Namespace(file=None, adopt=True, name="x", remove_original=False)
     assert resumes.cmd_import(cfg, None, args) == 1
     assert "can't choose" in capsys.readouterr().err
+
+
+# ── The file that was adopted ─────────────────────────────────────────────────────────────
+
+def test_the_original_is_kept_by_default_and_the_message_says_so(db, tmp_path):
+    """Opt-in, because the leftover is not obviously junk: it is very often the copy someone
+    actually edits and exports from, and the store holds a SNAPSHOT rather than a link. Silent
+    deletion here would be the most destructive thing in the module."""
+    original = tmp_path / "cv.md"
+    original.write_text("body", encoding="utf-8")
+    cfg = config.load_config(_install(tmp_path, lenses={"one": "../cv.md"}))
+    _e, message, ok = resume_store.adopt_path(db, cfg, original, "Shared", token="aaaaaa")
+    assert ok and original.exists()
+    assert "read by no search" in message and "--remove-original" in message
+
+
+def test_remove_original_deletes_it_once_nothing_points_at_it(db, tmp_path):
+    original = tmp_path / "cv.md"
+    original.write_text("body", encoding="utf-8")
+    cfg = config.load_config(_install(tmp_path, lenses={"one": "../cv.md", "two": "../cv.md"}))
+    _e, message, ok = resume_store.adopt_path(db, cfg, original, "Shared", token="aaaaaa",
+                                              remove_original=True)
+    assert ok and not original.exists()
+    assert "Deleted the original" in message
+    # The imported copy is of course still there — that is the file the searches now read.
+    assert (resume_store.store_dir(tmp_path) / "shared-aaaaaa.md").is_file()
+    for sid in ("one", "two"):
+        body = (tmp_path / "searches" / f"{sid}.toml").read_text()
+        assert 'resume_file = "resumes/shared-aaaaaa.md"' in body
+
+
+def test_the_original_is_never_deleted_when_the_repoint_did_not_happen(db, tmp_path):
+    """`--remove-original` is conditioned on the WRITTEN config, not on the request: with
+    nothing re-pointed, that file is still the one every search reads."""
+    original = tmp_path / "cv.md"
+    original.write_text("body", encoding="utf-8")
+    cfg = config.load_config(_install(tmp_path, lenses={"one": None}))
+    _e, message, ok = resume_store.adopt_path(db, cfg, original, "Spare", token="aaaaaa",
+                                              remove_original=True)
+    assert ok and original.exists()          # no search pointed at it, so nothing was re-pointed
+    assert "Deleted the original" not in message
+
+
+def test_remove_original_without_adopt_is_refused(tmp_path, capsys):
+    """Without --adopt nothing is re-pointed, so "the original" is still live."""
+    import resumes
+    cfg = config.load_config(_install(tmp_path, lenses={"one": None}))
+    args = argparse.Namespace(file="cv.md", adopt=False, name="x", remove_original=True)
+    assert resumes.cmd_import(cfg, None, args) == 1
+    assert "only makes sense with --adopt" in capsys.readouterr().err

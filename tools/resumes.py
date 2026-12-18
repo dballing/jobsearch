@@ -13,6 +13,7 @@ if it ever would — see `resume_store.adopt_path`).
 Usage (always via the wrapper, which activates .venv and puts lib/ on PYTHONPATH):
     ./tools/resumes.sh list
     ./tools/resumes.sh import --adopt --name "Platform engineering"   # the one you already use
+    ./tools/resumes.sh import --adopt --name "…" --remove-original    # …and tidy the old copy
     ./tools/resumes.sh import FILE --name "Platform engineering" [--adopt]
     ./tools/resumes.sh rename STORED_NAME "New name"
     ./tools/resumes.sh remove STORED_NAME
@@ -105,6 +106,13 @@ def _resolve_file(cfg, raw: str) -> "Path | None":
 
 def cmd_import(cfg, conn, args) -> int:
     """Store a file under a name. With --adopt, also re-point every search already using it."""
+    if args.remove_original and not args.adopt:
+        # Without --adopt nothing is re-pointed, so the "original" is still the file every
+        # search reads — deleting it would break them all. Refuse rather than narrow the flag's
+        # meaning silently.
+        print("ERROR: --remove-original only makes sense with --adopt; without it nothing is "
+              "re-pointed, so that file is still the one your searches read.", file=sys.stderr)
+        return 1
     if args.file:
         src = _resolve_file(cfg, args.file)
         if src is None:
@@ -131,7 +139,8 @@ def cmd_import(cfg, conn, args) -> int:
     if args.adopt:
         # One call, because the hash guard is only meaningful if the import and the re-point
         # are decided together — see resume_store.adopt_path.
-        entry, message, ok = resume_store.adopt_path(conn, cfg, src, name)
+        entry, message, ok = resume_store.adopt_path(
+            conn, cfg, src, name, remove_original=args.remove_original)
         print(message)
         return 0 if ok else 1
     try:
@@ -192,6 +201,10 @@ def main(argv=None) -> int:
     imp.add_argument("--adopt", action="store_true",
                      help="also re-point every search that already uses this file; refuses if "
                           "doing so would change any search's scoring input")
+    imp.add_argument("--remove-original", action="store_true",
+                     help="with --adopt: delete the file that was imported, once nothing points "
+                          "at it. Off by default — the library holds a snapshot, so that file "
+                          "may well be the copy you actually edit")
 
     ren = sub.add_parser("rename", help="change a resume's display name")
     ren.add_argument("stored_name")

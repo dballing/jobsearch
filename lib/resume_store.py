@@ -409,12 +409,20 @@ def delete_resume(conn: sqlite3.Connection, config_dir, stored_name: str,
 
 
 def adopt_path(conn: sqlite3.Connection, cfg, src, display_name: str,
-               *, token: str | None = None) -> tuple["Entry | None", str, bool]:
+               *, token: str | None = None,
+               remove_original: bool = False) -> tuple["Entry | None", str, bool]:
     """Import ``src`` into the library and re-point every search already using it.
 
     Returns ``(entry, message, ok)``. ``ok`` is False only when nothing was imported; a
     successful import whose re-point was refused returns the entry, False-free, with a message
     saying which half happened — the import is independently useful and the config is untouched.
+
+    ``remove_original`` deletes ``src`` afterwards — and is deliberately OPT-IN rather than the
+    default, because the file this leaves behind is not obviously junk: it is very often the
+    copy someone actually edits (in Word, in a git repo, in Dropbox) and exports from, and the
+    store now holds a SNAPSHOT of it rather than a link to it. Deleting that uninvited would be
+    the single most destructive thing in this module. The message names the file either way, so
+    a stale duplicate is at least never silent.
     """
     src = Path(src)
     if not src.exists():
@@ -483,4 +491,30 @@ def adopt_path(conn: sqlite3.Connection, cfg, src, display_name: str,
     named = ", ".join(repr(s.name) for s in targets)
     return entry, (f"Imported as {entry.display_name!r} ({entry.chars:,} characters) and "
                    f"re-pointed {named} at it. No scores were invalidated — the resume text is "
-                   f"unchanged, so every existing rating stays current."), True
+                   f"unchanged, so every existing rating stays current."
+                   + _original_note(src, after_cfg, entry, remove_original)), True
+
+
+def _original_note(src: Path, after_cfg, entry: "Entry", remove: bool) -> str:
+    """What became of the file that was adopted, now that nothing points at it.
+
+    Re-derived from the WRITTEN config rather than from `targets`, because "no search points at
+    it any more" is the only safe precondition for deleting anything and the whole point of
+    re-asking is that a search we did not re-point may still name it (its own copy of identical
+    bytes is re-pointed; a second file at the same path is not a case, but a hand-edit landing
+    between the read and the write is).
+    """
+    if searches_pointing_at(src, after_cfg.searches):
+        # Shouldn't happen, and is exactly the state in which deleting would break a search.
+        return ""
+    if not remove:
+        return (f"\n\nThe original at {src} is now read by no search. It is yours to keep — "
+                f"the library holds a snapshot of it, not a link to it, so if that file is the "
+                f"copy you edit, keep editing it and re-import when it changes. To delete it "
+                f"instead, re-run with --remove-original.")
+    try:
+        src.unlink()
+    except OSError as e:
+        return (f"\n\nThe original at {src} is now read by no search, but could not be deleted "
+                f"({e}) — it is harmless where it is.")
+    return f"\n\nDeleted the original at {src}; nothing pointed at it any more."
