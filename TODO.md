@@ -161,10 +161,39 @@ and has not been designed.
 this second would seed nothing, since it has no tasks. On the create tab it rides the optional
 feed. `ingest.seed_task` is the one-task split of `seed_search` that both paths use.
 
-**Deleting** a search stays out of scope on purpose: it owns `job_search_state` rows, so
-"remove the lens" and "remove the jobs" are two questions.
+A fifth pass added **removal**, and splitting the two questions is what made it small. A
+search owns rows in `job_search_state`, so "remove the lens" and "remove the jobs" used to
+read as one blocked item; removal answers the first and says, in the dialog, exactly what it
+is not doing about the second. Keeping the rows is not a shortcut — it is what makes the
+button reversible, since putting the `[[searches]]` entry back restores the search exactly.
+See the still-open item below for the half that is left.
 
 Discussed: 2026-12-18.
+
+## Open: forgetting a removed search's jobs
+
+Removing a search leaves its `job_search_state` rows, its `spend_ledger` rows and its ingest
+bookmarks in place, tagged with the id (see `app.remove_search`). The dialog says so, and for
+a search you might want back that is the right answer. What has no answer yet is the person
+who removed a search for good and would like the rows gone.
+
+It is not a `DELETE` away, which is why it was split off rather than bolted on:
+
+* a job tracked by no other search has to be deleted from `jobs` too, or it is invisible
+  debris for ever; one tracked by another search must obviously stay;
+* deleting a job means deleting its **attachment files** from `uploads/`, which is the only
+  irreversible part of this whole area and needs the relocation flow's care;
+* a fuzzy group whose ROOT is deleted strands its members on a `canonical_id` pointing at
+  nothing — the self-loop repair of 2026-12-16 is the same class of bug and took a one-off
+  script to clean up;
+* `spend_ledger` rows must survive regardless. They are what every cost-per-application
+  figure is computed from, they are priced at call time, and the spend genuinely happened.
+
+So the shape is probably: a second, separate control that operates on an ALREADY-removed id
+(so "stop using this search" and "destroy its history" are never one click), quoting the job
+count, the attachment count and the group-root count up front, holding the writer lock, and
+refusing rather than half-deleting. `ingest.search_inventory` already produces most of those
+figures.
 
 ## Done: feeds and labels are editable (2026-12-18)
 

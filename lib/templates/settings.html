@@ -1000,6 +1000,33 @@
     </div>
     <div data-label-status></div>
 
+    {# ── Removing this search ───────────────────────────────────────────────────────────
+       On the lens's own tab, because a tab IS a file and this is the one control that takes
+       the file away — and LAST, where a once-ever action belongs, rather than beside the
+       settings someone edits weekly.
+
+       Rendered only when there is more than one search: `load_config` refuses an empty
+       `[[searches]]` manifest, so on a single-search install this button could do nothing
+       but explain why it can't. The route refuses it too — this just doesn't offer it. #}
+    {% if lenses | length > 1 %}
+    <div class="card border-danger-subtle mb-3">
+      <div class="card-header fw-semibold text-danger-emphasis">Remove this search</div>
+      <div class="card-body py-2">
+        <p class="small text-muted mb-2">
+          Takes {{ lens.name }} out of <code>config.toml</code>, so it stops appearing in the
+          lens picker and stops ingesting. <strong>Nothing stored is deleted</strong> — every
+          job, score, note and spend record keeps this search's id, so putting it back
+          restores it exactly as it was. You'll be shown what it currently holds first.
+        </p>
+        <button type="button" class="btn btn-sm btn-outline-danger"
+                data-search-id="{{ lens.id }}" onclick="removeSearchOpen(this)">
+          <i class="bi bi-trash"></i> Remove {{ lens.name }}…
+        </button>
+        <div data-remove-status></div>
+      </div>
+    </div>
+    {% endif %}
+
     {{ raw_file(lens.file) }}
 
     {{ save_bar(lens.file) }}
@@ -1256,6 +1283,56 @@
       <div class="modal-footer py-1">
         <button type="button" class="btn btn-sm btn-link text-decoration-none"
                 data-bs-dismiss="modal">Leave everything as it is</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+{# ── "Remove this search?" ────────────────────────────────────────────────────────────────
+   A modal for the same reason the relocation one is: the decision is a comparison, and every
+   figure in it comes from the server looking at THIS install (GET /settings/search/remove).
+   A browser cannot count `job_search_state` rows, and a dialog that guessed them would read
+   exactly like one that measured them.
+
+   There is no "…and delete its jobs" option, deliberately. See `app.remove_search`: keeping
+   the rows is what makes this reversible, and the two questions have different answers. #}
+<div class="modal fade" id="remove-search-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" data-remove-title>Remove search</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small mb-2" data-remove-holds></p>
+        <div class="small fw-semibold mb-1 d-none" data-remove-stays-head>What stays behind</div>
+        <ul class="small text-muted" data-remove-stays></ul>
+
+        <div class="card">
+          <div class="card-body py-2">
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="remove-keep-file" checked
+                     onchange="removeKeepNote()">
+              <label class="form-check-label small" for="remove-keep-file">
+                Keep <code data-remove-file></code>
+                <div class="text-muted" data-remove-keep-what></div>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="small text-danger mt-2 d-none" data-remove-error></div>
+        {# `data-remove-progress`, not a second `data-remove-status`: that attribute already
+           names the note under the button on the lens tab, and two elements answering one
+           selector is how a message lands in the wrong pane (see `blockedByUnsaved`). #}
+        <div class="small text-muted mt-2" data-remove-progress></div>
+      </div>
+      <div class="modal-footer py-1">
+        <button type="button" class="btn btn-sm btn-link text-decoration-none"
+                data-bs-dismiss="modal">Keep this search</button>
+        <button type="button" class="btn btn-sm btn-danger" data-remove-go
+                onclick="removeSearchGo()">Remove it</button>
       </div>
     </div>
   </div>
@@ -2018,6 +2095,130 @@ async function relocateGo(mode) {
   }
   for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = false;
   relocEl('[data-relocate-status]').textContent = '';
+}
+
+// ── Removing a search ───────────────────────────────────────────────────────────────────
+// Every sentence in the dialog is built from `removeInfo`, which is whatever
+// GET /settings/search/remove returned a moment ago — never from the rendered page. The page
+// was rendered before the last ingest run; the counts were not.
+let removeInfo = null;
+const removeEl = (sel) => document.querySelector('#remove-search-modal ' + sel);
+const removeN = (n) => Number(n).toLocaleString();
+
+async function removeSearchOpen(btn) {
+  // Same guard as every other write-immediately control: this ends in a navigation, which
+  // sets `leavingDeliberately` — exactly what suppresses the unsaved-changes prompt.
+  if (blockedByUnsaved(btn, '[data-remove-status]')) return;
+  const card = btn.closest('.card-body');
+  let resp = null, info = null;
+  try {
+    resp = await fetch('/settings/search/remove?search='
+                       + encodeURIComponent(btn.dataset.searchId));
+    info = await resp.json();
+  } catch (e) { resp = null; }
+  if (!resp || !resp.ok) {
+    showNote('[data-remove-status]', card,
+             'Could not read what this search holds, so there is nothing truthful to show '
+             + 'you yet. Reload the page and try again.', false);
+    return;
+  }
+  removeInfo = info;
+  removeFill();
+  removeEl('[data-remove-error]').classList.add('d-none');
+  removeEl('[data-remove-progress]').textContent = '';
+  for (const b of document.querySelectorAll('#remove-search-modal button')) b.disabled = false;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('remove-search-modal')).show();
+}
+
+function removeFill() {
+  removeEl('[data-remove-title]').textContent = 'Remove “' + removeInfo.name + '”?';
+  const holds = [];
+  if (removeInfo.jobs) holds.push(removeN(removeInfo.jobs) + ' tracked job' + (removeInfo.jobs === 1 ? '' : 's')
+                         + (removeInfo.applied ? ' (' + removeN(removeInfo.applied) + ' applied to)' : ''));
+  if (removeInfo.feeds) holds.push(removeInfo.feeds + ' feed' + (removeInfo.feeds === 1 ? '' : 's'));
+  if (removeInfo.spend_rows) holds.push('$' + removeInfo.spend_usd.toFixed(2) + ' of recorded spend');
+  removeEl('[data-remove-holds]').textContent = holds.length
+    ? '“' + removeInfo.name + '” holds ' + holds.join(', ')
+      + '. Removing it takes the search out of config.toml — it stops ingesting and '
+      + 'leaves the lens picker. Nothing stored is deleted.'
+    : '“' + removeInfo.name + '” holds nothing at all — no jobs, no feeds, no recorded '
+      + 'spend. Removing it changes config.toml and nothing else.';
+  const stays = [];
+  if (removeInfo.jobs) {
+    stays.push('Its ' + removeN(removeInfo.jobs) + ' job row' + (removeInfo.jobs === 1 ? '' : 's')
+      + ' stay in the database tagged “' + removeInfo.search_id + '”.'
+      + (removeInfo.only_here
+         ? ' ' + removeN(removeInfo.only_here) + ' of them belong to no other search, so nothing will '
+           + 'show them until this search comes back.' : ''));
+  }
+  if (removeInfo.spend_rows) {
+    stays.push('Its spend history stays on the books — deleting it would rewrite every '
+               + 'cost-per-application figure you have.');
+  }
+  if (removeInfo.bookmarks) {
+    stays.push('Its ' + removeInfo.bookmarks + ' feed bookmark' + (removeInfo.bookmarks === 1 ? '' : 's')
+      + ' stay, so putting the search back resumes where each feed left off instead of '
+      + 're-reading its whole backlog.');
+  }
+  const list = removeEl('[data-remove-stays]');
+  list.replaceChildren();
+  for (const s of stays) {
+    const li = document.createElement('li');
+    li.textContent = s;
+    list.appendChild(li);
+  }
+  removeEl('[data-remove-stays-head]').classList.toggle('d-none', !stays.length);
+  removeEl('[data-remove-file]').textContent = removeInfo.file;
+  removeKeepNote();
+}
+
+// The two halves of the file choice are not two words for the same thing, so each says what
+// it actually costs — and the id-is-free branch has to mention that the stored rows still
+// carry that id, because a search re-created under it would silently adopt them.
+function removeKeepNote() {
+  if (!removeInfo) return;
+  const keep = document.getElementById('remove-keep-file').checked;
+  removeEl('[data-remove-keep-what]').textContent = keep
+    ? 'Putting this search back in [[searches]] then restores it exactly — criteria, '
+      + 'feeds and label names. The id “' + removeInfo.search_id + '” stays taken, '
+      + "so you can't create a new search under it."
+    : 'Renamed to ' + removeInfo.file.split('/').pop() + '.backup, which frees the id “'
+      + removeInfo.search_id + '”.'
+      + (removeInfo.jobs
+         ? ' Its ' + removeN(removeInfo.jobs) + ' stored job rows still carry that id, so a '
+           + 'new search created under it later would pick them all up.' : '');
+}
+
+async function removeSearchGo() {
+  const err = (text) => {
+    removeEl('[data-remove-progress]').textContent = '';
+    removeEl('[data-remove-error]').textContent = text;
+    removeEl('[data-remove-error]').classList.remove('d-none');
+    for (const b of document.querySelectorAll('#remove-search-modal button')) b.disabled = false;
+  };
+  for (const b of document.querySelectorAll('#remove-search-modal button')) b.disabled = true;
+  removeEl('[data-remove-error]').classList.add('d-none');
+  removeEl('[data-remove-progress]').textContent = 'Removing…';
+  try {
+    const [resp, data] = await postJSON('/settings/search/remove', {
+      search_id: removeInfo.search_id,
+      keep_file: document.getElementById('remove-keep-file').checked,
+      // The server refuses a removal that would strand tracked jobs without this. Sent
+      // because the dialog has just shown the count — that is what confirming means here.
+      confirm: {jobs: true},
+    });
+    if (resp.ok) {
+      removeEl('[data-remove-progress]').textContent = data.message || 'Done.';
+      leavingDeliberately = true;
+      // To /settings, not a reload: the URL carries a `#lens-<id>` hash naming a tab that no
+      // longer exists, and landing back on a pane that isn't there reads like a failure.
+      setTimeout(() => { location.href = '/settings'; }, 1800);
+      return;
+    }
+    err(data.message || 'Nothing was changed.');
+  } catch (e) {
+    err('Could not reach the server — reload and check whether it happened before retrying.');
+  }
 }
 
 syncDraftGates();

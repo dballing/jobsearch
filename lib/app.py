@@ -40,8 +40,10 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
                     load_shipped_defaults, materialize_pinned_paths, overlay_defaults,
                     remove_aggregator_name,
-                    append_table_entry, delete_table_entry, expected_new_search_keys,
+                    append_table_entry, delete_search_entry, delete_table_entry,
+                    expected_new_search_keys,
                     manifest_entry_text, new_lens_text, resolve_pinned_path,
+                    search_snapshot_keys,
                     set_table_entry, strip_empty_stanza, table_entry_spans,
                     toml_basic_string, undeclared_pinned_paths, validate_new_search_id,
                     verify_candidate, write_config_atomically)
@@ -53,7 +55,7 @@ from config import set_keys as config_set_keys
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from runlock import try_acquire_run_lock
 from ingest import (adopt_legacy, append_history, backfill_description_truncated, seed_task,
-                    ensure_schema, promote_to_canonical,
+                    ensure_schema, promote_to_canonical, search_inventory,
                     bootstrap_history, ensure_job_search_state, history_scope)
 from viability import (
     _work_arrangement, FACTOR_DIMENSIONS, GEO_BAD_FEED_LOCATION, GEO_UNSUPPORTED_ARRANGEMENT,
@@ -123,13 +125,24 @@ def _reload_if_stale() -> None:
     """Reload _active_config if any source file's mtime changed, or a watched-for file appeared. If the new config won't load
     (malformed/partially-written TOML, or a semantic ConfigError) keep the last-good config WITHOUT
     advancing _active_mtime, so the next request re-attempts and the fix goes live the moment the
-    file parses again (no extra edit needed). An un-stat-able source file (momentarily gone
-    mid-edit) likewise leaves it untouched."""
+    file parses again (no extra edit needed). An un-stat-able source file is SKIPPED, not
+    treated as "nothing to see" — see below."""
     global _active_config, _active_mtime
-    try:
-        mtime = max((p.stat().st_mtime for p in _active_config.source_files), default=0.0)
-    except OSError:
-        return
+    # A source file that has GONE must not stop the scan, and the difference is not academic:
+    # removing a search moves its lens file aside, so every later request would stat a file
+    # that will never exist again. Bailing out here (which is what a bare `except OSError:
+    # return` did) left the process serving the removed search for ever — the config it was
+    # asked to reload was precisely the one that said the file was still needed. Skipping it
+    # instead means the canonical's own rewritten mtime is what decides, which is correct in
+    # both directions: if the fresh config still references the missing file, `load_config`
+    # raises and the last-good config is kept and retried, exactly as before.
+    mtimes = []
+    for p in _active_config.source_files:
+        try:
+            mtimes.append(p.stat().st_mtime)
+        except OSError:
+            continue
+    mtime = max(mtimes, default=0.0)
     # A file APPEARING changes the config without changing any existing file's mtime — see
     # AppConfig.absent_watch. Creating aggregators.toml replaces the whole board list, so a
     # reload keyed only on timestamps would serve the shipped list indefinitely after a fork.
@@ -3644,6 +3657,176 @@ def settings_create_search():
         told.append("It has no feeds yet, so nothing arrives until you add one on its tab.")
     return jsonify(ok=True, changed=1, search_id=search_id,
                    message=" ".join(t for t in told if t))
+
+
+# ── Removing a search ──────────────────────────────────────────────────────────────────────
+# The mirror of creating one, and almost all of it is the same machinery run backwards. What
+# is NOT symmetric is the database: a create writes two files and nothing else, and a removal
+# writes (deletes from) two files and nothing else EITHER. Every `job_search_state` row, every
+# `spend_ledger` row and every ingest bookmark keeps the removed search's id.
+#
+# That is the decision, not an omission, and it is what makes an irreversible-looking button
+# reversible: putting the manifest entry back restores the search exactly — statuses, scores,
+# notes, and where each feed had got to. "Forget the jobs as well" is a genuinely different
+# question (what becomes of a job no other search tracks, of its attachment FILES, and of a
+# fuzzy group whose root would be deleted) and this does not pretend to answer it; it says
+# plainly what stays, which is the half a dialog can honestly promise. See TODO.md.
+
+
+def _removal_facts(cfg: AppConfig, search: Search) -> dict:
+    """Everything both the dialog and the refusals need about removing one search."""
+    inv = search_inventory(get_db(), search.id)
+    rel = os.path.relpath(search.path, cfg.aliases_path.parent) if search.path else ""
+    return {**inv, "search_id": search.id, "name": search.name, "file": rel,
+            "feeds": len(search.tasks or []),
+            # Both are refusal inputs the page cannot work out for itself: it has no count of
+            # configured searches on the tab, and `__default__` rows are invisible everywhere.
+            "last": len(cfg.searches) <= 1,
+            "adopter": bool(search.adopts_legacy)}
+
+
+@app.get("/settings/search/remove")
+def remove_search_preview():
+    """What removing this search would and would not do. `?search=<id>`.
+
+    A GET, for `relocate_preview`'s reason: the dialog has to state the figures BEFORE it can
+    ask, and a browser cannot count `job_search_state` rows. Writes nothing.
+    """
+    cfg = current_config()
+    search = next((s for s in cfg.searches if s.id == request.args.get("search", "")), None)
+    if search is None:
+        abort(404)
+    return jsonify(**_removal_facts(cfg, search))
+
+
+@app.post("/settings/search/remove")
+def remove_search():
+    """Remove one search: its `[[searches]]` entry, and optionally its lens file.
+
+    Body: `{search_id, keep_file: bool, confirm: {jobs: bool}}`.
+
+    **The manifest entry goes first, the lens file second** — the exact inverse of the create,
+    for the identical reason: an entry naming a file that isn't there is a config that will
+    not load, so the entry has to be gone before the file may be moved. (A create writes the
+    file first so that no reader ever sees a dangling entry; a removal deletes the entry first
+    so that no reader ever sees one either.)
+
+    **The file is MOVED ASIDE, never deleted**, and the choice between keeping and moving it
+    is a real one rather than two words for the same thing:
+
+    * kept — `searches/<id>.toml` stays where it is, so putting the entry back in
+      `[[searches]]` restores this search exactly. The id is still taken, so a *new* search
+      cannot be created under it (`settings_create_search` refuses to overwrite a lens file,
+      because a prompt is work).
+    * moved aside — renamed `<id>.toml.backup`, the same suffix and the same promise as every
+      other config write in this repo. The id is free again, which has one consequence worth
+      saying out loud: the stored rows still carry it, so a new search created under the same
+      id later adopts all of them.
+
+    Three refusals, each for something the page cannot see:
+
+    * the LAST search — `load_config` requires a non-empty manifest, so `verify_candidate`
+      would catch this anyway, with a message about `--splitlenses` that is true and useless
+      here;
+    * the legacy ADOPTER while pre-split `__default__` rows still exist — removing it strands
+      them under a tag no lens can show (`ingest.adopt_legacy`);
+    * a search that still tracks jobs, without explicit confirmation. The count travels back
+      with the refusal rather than being taken on trust from the page, for `/jobs/catchup`'s
+      reason: ingest runs on cron, so "it tracks 0 jobs" is a point-in-time claim the dialog
+      made on the user's behalf and may no longer be true by the time they click.
+    """
+    payload = request.get_json(silent=True) or {}
+    search_id = str(payload.get("search_id") or "")
+    confirm = payload.get("confirm") or {}
+    cfg = current_config()
+    search = next((s for s in cfg.searches if s.id == search_id), None)
+    if search is None:
+        return jsonify(error="unknown", message=(
+            f"There is no search called {search_id!r} any more. Reload the page.")), 404
+    facts = _removal_facts(cfg, search)
+    if facts["last"]:
+        return jsonify(error="refused", message=(
+            f"{search.name!r} is the only search configured, and the app needs at least one — "
+            f"a [[searches]] manifest cannot be empty. Create the search that replaces it "
+            f"first, then remove this one.")), 409
+    if facts["adopter"] and facts["legacy"]:
+        return jsonify(error="refused", message=(
+            f"{search.name!r} is the search that adopts your pre-split jobs "
+            f"(adopts_legacy = true), and {facts['legacy']:,} of them are still waiting to be "
+            f"adopted. Removing it would leave them tagged '__default__', which no search can "
+            f"show. Run ./ingest.sh once to complete the adoption first.")), 409
+    if facts["jobs"] and not confirm.get("jobs"):
+        # `only_here` is what the warning is actually about, so it decides whether there is a
+        # warning: a job another lens also tracks loses nothing when this one goes, and saying
+        # "nothing will show them" about a row that is still on screen elsewhere is just wrong.
+        return jsonify(error="confirm", message=(
+            f"{search.name!r} still tracks {facts['jobs']:,} job(s). Nothing about them is "
+            f"deleted" + (
+                f", but {facts['only_here']:,} belong to no other search, so nothing will show "
+                f"them." if facts["only_here"] else
+                " — every one of them is tracked by another search too, so all of them stay "
+                "visible there.")
+            + " Confirm to go ahead."), **facts), 409
+
+    canonical = cfg.aliases_path
+    try:
+        original = canonical.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
+    candidate, err = delete_search_entry(original, search_id)
+    if err:
+        return jsonify(error="stale", message=err), 409
+    # The same key set a create of this search would be allowed to move, from one function, so
+    # the two cannot disagree about what a search contributes to the config.
+    ok, why = verify_candidate(canonical, {canonical: candidate},
+                               search_snapshot_keys(search_id, search.own))
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+    if werr := write_config_atomically(canonical, candidate):
+        return jsonify(error="write", message=werr), 500
+
+    told = [f"Removed {search.name!r}."]
+    moved_to = None
+    # Defaults to KEEPING it, matching the dialog's pre-ticked box: a bare POST that forgot
+    # the flag should land on the reversible half of the choice, not the one that frees the id.
+    if not payload.get("keep_file", True) and search.path and Path(search.path).exists():
+        aside = Path(search.path).with_name(Path(search.path).name + ".backup")
+        try:
+            os.replace(search.path, aside)
+            moved_to = aside.name
+        except OSError as e:
+            # The search IS removed — the config write already succeeded — so this cannot be
+            # reported as a failure. Same stance as `_seed_new_feed`: say what happened and
+            # what is left to do by hand.
+            told.append(f"Its file could not be moved aside ({e}); {facts['file']} is still "
+                        f"there, which is harmless — nothing reads it.")
+    if facts["jobs"]:
+        told.append(
+            f"Its {facts['jobs']:,} tracked job(s) stay in the database under "
+            f"{search_id!r}" +
+            (f", {facts['only_here']:,} of which belong to no other search, so nothing shows "
+             f"them now." if facts["only_here"] else "."))
+    if facts["applied"]:
+        told.append(f"That includes {facts['applied']:,} you had applied to.")
+    if facts["spend_rows"]:
+        told.append(f"Its ${facts['spend_usd']:,.2f} of recorded AI and scraping spend stays "
+                    f"on the books, so your cost-per-application figures don't change.")
+    if moved_to:
+        # The re-adoption warning is conditional for the reason the dialog's is: a search that
+        # held nothing has no rows for a replacement to pick up, and saying so anyway reads as
+        # a warning about something that just happened.
+        told.append(f"{facts['file']} was renamed to {moved_to}, so the id {search_id!r} is "
+                    f"free again." + (" A new search created under that id would pick the "
+                                      "rows above back up." if facts["jobs"] else ""))
+    elif facts["file"]:
+        told.append(f"{facts['file']} was kept, so adding it back to [[searches]] restores "
+                    f"this search exactly as it was"
+                    + (f" (its {facts['bookmarks']} feed bookmark(s) are untouched, so it "
+                       f"would resume where it left off)." if facts["bookmarks"] else "."))
+    if not any((facts["jobs"], facts["spend_rows"], facts["bookmarks"])):
+        told.insert(1, "It had no jobs, no recorded spend and no feed history, so nothing "
+                       "else changed.")
+    return jsonify(ok=True, changed=1, search_id=search_id, message=" ".join(told))
 
 
 @app.post("/settings/labels")

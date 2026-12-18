@@ -1814,21 +1814,72 @@ def manifest_entry_text(search_id: str, search_name: str, rel: str, nl: str = "\
             f"search_config_file = {toml_basic_string(rel)}{nl}")
 
 
+def search_snapshot_keys(search_id: str, own: dict) -> set[str]:
+    """Every `effective_snapshot` key one search contributes, given what its file declares.
+
+    Shared by creating and removing, because they move the SAME set in opposite directions:
+    `"searches"` (the manifest list itself) plus one key per declared setting. Written once so
+    the two cannot drift — a removal that enumerated its keys differently from the create
+    would refuse itself.
+    """
+    keys = {"searches"}
+    for stanza, body in (own or {}).items():
+        if isinstance(body, dict):
+            keys.update(f"{search_id}.{stanza}.{key}" for key in body)
+        else:
+            keys.add(f"{search_id}.{stanza}")
+    return keys
+
+
 def expected_new_search_keys(search_id: str, lens_text: str) -> set[str]:
     """The `effective_snapshot` keys creating this search is allowed to move.
 
     Enumerated rather than passing `expect_changed=None`, which is what a caller adding a
     whole search would otherwise have to do. We GENERATED the lens file, so we know exactly
     what it declares — and keeping the guard means a create that somehow perturbed an existing
-    search is still refused. `"searches"` is the manifest list itself.
+    search is still refused.
     """
-    keys = {"searches"}
-    for stanza, body in (tomllib.loads(lens_text) or {}).items():
-        if isinstance(body, dict):
-            keys.update(f"{search_id}.{stanza}.{key}" for key in body)
-        else:
-            keys.add(f"{search_id}.{stanza}")
-    return keys
+    return search_snapshot_keys(search_id, tomllib.loads(lens_text) or {})
+
+
+# ── Removing a search ─────────────────────────────────────────────────────────────────────
+# The mirror of creating one, and the write order mirrors it too: the MANIFEST entry goes
+# first here, the lens file second. Same rule, same reason — a `[[searches]]` entry naming a
+# file that isn't there is a config that will not load, so the entry must be gone before the
+# file can be moved aside. (Creating runs the other way for the identical reason.)
+#
+# What removal deliberately does NOT touch is the database. Every `job_search_state` row,
+# every `spend_ledger` row and every ingest bookmark keeps this search's id, which is what
+# makes the operation reversible: putting the entry back restores the search exactly —
+# statuses, scores, notes, where each feed had got to. "Forget the jobs as well" is a
+# genuinely different question (it has to decide what becomes of jobs no other search tracks,
+# of their attachments, and of a fuzzy group whose ROOT would be deleted) and is not answered
+# here; see TODO.md.
+
+
+def delete_search_entry(text: str, search_id: str) -> tuple[str, "str | None"]:
+    """``(new_text, error)`` with one ``[[searches]]`` entry removed, addressed by its id.
+
+    By ID, where `[[tasks]]` is addressed by INDEX — and the asymmetry is a property of the
+    tables, not an inconsistency. A lens file may legally hold two feeds with one name (a bug
+    we refuse to create, not one we can pretend absent from a file someone already wrote), so
+    a name there is a guard and never an address. A duplicate `search_id` is a hard
+    `ConfigError` at load, so in this table the id is unique by construction and addressing by
+    it is exact. It is also the only address a caller HAS: the page's remove button knows
+    which search it belongs to, not which line of `config.toml` it came from.
+
+    The index is still what does the work, so the stale-page guard still applies — passed as
+    `expect_name` against `search_id` so a file that changed underneath is refused rather than
+    having its neighbouring search removed.
+    """
+    lines = text.splitlines(keepends=True)
+    index = next((n for n, (entry, _s, _e) in enumerate(table_entry_spans(lines, "searches"))
+                  if str(entry.get("search_id") or "") == search_id), None)
+    if index is None:
+        return text, (f"There is no [[searches]] entry for {search_id!r} any more — it may "
+                      f"already have been removed. Reload the page.")
+    return delete_table_entry(text, "searches", index,
+                              expect_name=search_id, name_key="search_id")
 
 
 # ── Arrays of tables: one entry at a time ──────────────────────────────────────────────────
@@ -1924,19 +1975,27 @@ def table_entry_spans(lines: list[str], stanza: str) -> list[tuple[dict, int, in
 
 
 def _entry_span(text: str, stanza: str, index: int,
-                expect_name: "str | None") -> tuple[list[str], int, int, "str | None"]:
-    """``(lines, start, end, error)`` for one entry, with the stale-page guard applied."""
+                expect_name: "str | None",
+                name_key: str = "name") -> tuple[list[str], int, int, "str | None"]:
+    """``(lines, start, end, error)`` for one entry, with the stale-page guard applied.
+
+    ``name_key`` is which key identifies an entry in THIS table. `[[tasks]]` and
+    `[[aggregators]]` both call it `name`; `[[searches]]` calls it `search_id`. It is a
+    parameter rather than a second copy of this function because the guard is the same
+    question either way — "is the thing the page was looking at still in this position?" —
+    and the only variable is where the table writes its own identity.
+    """
     lines = text.splitlines(keepends=True)
     spans = table_entry_spans(lines, stanza)
     if not 0 <= index < len(spans):
         return lines, 0, 0, (f"There is no entry #{index + 1} in [[{stanza}]] any more — the "
                              f"file has {len(spans)}. Reload the page.")
     entry, start, end = spans[index]
-    if expect_name is not None and str(entry.get("name") or "") != expect_name:
+    if expect_name is not None and str(entry.get(name_key) or "") != expect_name:
         # The page named the entry it was looking at; the file now has something else there.
         # Writing anyway would edit whichever feed happens to occupy that position now.
         return lines, start, end, (
-            f"Entry #{index + 1} is {entry.get('name') or 'unnamed'!r} now, not "
+            f"Entry #{index + 1} is {entry.get(name_key) or 'unnamed'!r} now, not "
             f"{expect_name!r} — the file changed since this page was loaded. Nothing was "
             f"written; reload the page.")
     return lines, start, end, None
@@ -1944,14 +2003,15 @@ def _entry_span(text: str, stanza: str, index: int,
 
 def set_table_entry(text: str, stanza: str, index: int,
                     changes: dict[str, "object | None"], nl: str = "\n",
-                    *, expect_name: "str | None" = None) -> tuple[str, "str | None"]:
+                    *, expect_name: "str | None" = None,
+                    name_key: str = "name") -> tuple[str, "str | None"]:
     """``(new_text, error)`` with one ``[[stanza]]`` entry's keys set, or deleted when None.
 
     Values are raw Python here (not pre-encoded, unlike `set_keys`) because every caller is a
     route holding a parsed JSON body, and `encode_toml_value` is the only correct answer for
     all of them. Everything outside the entry's own lines is byte-identical.
     """
-    lines, start, end, err = _entry_span(text, stanza, index, expect_name)
+    lines, start, end, err = _entry_span(text, stanza, index, expect_name, name_key)
     if err:
         return text, err
     encoded = {(stanza, k): (None if v is None else encode_toml_value(v))
@@ -1960,9 +2020,10 @@ def set_table_entry(text: str, stanza: str, index: int,
 
 
 def delete_table_entry(text: str, stanza: str, index: int,
-                       *, expect_name: "str | None" = None) -> tuple[str, "str | None"]:
+                       *, expect_name: "str | None" = None,
+                       name_key: str = "name") -> tuple[str, "str | None"]:
     """``(new_text, error)`` with one ``[[stanza]]`` entry and its sub-tables removed."""
-    lines, start, end, err = _entry_span(text, stanza, index, expect_name)
+    lines, start, end, err = _entry_span(text, stanza, index, expect_name, name_key)
     if err:
         return text, err
     del lines[start:end]

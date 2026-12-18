@@ -98,8 +98,17 @@ both before either is written. `[viability].prompt` is required when scoring is 
 the search would rate nothing whatever else it says) and `location_prompt` is strongly
 recommended; everything you leave alone writes no line at all and keeps inheriting from
 `search.toml.DEFAULT`, which is what keeps a search file holding only what that search
-actually says. *Removing* a search is still a hand edit, deliberately — it owns rows in the
-database, so dropping the lens and dropping its jobs are separate decisions.
+actually says.
+
+**Removing one** is at the bottom of its own tab, and is the same operation run backwards: the
+`[[searches]]` entry goes first, then the lens file is renamed `<id>.toml.backup` (or kept, your
+choice — keeping it means putting the entry back restores the search exactly, at the cost of the
+id staying taken). It is offered only when you have more than one, because the manifest cannot
+be empty. **It writes nothing to the database.** Every `job_search_state` row, every
+`spend_ledger` row and every ingest bookmark keeps that search's id, which is what makes the
+whole thing reversible — and the dialog quotes those counts before you decide, including how
+many jobs no *other* search tracks. Dropping the lens and dropping its jobs are still separate
+decisions; only the first one has a button.
 
 The open-ended lists are edited a **row at a time** rather than through the tab's save,
 because their contents are your own data and there is no fixed field to render: employer name

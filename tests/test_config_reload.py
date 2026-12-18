@@ -153,3 +153,39 @@ def test_malformed_file_keeps_last_good_then_self_heals(tmp_path, monkeypatch):
     _bump(tmp_path / "config.toml", base + 200)
     assert app.current_config().get_search("tpm").name == "Fixed"
     assert app._active_mtime == base + 200
+
+
+def test_a_source_file_that_is_gone_for_good_does_not_freeze_the_reload(tmp_path, monkeypatch):
+    """Removing a search moves its lens file aside, and that file is a watched source.
+
+    The scan used to bail out of `_reload_if_stale` on the first un-stat-able source file,
+    which is right for a file that vanished mid-save and catastrophic for one that is gone on
+    purpose: every later request stat'd a path that would never exist again, so the process
+    served the removed search for ever — and the config it was being asked to reload was
+    precisely the one that still said the file was needed. A missing file is skipped now, so
+    the canonical's own rewritten mtime decides.
+    """
+    _arm(monkeypatch, tmp_path, "TPM", second=True)
+    base = app._active_mtime
+    assert app._valid_search_ids() == {"tpm", "eng"}
+
+    # What a removal does, in the order it does it: the manifest entry first, the file second.
+    _write_pathb(tmp_path, "TPM")                       # drops the [[searches]] entry for eng
+    (tmp_path / "eng.toml").rename(tmp_path / "eng.toml.backup")
+    _bump(tmp_path / "config.toml", base + 100)
+
+    assert app._valid_search_ids() == {"tpm"}
+    assert app._active_mtime == base + 100
+
+
+def test_a_file_still_named_by_the_manifest_keeps_the_last_good_config(tmp_path, monkeypatch):
+    """The other half, unchanged: skipping the missing file is not the same as ignoring it.
+    A lens file deleted by hand while its `[[searches]]` entry remains is a config that will
+    not load, so the last-good one stays and is retried — never a 500, never a half-config."""
+    _arm(monkeypatch, tmp_path, "TPM", second=True)
+    base = app._active_mtime
+    (tmp_path / "eng.toml").unlink()
+    _bump(tmp_path / "config.toml", base + 100)
+
+    assert app._valid_search_ids() == {"tpm", "eng"}
+    assert app._active_mtime == base          # unchanged ⇒ retried next request

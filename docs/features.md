@@ -463,8 +463,29 @@ What it covers:
   that points at it — and neither is written unless both would load, so a half-created search
   isn't a state you can end up in. An existing file of that name is never overwritten; that's
   someone's prompt.
-  Removing a search is deliberately not offered here: it owns every job it has tracked, so
-  "remove the lens" and "remove the jobs" are two different questions.
+- **Removing a search** — at the bottom of that search's own tab, since a tab is a file and
+  this is what takes the file away. It is offered only when there is more than one search: the
+  `[[searches]]` manifest cannot be empty.
+
+  **Nothing stored is deleted.** Every job, score, note, applied-date and spend record keeps
+  the search's id, so putting the `[[searches]]` entry back restores it exactly — including
+  where each feed had got to, so it resumes rather than re-reading its whole backlog. The
+  dialog states, from your actual database, how many jobs it tracks, how many of those no
+  other search tracks (those are the ones nothing will show while it's gone), how many you had
+  applied to, and how much recorded spend it carries. A search that still tracks jobs needs an
+  explicit confirmation; one that holds nothing goes in a click.
+
+  You choose what happens to the search's own file:
+  - **Keep it** (the default) — putting the search back in `[[searches]]` restores criteria,
+    feeds and label names unchanged. The id stays taken, so you can't create a *new* search
+    under it.
+  - **Move it aside** — renamed `<id>.toml.backup`, which frees the id. The stored rows still
+    carry that id, so a new search created under it later picks them all back up.
+
+  What it won't do is forget the jobs. Deleting those is a different question with a different
+  answer (what becomes of a posting no other search tracks, of its attachment files, of a
+  duplicate group whose lead posting would go), and the spend records are what every
+  cost-per-application figure is computed from. See `TODO.md`.
 - **Label names**, in each lens tab — the short code a feed stamps on its jobs, and what the
   filter bar shows instead. Editable the same way: change a name and **Save**, **Remove** one,
   or add a new code and name. Removing a name changes no job — those jobs just show the raw

@@ -162,8 +162,8 @@ Typical cron line chains ingest then rescore:
 | `search.toml.DEFAULT` | The same thing one tier down: the shipped `[viability]` defaults, overlaid under each `searches/<id>.toml`. Tiny by nature (four behaviour switches) because a lens is mostly the user's own content. `[[tasks]]`/`[labels]`/system stanzas are refused at load — see the convention above. `search.toml.example` stays the *worked example* (how to write a prompt); this file is the *values*. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
-| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`), the per-entry editors (`/settings/feeds`, `/settings/labels`), the create-a-search route (`/settings/search`) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
-| `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. |
+| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`), the per-entry editors (`/settings/feeds`, `/settings/labels`), the create-a-search route (`/settings/search`), the removal routes (`/settings/search/remove`, GET for the dialog's figures and POST to do it) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
+| `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. Also `search_inventory` — what the database holds under one search id, which is what the removal dialog quotes. |
 | `lib/viability.py` | Shared scoring helpers: `prompt_hash`, `score_job`, `compose_candidate_prompt` (folds a configured resume into the candidate prompt, mandating the `application_competitiveness` factor). |
 | `lib/unmask.py` | Reads the real employer **and anything else the page names** off an aggregator job page the user pastes (`extract_fields`, `rule_for_host`, `fetch_and_extract`). Generic over fields: configured patterns per `[[aggregators.extract]]` block, `_BUILTINS` as the per-field fallback. Pure except the fetch, so parsing is tested against a saved page offline. The module docstring records why the URL cannot be discovered automatically — every route was tried and is closed. |
 | `lib/inert.py` | The "configured but does nothing" rules: a setting another setting gates off (`auto_ghost_days` with ghosting off, the `fuzzy_*` thresholds with dedup off, `[descriptions]` tuning with tidying off, `auto_skip_confidence` with auto-skip off, the `location_*` trio with no `location_prompt`, `exclude_ats_duplicates` on a careersite feed, a task `display` that `[labels]` already overrides). Pure, keyed by the settings catalog's dotted path, so the ingest/rescore startup NOTEs and the settings page's badges come from ONE rule set. **`Inert.declared` splits the audience**: a value the user wrote reads `inactive` and is logged; a shipped/inherited value behind an off switch reads `default (dormant)` and is NOT logged (a fresh install would otherwise restate the shipped defaults six times a day). `Inert.gate` names the control to switch on, rendered via `settings_schema.label_for` in the page's own words. **Gates read the EFFECTIVE config; membership reads the DECLARED file** — collapse the two and every shipped default reports as hand-written (it did). Never fatal; only an explicitly-set key is reported. |
@@ -635,6 +635,52 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     already-exists refusal with no way to tell a leftover from a real search. Safe only
     because nothing in it is the user's but what they just typed into a form they still have
     open — an existing file is never overwritten, since that is someone's prompt.
+- **Removing a search writes the MANIFEST ENTRY first and the database NEVER.** Both halves
+  are the decision. The ordering is the create's rule run backwards and for its exact reason —
+  an entry naming a file that isn't there is a config that will not load, so the entry has to
+  be gone before the file may be moved aside (`app.remove_search` + `config.delete_search_entry`).
+  Keeping every `job_search_state` row, `spend_ledger` row and ingest bookmark under the
+  removed id is what makes an irreversible-LOOKING button reversible: putting the entry back
+  restores statuses, scores, notes and each feed's position exactly. "Forget the jobs as well"
+  is a different question (a posting no other search tracks, its attachment FILES, a fuzzy
+  group whose ROOT would go) and is deliberately unanswered — see TODO.md; the dialog's job is
+  to say what stays, which is the half it can honestly promise.
+  - **`delete_search_entry` addresses the entry by ID where `[[tasks]]` addresses by INDEX**,
+    and that is a property of the tables rather than an inconsistency: a lens file may legally
+    hold two feeds with one name (a bug we refuse to create, not one we can pretend absent
+    from a file someone already wrote), while a duplicate `search_id` is a hard `ConfigError`
+    at load. The id is also the only address the page HAS. `_entry_span`'s `name_key=` exists
+    for this — `[[searches]]` spells its identity `search_id`, and the stale-page guard is the
+    same question either way.
+  - **Three refusals, each for something the page cannot see**: the LAST search (the manifest
+    cannot be empty — `verify_candidate` would catch it anyway, with a message about
+    `--splitlenses` that is true and useless here); the legacy ADOPTER while `__default__`
+    rows still exist (removing it strands them under a tag no lens can show) — gated on the
+    ROWS, not the flag, which outlives the migration it describes and would otherwise strand a
+    search nobody can remove; and a search that still tracks jobs, without explicit
+    confirmation.
+  - **A missing source file must not freeze `_reload_if_stale`.** Found here, and it was a
+    real bug: the mtime scan bailed out on the first un-stat-able `source_file`, so moving a
+    lens file aside left the process serving the removed search for ever — the config it was
+    being asked to reload was precisely the one that still said the file was needed. A missing
+    file is SKIPPED now, so the canonical's own rewritten mtime decides; if the fresh config
+    still references it, `load_config` raises and last-good is kept and retried, exactly as
+    before.
+  - **`ingest.search_inventory` is where the dialog's figures come from**, one place, for
+    `relocate.attachment_inventory`'s reason. `only_here` is the figure nobody guesses and the
+    one the dialog leads with: jobs whose ONLY state row is this search's. They are not
+    deleted but nothing shows them (every listing joins `job_search_state`) — and nothing
+    *mis*-shows them either, since automatic dedup only considers the ingesting search's own
+    members and `_root_pref` falls back to the group aggregate when the root is outside the
+    view. Note the LIKE prefix for ingest bookmarks must escape `_`: a search id may legally
+    contain one, and `midatl_tpm:%` would otherwise also match `midatlXtpm:`.
+  - **The lens file is MOVED ASIDE, never deleted, and keep-vs-move is a real choice.** Kept,
+    the id stays taken, so `settings_create_search` still refuses it (a prompt is work) and
+    putting the entry back restores everything. Moved to `<id>.toml.backup`, the id is free —
+    and the stored rows still carry it, so a search re-created under that id adopts them all,
+    which the message says out loud. A failure to move is **fail-soft to a sentence**: the
+    config write already succeeded, so the search IS gone, and reporting an error for the half
+    that did not happen would be wrong about the half that did.
 - **"Only jobs posted from now on" belongs to a FEED, never to a search.** The plan put the
   checkbox at search creation, and `seed_search` on a search created this second seeds nothing
   — it has no tasks — so the promise would be about a backlog that doesn't exist yet. It lives

@@ -38,7 +38,7 @@ from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        require_priced_models, resolve_ai_settings, resolve_effort,
                        warn_effort_ignored)
 from spend import (SCHEMA as SPEND_SCHEMA, ensure_spend_ledger, record_apify_run,
-                   record_usage)
+                   record_usage, search_spend)
 from reformat import content_preserved, description_hash, reformat_description
 from runlock import acquire_run_lock
 
@@ -404,6 +404,55 @@ def ensure_job_search_state(conn: sqlite3.Connection) -> None:
             (DEFAULT_SEARCH_ID,),
         )
     conn.commit()
+
+
+def search_inventory(conn: sqlite3.Connection, search_id: str) -> dict:
+    """What the database holds under one search id — the figures a removal dialog quotes.
+
+    Lives here rather than in the route for the same reason `relocate.attachment_inventory`
+    does: the sentence someone is about to make an irreversible-looking decision on must come
+    from one place, and that place is the module that owns the rows. Counting it twice (once
+    on the server, once in the page) is how a dialog acquires a second idea of what is there.
+
+    ``only_here`` is the figure that actually matters and the one nobody guesses: jobs whose
+    ONLY `job_search_state` row belongs to this search. Removing the search doesn't delete
+    them, but it does leave them in `jobs` with no row in any lens — and every listing query
+    joins `job_search_state`, so nothing shows them until the search comes back. (Nothing
+    *mis*-shows them either: automatic dedup only considers the ingesting search's own
+    members, and `_root_pref` falls back to the group aggregate when the root is outside the
+    current view, so an orphan cannot front another lens's group.)
+
+    ``legacy`` is a refusal input, not a count for display: pre-split `__default__` rows are
+    adopted by whichever search declares `adopts_legacy`, so removing that search while they
+    still exist would strand them under a tag no lens can show.
+    """
+    one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]      # noqa: E731 — five one-liners
+    spend_rows, spend_usd = search_spend(conn, search_id)
+    return {
+        "jobs": one("SELECT COUNT(*) FROM job_search_state WHERE search_id = ?", search_id),
+        "only_here": one(
+            "SELECT COUNT(*) FROM job_search_state j WHERE j.search_id = ? AND NOT EXISTS ("
+            "SELECT 1 FROM job_search_state k WHERE k.job_id = j.job_id "
+            "AND k.search_id != j.search_id)", search_id),
+        "applied": one("SELECT COUNT(*) FROM job_search_state WHERE search_id = ? "
+                       "AND applied_at IS NOT NULL", search_id),
+        # Bookmarks are keyed `<search_id>:<task>` (see state_key), so the prefix IS the
+        # search. They are kept on purpose: re-adding the search resumes each feed where it
+        # left off instead of re-reading its whole run backlog.
+        "bookmarks": one("SELECT COUNT(*) FROM ingest_state WHERE task_name LIKE ? ESCAPE '\\'",
+                         _like_prefix(search_id)),
+        "legacy": one("SELECT COUNT(*) FROM job_search_state WHERE search_id = ?",
+                      DEFAULT_SEARCH_ID),
+        # From the module that owns the table, not a second copy of the query here.
+        "spend_rows": spend_rows, "spend_usd": spend_usd,
+    }
+
+
+def _like_prefix(search_id: str) -> str:
+    """`search_id:%` with LIKE's wildcards escaped — an id may legally contain `_`, which
+    LIKE reads as "any one character", so `midatl_tpm:%` would also match `midatlXtpm:`."""
+    escaped = search_id.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")
+    return f"{escaped}:%"
 
 
 def adopt_legacy(conn: sqlite3.Connection, adopter_id: str | None) -> int:

@@ -388,6 +388,26 @@ def viability_cost_per_job(conn: sqlite3.Connection, search_id: str,
     return float(row[0]) if row and row[0] else None
 
 
+def search_spend(conn: sqlite3.Connection, search_id: str) -> tuple[int, float]:
+    """``(rows, total USD)`` ever billed under one lens. ``(0, 0.0)`` if there is no ledger.
+
+    Quoted by the removal dialog, which is the one place the number is an ARGUMENT rather
+    than a report: these rows are what every cost-per-application figure is computed from and
+    they are never deleted with the search, so a removal has to say so. Deleting them would
+    not free anything measurable and would silently rewrite months of history — the whole
+    reason the ledger prices each call at call time.
+    """
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0) FROM spend_ledger WHERE search_id = ?",
+            (search_id,)).fetchone()
+    except sqlite3.OperationalError as e:
+        if _is_missing_table(e):
+            return 0, 0.0
+        raise
+    return int(row[0]), float(row[1])
+
+
 def rolling_ratio(spend: list[float], apps: list[int], window: int,
                   first_index: int = 0) -> list[float | None]:
     """Trailing-`window` spend ÷ applications, one point per full window. Pure/testable.
