@@ -264,6 +264,97 @@ def load_catalog(api_token: "str | None", *, cache_path: "str | None" = None,
     return Catalog(tasks=tasks, schedules=schedules, fetched_at=now)
 
 
+# ── Details: what each task and schedule actually SAYS ─────────────────────────────────────
+# The list endpoints above carry neither a task's input nor a schedule action's input, and the
+# Apify tab needs both — the regions, labels and windows live only on the detail records. That
+# is one GET per object, so it is fetched ONLY when that tab renders (every other page keeps
+# using the cheap list), cached beside the list for the same 24h, and dropped together with it
+# by `invalidate_cache` after any write so the tab never shows the account as it was.
+
+
+def details_path_for(api_token: str, directory: "str | None" = None) -> str:
+    return cache_path_for(api_token, directory).replace(".json", "_details.json")
+
+
+@dataclass(frozen=True)
+class Details:
+    """Detail records keyed by id, exactly as Apify returns them (they are shown and patched,
+    so nothing is parsed away). `fetched_at` is what the page quotes as "as of"."""
+    tasks: dict
+    schedules: dict
+    fetched_at: float
+
+
+def load_details(api_token: "str | None", catalog: "Catalog | None", *,
+                 cache_path: "str | None" = None, ttl: int = CACHE_TTL_SECONDS,
+                 now: "float | None" = None, get=None) -> "Details | None":
+    """Every task's and schedule's detail record, or None when there is no catalog to walk.
+
+    An object that 404s is SKIPPED, not fatal: the list is up to a day old and a task deleted
+    on apify.com in the meantime is the normal case (it happened on the author's account while
+    this was being written). Any other failure falls back to the cache, then to None — the same
+    ladder `load_catalog` uses, because the tab must render.
+    """
+    if not api_token or catalog is None:
+        return None
+    now = time.time() if now is None else now
+    path = cache_path or details_path_for(api_token)
+    try:
+        with open(path) as fh:
+            cached = json.load(fh)
+    except (OSError, ValueError):
+        cached = None
+    if cached and (now - float(cached.get("fetched_at") or 0)) < ttl:
+        return Details(cached.get("tasks") or {}, cached.get("schedules") or {},
+                       float(cached.get("fetched_at") or 0))
+    get = get or _get_detail_factory(api_token)
+    try:
+        tasks = {t.id: d for t in catalog.tasks if t.id and (d := get(f"actor-tasks/{t.id}"))}
+        schedules = {s.id: d for s in catalog.schedules
+                     if s.id and (d := get(f"schedules/{s.id}"))}
+    except Exception:
+        # Deliberately broad, for `load_catalog`'s reason: a page that must render.
+        if cached:
+            return Details(cached.get("tasks") or {}, cached.get("schedules") or {},
+                           float(cached.get("fetched_at") or 0))
+        return None
+    try:
+        with open(path, "w") as fh:
+            json.dump({"fetched_at": now, "tasks": tasks, "schedules": schedules}, fh)
+    except OSError:
+        pass
+    return Details(tasks, schedules, now)
+
+
+def _get_detail_factory(api_token: str):
+    """A `get(path) -> dict | None` over `ingest.apify_get`, with a 404 meaning None."""
+    import requests
+    from ingest import apify_get
+
+    def get(path: str):
+        try:
+            return (apify_get(f"{APIFY_BASE}/{path}", api_token, timeout=15).json()
+                    or {}).get("data")
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None
+            raise
+    return get
+
+
+def invalidate_cache(api_token: "str | None", directory: "str | None" = None) -> None:
+    """Drop the cached list AND details, so the next read sees the account as it now is.
+    Called after every write; a stale list would offer a just-created task's name as taken by
+    nobody, and a stale detail would show a fix as still needed."""
+    if not api_token:
+        return
+    for path in (cache_path_for(api_token, directory), details_path_for(api_token, directory)):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 # ── The cross-check ───────────────────────────────────────────────────────────────────────
 # Reported in inert.py's vocabulary (same dataclass, same `inert_note` macro, same wording
 # shape) but produced HERE, because `inert.py` is pure by contract and this needs the network.

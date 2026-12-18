@@ -29,6 +29,8 @@ from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
 from werkzeug.utils import secure_filename
 import ai_config
 import apify_catalog
+import apify_tasks
+import apify_write
 import inert
 import relocate
 import settings_schema
@@ -4129,25 +4131,45 @@ def settings_feeds():
                                          expect_name=payload.get("expect_name"))
         if why:
             return jsonify(error="refused", message=why), 409
-    else:
-        stamp = datetime.now().strftime("%Y-%m-%d")
-        candidate = append_table_entry(original, "tasks",
-                                       settings_write.feed_order(values), nl,
-                                       comment=f"# Added {stamp} via the settings page.")
-
-    ok, why = verify_candidate(cfg.aliases_path, {path: candidate}, expect)
-    if not ok:
-        return jsonify(error="refused", message=why), 400
-    if werr := write_config_atomically(path, candidate):
-        return jsonify(error="write", message=werr), 500
-    if action != "add":
+        ok, why = verify_candidate(cfg.aliases_path, {path: candidate}, expect)
+        if not ok:
+            return jsonify(error="refused", message=why), 400
+        if werr := write_config_atomically(path, candidate):
+            return jsonify(error="write", message=werr), 500
         return jsonify(ok=True, changed=1, message=f"Saved the {name!r} feed.")
+
+    status, why = _append_feed(cfg, search, path, original, values, "the settings page")
+    if why:
+        return jsonify(error="refused" if status != 500 else "write", message=why), status
     seeded = _seed_new_feed(cfg, search.id, name) if payload.get("seed") else None
     return jsonify(ok=True, changed=1, message=(
         f"{search.name} now pulls from {name!r}. " + (seeded or (
             f"Nothing is fetched until the next ingest run, and it starts from whatever that "
             f"task already has — run ./ingest.sh --seed {search.id} first if you'd rather "
             f"skip the backlog."))))
+
+
+def _append_feed(cfg, search, path, original: str, values: dict,
+                 origin: str) -> "tuple[int, str | None]":
+    """Append ONE new `[[tasks]]` entry, verified, then written. ``(status, error-or-None)``.
+
+    The add half of `settings_feeds`, pulled out so creating an Apify task can add its feed
+    through the same three steps rather than a copy of them — `append_table_entry` (the entry,
+    with a dated provenance comment naming ``origin``), `verify_candidate` (exactly this
+    search's tasks changed) and the atomic write. The CALLER owns the refusals that come
+    before (duplicates, an unknown task), because they differ: a task created a moment ago is
+    known to exist.
+    """
+    nl = "\r\n" if "\r\n" in original else "\n"
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    candidate = append_table_entry(original, "tasks", settings_write.feed_order(values), nl,
+                                   comment=f"# Added {stamp} via {origin}.")
+    ok, why = verify_candidate(cfg.aliases_path, {path: candidate}, {f"{search.id}.tasks"})
+    if not ok:
+        return 400, why
+    if werr := write_config_atomically(path, candidate):
+        return 500, werr
+    return 200, None
 
 
 def _seed_new_feed(cfg, search_id: str, task_name: str) -> "str | None":
@@ -4389,6 +4411,346 @@ def _create_search(cfg: AppConfig, payload: dict, *, verify, can_seed: bool,
 
     return dict(ok=True, changed=1, search_id=search_id,
                 message=" ".join(t for t in told if t)), 200
+
+
+# ── The Apify tab: see, adopt and create tasks and schedules ─────────────────────────────────
+# The only routes that WRITE to Apify (through `apify_write`, the only module that does). Each
+# write route is a two-call protocol: without `confirm` it returns the server-authored PLAN —
+# exactly what would change — and only the second call writes. That is catch-up's `expect`
+# round-trip applied to an outside service: the sentence the user approves is one the server
+# wrote, not one the browser assembled.
+#
+# The scheme itself (what "standard" means, what each finding is, how a fix is applied) is in
+# `apify_tasks`, pure. These routes do the reading, the guarding and the writing.
+
+# Beside the run lock, under HOME, for that lock's reason: one path cron and a shell agree on.
+APIFY_BACKUP_DIR = Path.home() / ".cache" / "jobsearch" / "apify-backups"
+
+
+def _apify_feeds(cfg) -> list[dict]:
+    """Every configured feed, tagged with its search — what "which searches read this" needs."""
+    return [dict(t, search_id=s.id, search_name=s.name)
+            for s in cfg.searches for t in (s.own or {}).get("tasks") or []]
+
+
+def _forget_apify() -> None:
+    """After any write: drop the cached list and details, and this process's memo, so every
+    dropdown and the tab itself see the account as it now is."""
+    apify_catalog.invalidate_cache(configured_api_token())
+    _apify_memo.update(catalog=None, loaded_at=0.0)
+
+
+def _region_rows(actions: list) -> list[dict]:
+    return [{"label": (a.get("input") or {}).get(apify_tasks.LABEL_FIELD) or "",
+             "locations": (a.get("input") or {}).get("locationSearch") or [],
+             "exclusions": (a.get("input") or {}).get("locationExclusionSearch") or [],
+             "arrangements": (a.get("input") or {}).get("aiWorkArrangementFilter") or [],
+             "time_range": (a.get("input") or {}).get("timeRange")} for a in actions]
+
+
+def _apify_tab_view(cfg) -> "dict | None":
+    """The tab's view model: one entry per task, each with the schedules that run it.
+
+    A schedule that runs two tasks (the author's Europe one does) appears under BOTH, showing
+    under each only the regions that run that task — but its findings, and its Adopt button,
+    are the schedule's, because the fix is one write to one schedule.
+    """
+    catalog = get_apify_catalog()
+    details = apify_catalog.load_details(cfg.api_token, catalog)
+    if details is None:
+        return None
+    today = datetime.now().date()
+    feeds = _apify_feeds(cfg)
+    tasks = details.tasks
+    sched_views = {}
+    for sid, sched in details.schedules.items():
+        cadence = apify_tasks.cadence_of(str(sched.get("cronExpression") or ""))
+        sched_views[sid] = {
+            "obj": sched, "cadence": cadence,
+            "assessment": apify_tasks.assess_schedule(sched, tasks, feeds),
+            "readers": sorted({f["search_name"] for f in feeds
+                               if sched.get("name") in apify_tasks._schedule_names(f)}),
+        }
+    out = []
+    for tid, task in sorted(tasks.items(), key=lambda kv: kv[1].get("name") or ""):
+        running = [s for s in details.schedules.values()
+                   if any(a.get("actorTaskId") == tid for a in s.get("actions") or [])]
+        out.append({
+            "obj": task, "kind": apify_tasks.kind_of_task(task),
+            "assessment": apify_tasks.assess_task(task, running, today=today),
+            "readers": sorted({f["search_name"] for f in feeds if f.get("name") == task.get("name")}),
+            "schedules": [dict(sched_views[s["id"]],
+                               regions=_region_rows([a for a in s.get("actions") or []
+                                                     if a.get("actorTaskId") == tid]))
+                          for s in running],
+        })
+    orphans = [v for sid, v in sched_views.items()
+               if not any(a.get("actorTaskId") in tasks for a in v["obj"].get("actions") or [])]
+    return {"tasks": out, "orphans": orphans, "fetched_at": details.fetched_at,
+            "stale": bool(catalog and catalog.stale)}
+
+
+@app.get("/settings/apify")
+def settings_apify():
+    """The Apify tab's contents, fetched when the tab is first opened.
+
+    Lazy because it costs one Apify read per task and schedule (cached a day), and the
+    settings page renders every tab on every load — eager, it would bill those reads to
+    someone editing a prompt. Returns the HTML fragment the pane inserts."""
+    cfg = current_config()
+    if not cfg.api_token:
+        view = None
+    else:
+        # `?refresh=1`: the tab's "Re-read" button. The cache is a day long, and an edit made on
+        # apify.com a minute ago is exactly what someone checking this tab wants to see.
+        if request.args.get("refresh"):
+            _forget_apify()
+        view = _apify_tab_view(cfg)
+    return render_template(
+        "_apify_tab.html", view=view, has_token=bool(cfg.api_token),
+        cadences=apify_tasks.CADENCES, kinds=apify_catalog.ACTOR_KINDS,
+        fields=apify_tasks.TASK_FIELDS,
+        arrangements=apify_tasks.WORK_ARRANGEMENTS,
+        # The job list's own map, so a kind reads the same colour here as on its jobs.
+        source_badges=SOURCE_BADGE_CLASSES,
+        searches=[{"id": s.id, "name": s.name} for s in cfg.searches])
+
+
+def _backup_apify(kind: str, obj: dict) -> Path:
+    """Write the object as it is NOW, before a change: the `.backup` convention for a resource
+    that has no file of its own, so an adoption can always be undone by hand."""
+    APIFY_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = APIFY_BACKUP_DIR / f"{kind}-{obj.get('name') or obj.get('id')}-{stamp}.json"
+    path.write_text(json.dumps(obj, indent=1, sort_keys=True), encoding="utf-8")
+    return path
+
+
+@app.post("/settings/apify/adopt")
+def settings_apify_adopt():
+    """Bring ONE task or schedule into the scheme by applying its findings' fixes.
+
+    Four guards, in order, each for something a page cannot know:
+
+    1. **The object is re-read, and its `modifiedAt` must match what the page rendered** —
+       the config editor's mtime round-trip, for its reason: someone may have edited it on
+       apify.com since, and a fix computed against the old version would overwrite theirs.
+    2. **The findings are re-derived from that fresh read**, never trusted from the page, so
+       a fix is only ever applied to the problem as it now stands.
+    3. **A backup of the current object is written before anything changes.**
+    4. **The outcome is reported from a re-read**, not from the request's status: "the
+       finding is gone" is a claim about the account, so the account is asked.
+    """
+    payload = request.get_json(silent=True) or {}
+    cfg = current_config()
+    token = cfg.api_token
+    if not token:
+        return jsonify(error="no_token", message="No Apify token is set."), 400
+    what = payload.get("object")
+    oid = str(payload.get("id") or "")
+    codes = payload.get("codes")
+    if what not in ("task", "schedule") or not oid:
+        return jsonify(error="invalid", message="Adopt what? No task or schedule was named."), 400
+    try:
+        obj = (apify_write.get_task if what == "task" else apify_write.get_schedule)(oid, token)
+    except apify_write.ApifyWriteError as e:
+        return jsonify(error="unreachable", message=e.message), 502
+    if obj is None:
+        _forget_apify()
+        return jsonify(error="gone", message=(
+            f"That {what} is no longer on your Apify account. Reload the tab.")), 404
+    if str(obj.get("modifiedAt") or "") != str(payload.get("modified_at") or ""):
+        _forget_apify()
+        return jsonify(error="stale", message=(
+            f"{obj.get('name')!r} was changed on Apify since this page loaded, so these fixes "
+            f"may no longer be right. Reload the tab to see it as it is now.")), 409
+
+    today = datetime.now().date()
+    feeds = _apify_feeds(cfg)
+    if what == "task":
+        catalog = get_apify_catalog()
+        details = apify_catalog.load_details(token, catalog)
+        running = [s for s in (details.schedules.values() if details else [])
+                   if any(a.get("actorTaskId") == oid for a in s.get("actions") or [])]
+        assessment = apify_tasks.assess_task(obj, running, today=today)
+    else:
+        # The tasks a schedule runs decide what its regions' windows are NOW, so they are read
+        # fresh too — a window inherited from a task edited a minute ago is the case to get right.
+        task_ids = {a.get("actorTaskId") for a in obj.get("actions") or []}
+        tasks = {}
+        for tid in task_ids:
+            try:
+                if t := apify_write.get_task(str(tid), token):
+                    tasks[tid] = t
+            except apify_write.ApifyWriteError as e:
+                return jsonify(error="unreachable", message=e.message), 502
+        assessment = apify_tasks.assess_schedule(obj, tasks, feeds)
+    chosen = [f for f in assessment.fixable if codes in (None, "all") or f.code in (codes or [])]
+    if not chosen:
+        return jsonify(error="nothing", message=(
+            f"Nothing left to fix on {obj.get('name')!r} — it may already have been done.")), 409
+
+    plan = [f.sentence for f in chosen]
+    if not payload.get("confirm"):
+        return jsonify(ok=True, plan=plan, name=obj.get("name"),
+                       changes_behaviour=any(f.changes_behaviour for f in chosen))
+
+    backup = _backup_apify(what, obj)
+    try:
+        if what == "task":
+            new_input = obj.get("input") or {}
+            for f in chosen:
+                new_input = apify_tasks.patched_task_input(new_input, f.patch)
+            apify_write.replace_task_input(oid, new_input, token, obj.get("name") or "")
+        else:
+            merged: dict = {}
+            for f in chosen:
+                for action_id, changes in f.patch.items():
+                    merged.setdefault(action_id, {}).update(changes)
+            apify_write.replace_schedule_actions(
+                oid, apify_tasks.patched_actions(obj.get("actions") or [], merged), token,
+                obj.get("name") or "")
+    except apify_write.ApifyWriteError as e:
+        _forget_apify()
+        return jsonify(error="write", ambiguous=e.ambiguous, backup=str(backup), message=(
+            e.message + (" Reload the tab to see which way it went." if e.ambiguous else
+                         " Nothing was changed.")
+            + f" The {what} as it was is saved in {backup}.")), 502
+    _forget_apify()
+
+    # Report from the account, not from the request.
+    try:
+        after = (apify_write.get_task if what == "task" else apify_write.get_schedule)(oid, token)
+    except apify_write.ApifyWriteError:
+        after = None
+    if after is None:
+        return jsonify(ok=True, backup=str(backup), message=(
+            f"Sent the fix for {obj.get('name')!r}, but couldn't read it back to confirm. The "
+            f"{what} as it was is saved in {backup}."))
+    if what == "task":
+        left = apify_tasks.assess_task(after, [], today=today)
+    else:
+        left = apify_tasks.assess_schedule(after, tasks, feeds)
+    remaining = [f.code for f in left.fixable if f.code in {c.code for c in chosen}]
+    return jsonify(ok=not remaining, remaining=remaining, backup=str(backup), message=(
+        (f"{obj.get('name')!r} now follows the scheme for what was fixed."
+         if not remaining else
+         f"Apify accepted the change but {obj.get('name')!r} still shows: "
+         f"{', '.join(remaining)}.")
+        + f" The previous version is saved in {backup}."))
+
+
+@app.post("/settings/apify/create")
+def settings_apify_create():
+    """Create a task, its schedule, and (optionally) the feed that reads it.
+
+    Cheapest-to-undo first, each step checked before it writes:
+
+    1. Everything is coerced and the names checked against a FRESH list — someone may have
+       just made one by that name on apify.com.
+    2. The task. On failure nothing exists.
+    3. The schedule. On failure the just-created task is deleted (best effort) — the
+       create-search orphan rule: it holds nothing but what the user just typed into a form
+       they still have open. If that delete fails too, the task is NAMED, never silently left.
+    4. The feed, through `_append_feed`. Fail-soft to a sentence: the task and schedule exist
+       and (unless created disabled) are running, so calling the whole thing a failure would be
+       wrong about the parts that happened.
+    """
+    payload = request.get_json(silent=True) or {}
+    cfg = current_config()
+    token = cfg.api_token
+    if not token:
+        return jsonify(error="no_token", message="No Apify token is set."), 400
+    kind = str(payload.get("kind") or "")
+    task_name = str(payload.get("task_name") or "").strip()
+    sched_name = str(payload.get("schedule_name") or "").strip() or f"{task_name}-schedule"
+    cadence = apify_tasks.CADENCE_BY_KEY.get(str(payload.get("cadence") or ""))
+    enabled = payload.get("enabled", True) is not False
+
+    inp, options, errors = apify_tasks.coerce_task_form(kind, payload.get("task") or {})
+    regions, rerrors = apify_tasks.coerce_regions(payload.get("regions"))
+    errors += rerrors
+    if cadence is None:
+        errors.append("Choose how often it runs.")
+    search_id = str(payload.get("search_id") or "")
+    search = cfg.get_search(search_id) if search_id else None
+    if search_id and search is None:
+        errors.append(f"No such search: {search_id}")
+    fresh = apify_catalog.load_catalog(token, ttl=0)
+    if fresh is None:
+        return jsonify(error="unreachable", message=(
+            "Couldn't list your Apify account to check the names are free, so nothing was "
+            "created. Try again in a moment.")), 502
+    for name, taken, what in ((task_name, fresh.task_names, "task"),
+                              (sched_name, fresh.schedule_names, "schedule")):
+        if why := apify_tasks.validate_name(name, taken, what):
+            errors.append(why)
+    if errors:
+        return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
+
+    ceiling = apify_tasks.daily_ceiling(inp["limit"], cadence, len(regions))
+    plan = [
+        f"A {'LinkedIn' if kind == 'linkedin' else 'career-site'} task called {task_name!r}.",
+        f"A schedule called {sched_name!r}, {cadence.label.lower()} (UTC), searching the last "
+        f"{cadence.time_range} each run — each job billed up to ~{cadence.multiplier:g}×, "
+        f"which is what keeps a missed run from losing anything."
+        + ("" if enabled else " Created DISABLED: it won't run until you enable it."),
+        f"{len(regions)} region(s): {', '.join(r['label'] for r in regions)}.",
+        f"At most {ceiling:,} jobs a day ({inp['limit']} per run × "
+        f"{cadence.runs_per_day:g} runs × {len(regions)} region(s)); Apify bills per job "
+        f"returned" + (f", and stops any run that would cost over "
+                       f"${options['maxTotalChargeUsd']:g}." if options else "."),
+    ]
+    if search:
+        plan.append(f"A feed in “{search.name}” reading it, filed under each region's label.")
+    if not payload.get("confirm"):
+        return jsonify(ok=True, plan=plan, ceiling=ceiling)
+
+    try:
+        task = apify_write.create_task(
+            apify_tasks.task_payload(kind, task_name, inp, options), token)
+    except apify_write.ApifyWriteError as e:
+        _forget_apify()
+        return jsonify(error="write", ambiguous=e.ambiguous, message=e.message + (
+            " Reload the tab to see whether the task exists before trying again."
+            if e.ambiguous else " Nothing was created.")), 502
+    try:
+        apify_write.create_schedule(
+            apify_tasks.schedule_payload(sched_name, cadence, task["id"], regions,
+                                         enabled=enabled), token)
+    except apify_write.ApifyWriteError as e:
+        try:
+            apify_write.delete_task(task["id"], token)
+            undone = f" The task {task_name!r} was removed again, so nothing was left behind."
+        except apify_write.ApifyWriteError:
+            undone = (f" The task {task_name!r} WAS created and could not be removed again — "
+                      f"delete it on apify.com, or reuse its name once it's gone.")
+        _forget_apify()
+        return jsonify(error="write", message=e.message + undone), 502
+    _forget_apify()
+
+    told = [f"Created the task {task_name!r} and the schedule {sched_name!r}"
+            + ("." if enabled else " (disabled).")]
+    if search:
+        values, ferrors = settings_write.coerce_feed(
+            {"name": task_name, "actor": kind, "label": "unknown",
+             "label_from_input": apify_tasks.LABEL_FIELD, "schedule_name": [sched_name]},
+            apify_catalog.ACTOR_KINDS, new=True)
+        try:
+            original = search.path.read_text(encoding="utf-8")
+        except OSError as e:
+            ferrors.append(str(e))
+        if not ferrors:
+            _status, why = _append_feed(cfg, search, search.path, original, values,
+                                        "the Apify tab")
+            if why:
+                ferrors.append(why)
+        told.append(f"“{search.name}” now reads it." if not ferrors else
+                    f"Adding the feed to “{search.name}” failed ({' '.join(ferrors)}); add "
+                    f"{task_name!r} on that search's tab, with schedule {sched_name!r} and the "
+                    f"label read from {apify_tasks.LABEL_FIELD}.")
+    told.append("Its first jobs arrive with the next ingest after its first run.")
+    return jsonify(ok=True, message=" ".join(told))
 
 
 # ── Removing a search ──────────────────────────────────────────────────────────────────────

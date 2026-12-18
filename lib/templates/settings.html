@@ -553,6 +553,19 @@
       </button>
     </li>
     {% endfor %}
+    {# The one tab that is not a config file — the deliberate exception to "one tab per file".
+       What it shows lives on the Apify account, so there is no file to name it after; it is here
+       because the account is what every feed on the other tabs points at. Addressed as
+       `#apify` (never `#lens-…`), so a search someone called "apify" cannot collide with it,
+       and its pane is fetched the first time it is shown — see the scripts block. #}
+    <li class="nav-item" role="presentation">
+      <button class="nav-link" id="tab-btn-apify" data-bs-toggle="tab"
+              data-bs-target="#apify-pane" type="button" role="tab"
+              aria-controls="apify-pane" aria-selected="false"
+              title="Your Apify tasks and schedules">
+        <i class="bi bi-cloud-download"></i> Apify
+      </button>
+    </li>
     {# A real tab, and the last of them. It first shipped as a jump to a card on the shared
        tab — `[[searches]]` is a config.toml stanza, so that is where the manifest entry is
        written — and that was the wrong reading of what the page's "one tab is one file" rule
@@ -1364,6 +1377,14 @@
     </div>
   </div>{# /tab-new-search #}
 
+  {# Empty until first shown: its contents cost one Apify read per task and schedule. #}
+  <div class="tab-pane fade" id="apify-pane" role="tabpanel" aria-labelledby="tab-btn-apify"
+       data-apify-pane>
+    <div class="text-body-secondary small" data-apify-loading>
+      <span class="spinner-border spinner-border-sm me-1"></span> Reading your Apify account…
+    </div>
+  </div>
+
   </div>{# /tab-content #}
 
 {# One datalist for the page rather than one per lens: the account listing is the same in
@@ -1543,7 +1564,11 @@
   // Restore on load. An unknown id — a lens renamed or removed out from under a bookmark —
   // is ignored rather than erroring: the default tab is already active, which is the right
   // place to land when the one you asked for is gone.
-  if (location.hash.startsWith(HASH_PREFIX)) {
+  // `#apify` is the one tab that isn't a lens; it has its own hash so no search id can be it.
+  if (location.hash === '#apify') {
+    show('apify-pane');
+    loadApifyPane(false);
+  } else if (location.hash.startsWith(HASH_PREFIX)) {
     show('tab-' + location.hash.slice(HASH_PREFIX.length));
   }
   tabs.addEventListener('shown.bs.tab', (e) => {
@@ -1552,7 +1577,9 @@
     // click, so Back would walk back through the tabs instead of leaving the page.
     history.replaceState(null, '', paneId === 'tab-shared'
       ? location.pathname
+      : paneId === 'apify-pane' ? '#apify'
       : HASH_PREFIX + paneId.slice('tab-'.length));
+    if (paneId === 'apify-pane') loadApifyPane(false);
   });
 })();
 
@@ -2538,9 +2565,161 @@ syncDraftGates();
 // The draft tab is checked separately because it deliberately has NO save bar — nothing is
 // saved there, it is created — so the visible-bar test the other tabs rely on would let a
 // half-written search go without a word.
+// ── The Apify tab ──────────────────────────────────────────────────────────────────────────
+// Its pane is a fragment fetched on first show (every read it makes is an Apify call), and
+// the fragment's markup carries no <script>: scripts inserted through innerHTML never run, so
+// everything it calls lives here. Every write goes through the server's two-call protocol —
+// the first call returns the PLAN, written by the server, and only the second, confirmed call
+// changes the account — so the sentence approved is never one this page assembled.
+// A function declaration and a `var`, not const/let: the tab-restore block near the top of
+// this script calls loadApifyPane() before execution reaches here, and a `let` read then is
+// a TDZ ReferenceError that kills the restore silently.
+function apifyPane() { return document.getElementById('apify-pane'); }
+var apifyLoaded = false;
+
+async function loadApifyPane(force, refresh) {
+  const pane = apifyPane();
+  if (!pane || (apifyLoaded && !force)) return;
+  apifyLoaded = true;
+  try {
+    const resp = await fetch('/settings/apify' + (refresh ? '?refresh=1' : ''));
+    pane.innerHTML = await resp.text();
+    if (!resp.ok) throw new Error(resp.status);
+    apifyKindChanged();
+    if (!pane.querySelector('[data-ac-region]')) apifyAddRegion();
+  } catch (err) {
+    apifyLoaded = false;                    // let the next visit try again
+    pane.innerHTML = '<div class="alert alert-warning small">Couldn\'t load your Apify '
+      + 'account just now. Switch tabs and back to try again.</div>';
+  }
+}
+
+// Discards a half-filled create form along with the cached account, so it asks first.
+async function apifyRefresh(btn) {
+  if (apifyDraftDirty() && !confirm('Re-reading clears the create form below. Continue?')) return;
+  btn.disabled = true;
+  await loadApifyPane(true, true);
+}
+
+function apifySay(text, ok) {
+  const el = apifyPane()?.querySelector('[data-apify-status]');
+  if (!el) return;
+  el.className = 'small mb-3 ' + (ok ? 'text-success' : 'text-danger');
+  el.textContent = text;
+}
+
+async function apifyAdopt(btn) {
+  const body = {object: btn.dataset.object, id: btn.dataset.id,
+                modified_at: btn.dataset.modified,
+                codes: btn.dataset.code === 'all' ? 'all' : [btn.dataset.code]};
+  btn.disabled = true;
+  try {
+    let [resp, data] = await postJSON('/settings/apify/adopt', body);
+    if (!resp.ok) { apifySay(data.message, false); btn.disabled = false; return; }
+    const ask = `Change "${data.name}" on your Apify account?\n\n- ` + data.plan.join('\n- ')
+      + (data.changes_behaviour ? '\n\nThis changes what it fetches from its next run.' : '')
+      + '\n\nThe current version is saved locally first.';
+    if (!confirm(ask)) { btn.disabled = false; return; }
+    [resp, data] = await postJSON('/settings/apify/adopt', {...body, confirm: true});
+    await loadApifyPane(true);              // the account as it now is, either way
+    apifySay(data.message, resp.ok && data.ok);
+  } catch (err) {
+    btn.disabled = false;
+    apifySay('Network error: ' + err, false);
+  }
+}
+
+// Show only the search fields the chosen kind's actor has; with no kind chosen, none — the
+// kind is CHOSEN, never defaulted, for the reason the feed editor's is.
+function apifyKindChanged() {
+  const pane = apifyPane();
+  const kind = pane?.querySelector('[data-ac="kind"]')?.value || '';
+  pane?.querySelectorAll('[data-ac-kinds]').forEach(el => {
+    el.classList.toggle('d-none', !kind || !el.dataset.acKinds.split(' ').includes(kind));
+  });
+}
+
+function apifyAddRegion() {
+  const pane = apifyPane();
+  const tpl = pane?.querySelector('[data-ac-region-template]');
+  if (tpl) pane.querySelector('[data-ac-regions]').appendChild(tpl.content.cloneNode(true));
+}
+
+function apifyCollect() {
+  const pane = apifyPane();
+  const val = (sel) => (pane.querySelector(sel)?.value || '').trim();
+  const kind = val('[data-ac="kind"]');
+  const task = {};
+  pane.querySelectorAll('[data-ac-kinds]:not(.d-none) [data-ac-task]').forEach(el => {
+    const key = el.dataset.acTask;
+    switch (el.dataset.acType) {
+      case 'lines': task[key] = el.value.split('\n'); break;
+      // Present-but-empty means "no filter", which the server keeps distinct from absent.
+      case 'choices': (task[key] ||= []); if (el.checked) task[key].push(el.value); break;
+      case 'bool': task[key] = el.checked; break;
+      default: task[key] = el.value;
+    }
+  });
+  task.maxTotalChargeUsd = val('[data-ac="maxTotalChargeUsd"]');
+  const regions = [...pane.querySelectorAll('[data-ac-region]')].map(r => ({
+    label: r.querySelector('[data-r="label"]').value,
+    locations: r.querySelector('[data-r="locations"]').value.split('\n'),
+    exclusions: r.querySelector('[data-r="exclusions"]').value.split('\n'),
+    arrangements: [...r.querySelectorAll('[data-r="arrangements"]:checked')].map(c => c.value),
+  }));
+  return {
+    kind, task, regions,
+    task_name: val('[data-ac="task_name"]'),
+    schedule_name: val('[data-ac="schedule_name"]'),
+    search_id: val('[data-ac="search_id"]'),
+    cadence: pane.querySelector('[data-ac-cadence]:checked')?.value || '',
+    enabled: !!pane.querySelector('[data-ac-enabled]')?.checked,
+  };
+}
+
+function apifyDraftDirty() {
+  const pane = apifyPane();
+  return !!pane && apifyLoaded
+    && (pane.querySelector('[data-ac="task_name"]')?.value || '').trim() !== '';
+}
+
+async function apifyCreate(btn) {
+  const pane = apifyPane();
+  const say = (text, ok) => showNote('[data-ac-status]', pane, text, ok);
+  const body = apifyCollect();
+  if (!body.kind) { say('Choose a kind first — it decides which scraper runs.', false); return; }
+  btn.disabled = true;
+  try {
+    let [resp, data] = await postJSON('/settings/apify/create', body);
+    if (!resp.ok) { say(data.message, false); btn.disabled = false; return; }
+    if (!confirm('Create on your Apify account?\n\n- ' + data.plan.join('\n- '))) {
+      btn.disabled = false; say('Nothing was created.', false); return;
+    }
+    [resp, data] = await postJSON('/settings/apify/create', {...body, confirm: true});
+    if (!resp.ok) { say(data.message, false); btn.disabled = false; return; }
+    // A feed was written into a lens file, so that lens's tab is now out of date. Reload the
+    // whole page when nothing else is half-edited; otherwise only this pane, and say so —
+    // a reload would discard the other edits, and the save guard will refuse a stale tab.
+    if (body.search_id && !document.querySelector('[data-save-bar]:not(.d-none)')
+        && !draftDirty()) {
+      leavingDeliberately = true;
+      say(data.message, true);
+      setTimeout(() => { location.hash = '#apify'; location.reload(); }, 1500);
+      return;
+    }
+    await loadApifyPane(true);
+    apifySay(data.message + (body.search_id
+      ? ' Reload the page to see the feed on its search\'s tab.' : ''), true);
+  } catch (err) {
+    btn.disabled = false;
+    say('Network error: ' + err, false);
+  }
+}
+
 window.addEventListener('beforeunload', (e) => {
   if (leavingDeliberately) return;
-  if (document.querySelector('[data-save-bar]:not(.d-none)') || draftDirty()) {
+  if (document.querySelector('[data-save-bar]:not(.d-none)') || draftDirty()
+      || apifyDraftDirty()) {
     e.preventDefault();
     e.returnValue = '';
   }

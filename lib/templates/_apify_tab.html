@@ -1,0 +1,273 @@
+{# The Apify tab's contents — a FRAGMENT, fetched by `GET /settings/apify` the first time the tab
+   is opened (it costs one Apify read per task and schedule, which the rest of the settings page
+   has no business paying for). Its behaviour lives in settings.html's scripts block: script
+   tags inserted through innerHTML never run. Every button carries its target in data-*, never
+   inside an onclick string (the tojson-in-an-attribute lesson). #}
+
+{% macro finding_list(assessment, what, obj) %}
+  {% if assessment.findings %}
+  <ul class="list-unstyled small mb-0 mt-2">
+    {% for f in assessment.findings %}
+    <li class="d-flex align-items-start gap-2 mb-1">
+      <i class="bi {{ {'fix': 'bi-wrench-adjustable text-warning', 'warn': 'bi-exclamation-triangle text-danger', 'info': 'bi-info-circle text-body-secondary'}[f.level] }} mt-1"></i>
+      <span class="flex-grow-1">{{ f.sentence }}</span>
+      {% if f.fixable %}
+      <button type="button" class="btn btn-sm btn-outline-primary py-0 flex-shrink-0"
+              data-apify-adopt data-object="{{ what }}" data-id="{{ obj.id }}"
+              data-modified="{{ obj.modifiedAt }}" data-code="{{ f.code }}"
+              onclick="apifyAdopt(this)">Adopt</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if assessment.fixable | length > 1 %}
+  <button type="button" class="btn btn-sm btn-primary mt-1"
+          data-apify-adopt data-object="{{ what }}" data-id="{{ obj.id }}"
+          data-modified="{{ obj.modifiedAt }}" data-code="all"
+          onclick="apifyAdopt(this)">Adopt all {{ assessment.fixable | length }}</button>
+  {% endif %}
+  {% else %}
+  <div class="small text-success mt-2"><i class="bi bi-check-circle"></i> Follows the scheme.</div>
+  {% endif %}
+{% endmacro %}
+
+{% macro listing(values) %}{% if values %}{{ values | join(' · ') }}{% else %}<span class="text-body-secondary">—</span>{% endif %}{% endmacro %}
+
+<div data-apify-status class="small mb-3"></div>
+
+{% if not has_token %}
+  <div class="alert alert-info small">
+    No Apify token is set, so there is no account to show. Add it on the
+    <a href="#" onclick="bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-btn-shared')).show(); return false;">Shared settings</a>
+    tab first.
+  </div>
+{% elif view is none %}
+  <div class="alert alert-warning small">
+    Couldn't read your Apify account just now, so nothing here can be shown or changed. Try
+    again in a minute.
+  </div>
+{% else %}
+
+<div class="d-flex align-items-baseline gap-2">
+  <h5 class="mb-1">Your Apify tasks</h5>
+  <button type="button" class="btn btn-sm btn-link ms-auto" onclick="apifyRefresh(this)"
+          title="Drop the cached copy and read your account again">
+    <i class="bi bi-arrow-clockwise"></i> Re-read from Apify
+  </button>
+</div>
+<p class="small text-muted">
+  Each task holds what to search for; each schedule under it says how often, and which regions
+  — one run per region, each filed under its label. Read from your account within the last
+  day{% if view.stale %} (a cached copy — Apify couldn't be reached just now){% endif %}.
+  <strong>Adopt</strong> changes the task or schedule on Apify; the version it replaces is saved
+  first.
+</p>
+
+{% for t in view.tasks %}
+{# A heavier border and more space between cards than the rest of the page uses: each card
+   holds a task AND its schedules, and with the thin default the schedule tables blur into
+   the next task. #}
+<div class="card mb-4 border-2 border-secondary">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-baseline gap-2">
+      <h6 class="mb-0 font-monospace">{{ t.obj.name }}</h6>
+      <span class="badge {{ source_badges.get(t.kind, 'text-bg-secondary') if t.kind else 'text-bg-secondary' }}">{{ {'linkedin': 'LinkedIn', 'careersite': 'Career sites'}.get(t.kind, 'Other actor') }}</span>
+      <span class="small text-body-secondary ms-auto">
+        {% if t.readers %}read by {{ t.readers | join(', ') }}{% else %}no search reads it{% endif %}
+      </span>
+    </div>
+    {% set i = t.obj.input or {} %}
+    <dl class="row small mb-0 mt-2">
+      <dt class="col-sm-3">Titles</dt><dd class="col-sm-9">{{ listing(i.titleSearch) }}</dd>
+      <dt class="col-sm-3">Leaving out</dt>
+      <dd class="col-sm-9">{{ listing((i.titleExclusionSearch or []) + (i.descriptionExclusionSearch or [])) }}</dd>
+      <dt class="col-sm-3">Employers left out</dt><dd class="col-sm-9">{{ listing(i.organizationExclusionSearch) }}</dd>
+      <dt class="col-sm-3">Employment</dt><dd class="col-sm-9">{{ listing(i.aiEmploymentTypeFilter or i.EmploymentTypeFilter) }}</dd>
+      {% if t.kind == 'linkedin' %}<dt class="col-sm-3">Seniority</dt><dd class="col-sm-9">{{ listing(i.seniorityFilter) }}</dd>{% endif %}
+      <dt class="col-sm-3">Per run</dt><dd class="col-sm-9">up to {{ i.limit or '?' }} jobs{% if i.timeRange %}; window {{ i.timeRange }} unless a region says otherwise{% endif %}</dd>
+    </dl>
+    {{ finding_list(t.assessment, 'task', t.obj) }}
+
+    {% for s in t.schedules %}
+    <div class="border-top mt-3 pt-2">
+      <div class="d-flex flex-wrap align-items-baseline gap-2">
+        <span class="fw-semibold font-monospace small">{{ s.obj.name }}</span>
+        {% if s.obj.isEnabled is sameas false %}<span class="badge text-bg-light border">disabled</span>{% endif %}
+        <span class="small text-body-secondary">
+          {% if s.cadence %}{{ s.cadence.label }}{% else %}<code>{{ s.obj.cronExpression }}</code>{% endif %}
+          · {% if s.readers %}read by {{ s.readers | join(', ') }}{% else %}no search reads it{% endif %}
+        </span>
+      </div>
+      <table class="table table-sm small mb-0 mt-1">
+        <thead><tr><th>Label</th><th>Where</th><th>Not</th><th>Window</th></tr></thead>
+        <tbody>
+        {% for r in s.regions %}
+          <tr>
+            <td class="font-monospace">{{ r.label or '—' }}</td>
+            <td>{{ listing(r.locations) }}{% if r.arrangements %} <span class="text-body-secondary">({{ r.arrangements | join(', ') }})</span>{% endif %}</td>
+            <td>{{ listing(r.exclusions) }}</td>
+            <td>{{ r.time_range or ('task: ' ~ (i.timeRange or '?')) }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {{ finding_list(s.assessment, 'schedule', s.obj) }}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<p class="small text-muted">Your Apify account has no tasks yet — create one below.</p>
+{% endfor %}
+
+{% for s in view.orphans %}
+<div class="card mb-3 border-warning-subtle">
+  <div class="card-body small">
+    <span class="fw-semibold font-monospace">{{ s.obj.name }}</span> runs no task on this
+    account.
+    {{ finding_list(s.assessment, 'schedule', s.obj) }}
+  </div>
+</div>
+{% endfor %}
+
+{# ── Create ──────────────────────────────────────────────────────────────────────────────
+   In setup order: what kind, what to call it, what to look for, how often, where — then which
+   search reads it. Collected and posted once; the server returns the plan (what will be
+   created, how often, the most jobs a day it can bill) for the confirmation, and only a
+   second, confirmed call creates anything. #}
+<h5 class="mt-4 mb-1" id="apify-create">Create a task</h5>
+<p class="small text-muted">
+  Creates the task and its schedule on your Apify account, the same shape as the ones above,
+  and can add the feed to a search for you.
+</p>
+<div data-apify-create>
+  <div class="row g-3">
+    <div class="col-sm-4">
+      <label class="form-label fw-semibold" for="ac-kind">Kind</label>
+      <select class="form-select" id="ac-kind" data-ac="kind" onchange="apifyKindChanged()">
+        <option value="" selected>Choose…</option>
+        {% for k in kinds %}<option value="{{ k }}">{{ 'LinkedIn' if k == 'linkedin' else 'Career sites' }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-sm-8">
+      <label class="form-label fw-semibold" for="ac-name">Task name</label>
+      <input class="form-control font-monospace" id="ac-name" data-ac="task_name"
+             placeholder="e.g. linkedin-tpm-usa" spellcheck="false" autocomplete="off">
+      <div class="form-text">Your name for it — lowercase letters, digits and hyphens.</div>
+    </div>
+  </div>
+
+  <div class="mt-3" data-ac-fields>
+    {% for f in fields %}
+    <div class="mb-3" data-ac-kinds="{{ f.kinds | join(' ') }}">
+      <label class="form-label fw-semibold small mb-1">{{ f.label }}{% if f.required %} <span class="badge text-bg-warning">required</span>{% endif %}</label>
+      {% if f.help %}<div class="form-text mt-0 mb-1">{{ f.help }}</div>{% endif %}
+      {% if f.kind == 'lines' %}
+        <textarea class="form-control form-control-sm font-monospace" rows="3"
+                  data-ac-task="{{ f.key }}" data-ac-type="lines" spellcheck="false"></textarea>
+      {% elif f.kind == 'choices' %}
+        <div class="d-flex flex-wrap gap-3">
+        {% for c in f.choices %}
+          <label class="form-check-label small"><input class="form-check-input me-1" type="checkbox"
+                 data-ac-task="{{ f.key }}" data-ac-type="choices" value="{{ c }}"
+                 {% if f.default and c in f.default %}checked{% endif %}>{{ c }}</label>
+        {% endfor %}
+        </div>
+      {% elif f.kind == 'bool' %}
+        <div class="form-check form-switch"><input class="form-check-input" type="checkbox"
+             data-ac-task="{{ f.key }}" data-ac-type="bool" {% if f.default %}checked{% endif %}></div>
+      {% else %}
+        <input class="form-control form-control-sm" style="max-width:10rem" type="number"
+               data-ac-task="{{ f.key }}" data-ac-type="int" value="{{ f.default }}">
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="mb-3">
+      <label class="form-label fw-semibold small mb-1">Spend cap per run (USD, optional)</label>
+      <div class="form-text mt-0 mb-1">Apify stops a run that would bill past this.</div>
+      <input class="form-control form-control-sm" style="max-width:10rem" type="number" step="0.5"
+             min="0" data-ac="maxTotalChargeUsd" placeholder="e.g. 5">
+    </div>
+  </div>
+
+  <h6 class="mt-4">How often</h6>
+  <div class="small text-muted mb-2">
+    Each run searches a window wide enough that one missed run loses nothing. Apify bills
+    every job a run returns — including ones an earlier run already returned — so the overlap
+    is what each choice costs.
+  </div>
+  {% for c in cadences %}
+  <div class="form-check">
+    <input class="form-check-input" type="radio" name="ac-cadence" id="ac-cad-{{ c.key }}"
+           value="{{ c.key }}" data-ac-cadence {% if loop.first %}checked{% endif %}>
+    <label class="form-check-label small" for="ac-cad-{{ c.key }}">
+      <strong>{{ c.label }}</strong> — searches the last {{ c.time_range }}, each job billed up
+      to ~{{ '%g' % c.multiplier }}×
+    </label>
+  </div>
+  {% endfor %}
+
+  <h6 class="mt-4">Where</h6>
+  <div class="small text-muted mb-2">
+    One run per region, each filed under its label. Places as “City, State, Country” in
+    English with full state names (“Virginia, United States”); a country alone works too.
+    Leave the places empty on a single region to search everywhere.
+  </div>
+  <div data-ac-regions></div>
+  <template data-ac-region-template>
+    <div class="border rounded p-2 mb-2" data-ac-region>
+      <div class="row g-2">
+        <div class="col-sm-3">
+          <label class="form-label small mb-0">Label</label>
+          <input class="form-control form-control-sm font-monospace" data-r="label" placeholder="dc">
+        </div>
+        <div class="col-sm-5">
+          <label class="form-label small mb-0">Places (one per line)</label>
+          <textarea class="form-control form-control-sm" rows="2" data-r="locations"></textarea>
+        </div>
+        <div class="col-sm-4">
+          <label class="form-label small mb-0">But not (one per line)</label>
+          <textarea class="form-control form-control-sm" rows="2" data-r="exclusions"></textarea>
+        </div>
+        <div class="col-12 d-flex flex-wrap gap-3 small align-items-center">
+          <span class="text-body-secondary">Only:</span>
+          {% for a in arrangements %}
+          <label><input class="form-check-input me-1" type="checkbox" data-r="arrangements" value="{{ a }}">{{ a }}</label>
+          {% endfor %}
+          <button type="button" class="btn btn-sm btn-link text-danger ms-auto p-0"
+                  onclick="this.closest('[data-ac-region]').remove()">Remove region</button>
+        </div>
+      </div>
+    </div>
+  </template>
+  <button type="button" class="btn btn-sm btn-outline-secondary" onclick="apifyAddRegion()">
+    <i class="bi bi-plus-lg"></i> Add a region
+  </button>
+
+  <h6 class="mt-4">Finishing</h6>
+  <div class="row g-3">
+    <div class="col-sm-6">
+      <label class="form-label small mb-0" for="ac-sched">Schedule name</label>
+      <input class="form-control form-control-sm font-monospace" id="ac-sched" data-ac="schedule_name"
+             placeholder="defaults to <task name>-schedule" spellcheck="false">
+    </div>
+    <div class="col-sm-6">
+      <label class="form-label small mb-0" for="ac-search">Add the feed to</label>
+      <select class="form-select form-select-sm" id="ac-search" data-ac="search_id">
+        <option value="">— no search (add it later) —</option>
+        {% for s in searches %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+  <div class="form-check mt-2">
+    <input class="form-check-input" type="checkbox" id="ac-enabled" data-ac-enabled checked>
+    <label class="form-check-label small" for="ac-enabled">
+      Start running it now (untick to create it disabled, and switch it on at apify.com)
+    </label>
+  </div>
+  <div class="d-flex align-items-center gap-3 mt-3">
+    <button type="button" class="btn btn-primary" onclick="apifyCreate(this)">Create it…</button>
+    <span data-ac-status class="small"></span>
+  </div>
+</div>
+{% endif %}

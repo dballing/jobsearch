@@ -1,0 +1,936 @@
+{
+ "_README": [
+  "Captured read-only from a real Apify account on 2026-12-18 and de-identified:",
+  "task names, ids, user fields and both exclusion lists replaced. The SHAPE is real."
+ ],
+ "schedules": [
+  {
+   "actions": [
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       "Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-a1",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-a2",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-a5",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       ", Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-a6",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-a7",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-a8",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-a9",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-09-04T11:49:13.357Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-linux-usa",
+   "isEnabled": false,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T15:52:45.675Z",
+   "name": "job-search-schedule-linux-usa",
+   "timezone": "UTC",
+   "title": "Job Search Schedule Linux USA"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       "Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a1",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a2",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ],
+      "timeRange": "24h"
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task00",
+     "id": "sched-linux-usa-cs-a5",
+     "input": {
+      "_jobsearch_label": "tx",
+      "locationSearch": [
+       "Texas, United States"
+      ],
+      "timeRange": "24h"
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-11-04T15:49:53.215Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-linux-usa-cs",
+   "isEnabled": true,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T15:52:36.525Z",
+   "name": "job-search-schedule-linux-usa-cs",
+   "timezone": "UTC",
+   "title": "Job Search Schedule Linux USA (CS)"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       ", Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a1",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a2",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ],
+      "timeRange": "24h"
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task02",
+     "id": "sched-linux-usa-li-a5",
+     "input": {
+      "_jobsearch_label": "tx",
+      "locationSearch": [
+       "Texas, United States"
+      ],
+      "timeRange": "24h"
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-11-04T15:49:53.475Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-linux-usa-li",
+   "isEnabled": true,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T15:52:36.523Z",
+   "name": "job-search-schedule-linux-usa-li",
+   "timezone": "UTC",
+   "title": "Job Search Schedule Linux USA (LI)"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-europe-a0",
+     "input": {
+      "_jobsearch_label": "europe",
+      "locationSearch": [
+       "Ireland",
+       "United Kingdom",
+       "Portugal",
+       "Switzerland",
+       "France",
+       "Netherlands"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-europe-a1",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "Europe",
+       "Ireland",
+       "United Kingdom",
+       "France",
+       "Portugal",
+       "Switzerland"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-europe-a2",
+     "input": {
+      "_jobsearch_label": "europe",
+      "locationSearch": [
+       "Ireland",
+       "United Kingdom",
+       "Portugal",
+       "Switzerland",
+       "France",
+       "Netherlands"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-europe-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "Europe",
+       "Ireland",
+       "United Kingdom",
+       "France",
+       "Portugal",
+       "Switzerland"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-09-04T19:11:45.966Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-tpm-europe",
+   "isEnabled": true,
+   "isExclusive": true,
+   "modifiedAt": "2026-09-05T04:04:59.899Z",
+   "name": "job-search-schedule-tpm-europe",
+   "timezone": "UTC",
+   "title": "Job Search Schedule TPM Europe"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       "Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-a1",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-a2",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-a5",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       ", Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-a6",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-a7",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-a8",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-a9",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-05-31T12:53:34.437Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-tpm-usa",
+   "isEnabled": false,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T14:48:11.293Z",
+   "name": "job-search-schedule-tpm-usa",
+   "timezone": "UTC",
+   "title": "Job Search Schedule TPM USA"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       "Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a1",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a2",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task01",
+     "id": "sched-tpm-usa-cs-a5",
+     "input": {
+      "_jobsearch_label": "tx",
+      "locationSearch": [
+       "Texas, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-11-04T14:40:42.463Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-tpm-usa-cs",
+   "isEnabled": true,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T15:20:01.685Z",
+   "name": "job-search-schedule-tpm-usa-cs",
+   "timezone": "UTC",
+   "title": "Job Search Schedule TPM USA (CS)"
+  },
+  {
+   "actions": [
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a0",
+     "input": {
+      "_jobsearch_label": "dc",
+      "locationExclusionSearch": [
+       "West Virginia, United States"
+      ],
+      "locationSearch": [
+       ", Virginia, United States",
+       "Washington, District of Columbia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a1",
+     "input": {
+      "_jobsearch_label": "nc",
+      "locationSearch": [
+       "North Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a2",
+     "input": {
+      "_jobsearch_label": "sc",
+      "locationSearch": [
+       "South Carolina, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a3",
+     "input": {
+      "_jobsearch_label": "remote",
+      "aiWorkArrangementFilter": [
+       "Remote OK",
+       "Remote Solely"
+      ],
+      "locationSearch": [
+       "United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a4",
+     "input": {
+      "_jobsearch_label": "ga",
+      "locationSearch": [
+       "Georgia, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    },
+    {
+     "actorTaskId": "task03",
+     "id": "sched-tpm-usa-li-a5",
+     "input": {
+      "_jobsearch_label": "tx",
+      "locationSearch": [
+       "Texas, United States"
+      ]
+     },
+     "type": "RUN_ACTOR_TASK"
+    }
+   ],
+   "createdAt": "2026-11-04T14:40:42.709Z",
+   "cronExpression": "6,36 */1 * * *",
+   "description": null,
+   "id": "sched-tpm-usa-li",
+   "isEnabled": true,
+   "isExclusive": true,
+   "modifiedAt": "2026-11-04T15:20:21.229Z",
+   "name": "job-search-schedule-tpm-usa-li",
+   "timezone": "UTC",
+   "title": "Job Search Schedule TPM USA (LI)"
+  }
+ ],
+ "tasks": [
+  {
+   "actId": "s3dtSTZSZWFtAVLn5",
+   "createdAt": "2026-09-04T11:43:45.266Z",
+   "description": null,
+   "id": "task00",
+   "input": {
+    "aiEmploymentTypeFilter": [
+     "FULL_TIME"
+    ],
+    "aiHasSalary": false,
+    "aiVisaSponsorshipFilter": false,
+    "descriptionExclusionSearch": [
+     "clearance",
+     "month contract"
+    ],
+    "hasNoLocation": false,
+    "hasSalary": false,
+    "includeCompanyDetails": false,
+    "includeLinkedIn": true,
+    "limit": 500,
+    "organizationExclusionSearch": [
+     "Initech",
+     "Globex:*"
+    ],
+    "populateAiRemoteLocation": false,
+    "populateAiRemoteLocationDerived": false,
+    "remote only (legacy)": false,
+    "removeAgency": false,
+    "timeRange": "1h",
+    "titleSearch": [
+     "System Admin:*",
+     "UNIX:*",
+     "Linux:*"
+    ]
+   },
+   "isPublic": false,
+   "modifiedAt": "2026-09-04T12:02:49.610Z",
+   "name": "career-site-linux-sysadmin",
+   "nameLowerCase": "career-site-linux-sysadmin",
+   "options": {
+    "build": "latest",
+    "maxTotalChargeUsd": 5,
+    "memoryMbytes": 256,
+    "timeoutSecs": 600
+   },
+   "title": "career-site-linux-sysadmin"
+  },
+  {
+   "actId": "s3dtSTZSZWFtAVLn5",
+   "createdAt": "2026-05-31T12:53:03.736Z",
+   "description": null,
+   "id": "task01",
+   "input": {
+    "aiEmploymentTypeFilter": [
+     "FULL_TIME"
+    ],
+    "aiHasSalary": false,
+    "aiVisaSponsorshipFilter": false,
+    "descriptionExclusionSearch": [
+     "clearance",
+     "month contract"
+    ],
+    "hasNoLocation": false,
+    "hasSalary": false,
+    "includeCompanyDetails": false,
+    "includeLinkedIn": true,
+    "limit": 500,
+    "organizationExclusionSearch": [
+     "Initech",
+     "Globex:*"
+    ],
+    "populateAiRemoteLocation": false,
+    "populateAiRemoteLocationDerived": false,
+    "remote only (legacy)": false,
+    "removeAgency": false,
+    "timeRange": "1h",
+    "titleSearch": [
+     "Program manage:*",
+     "Project manage:*",
+     "TPM"
+    ]
+   },
+   "isPublic": false,
+   "modifiedAt": "2026-09-04T19:48:12.742Z",
+   "name": "career-site-tpm",
+   "nameLowerCase": "career-site-tpm",
+   "options": {
+    "build": "latest",
+    "maxTotalChargeUsd": 5,
+    "memoryMbytes": 256,
+    "timeoutSecs": 600
+   },
+   "title": "career-site-tpm"
+  },
+  {
+   "actId": "vIGxjRrHqDTPuE6M4",
+   "createdAt": "2026-09-04T11:42:42.211Z",
+   "description": null,
+   "id": "task02",
+   "input": {
+    "EmploymentTypeFilter": [
+     "FULL_TIME"
+    ],
+    "aiHasSalary": false,
+    "aiVisaSponsorshipFilter": false,
+    "descriptionExclusionSearch": [
+     "clearance",
+     "month contract"
+    ],
+    "descriptionType": "text",
+    "directApply": false,
+    "excludeATSDuplicate": false,
+    "hasNoLocation": false,
+    "hasSalary": false,
+    "limit": 500,
+    "noDirectApply": false,
+    "organizationExclusionSearch": [
+     "Initech",
+     "Globex:*"
+    ],
+    "populateAiRemoteLocation": false,
+    "populateAiRemoteLocationDerived": false,
+    "recruiterOnly": false,
+    "remote": false,
+    "removeAgency": false,
+    "seniorityFilter": [
+     "Director",
+     "Mid-Senior level",
+     "Executive"
+    ],
+    "timeRange": "1h",
+    "titleSearch": [
+     "system admin:*",
+     "UNIX:*",
+     "Linux:*"
+    ]
+   },
+   "isPublic": false,
+   "modifiedAt": "2026-09-04T12:02:38.829Z",
+   "name": "linkedin-linux-sysadmin",
+   "nameLowerCase": "linkedin-linux-sysadmin",
+   "options": {
+    "build": "latest",
+    "maxTotalChargeUsd": 5,
+    "memoryMbytes": 256,
+    "timeoutSecs": 600
+   },
+   "title": "linkedin-linux-sysadmin"
+  },
+  {
+   "actId": "vIGxjRrHqDTPuE6M4",
+   "createdAt": "2026-05-31T12:52:03.847Z",
+   "description": null,
+   "id": "task03",
+   "input": {
+    "EmploymentTypeFilter": [
+     "FULL_TIME"
+    ],
+    "aiHasSalary": false,
+    "aiVisaSponsorshipFilter": false,
+    "descriptionExclusionSearch": [
+     "clearance",
+     "month contract"
+    ],
+    "descriptionType": "text",
+    "directApply": false,
+    "excludeATSDuplicate": false,
+    "hasNoLocation": false,
+    "hasSalary": false,
+    "limit": 500,
+    "noDirectApply": false,
+    "organizationExclusionSearch": [
+     "Initech",
+     "Globex:*"
+    ],
+    "populateAiRemoteLocation": false,
+    "populateAiRemoteLocationDerived": false,
+    "recruiterOnly": false,
+    "remote": false,
+    "removeAgency": false,
+    "seniorityFilter": [
+     "Director",
+     "Mid-Senior level",
+     "Executive"
+    ],
+    "timeRange": "1h",
+    "titleSearch": [
+     "Program manage:*",
+     "Project manage:*",
+     "TPM"
+    ]
+   },
+   "isPublic": false,
+   "modifiedAt": "2026-09-04T19:47:50.779Z",
+   "name": "linkedin-tpm",
+   "nameLowerCase": "linkedin-tpm",
+   "options": {
+    "build": "latest",
+    "maxTotalChargeUsd": 5,
+    "memoryMbytes": 256,
+    "timeoutSecs": 600
+   },
+   "title": "linkedin-tpm"
+  }
+ ]
+}
