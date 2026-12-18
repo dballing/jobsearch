@@ -46,10 +46,11 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from resume import ResumeError, extract_resume_text
-from viability import compose_candidate_prompt
+from viability import compose_candidate_prompt, normalize_org
 
 # Search id used for (a) the implicit single search in Path A and (b) the backfill of
 # pre-multi-search DB rows. A named search can later adopt those rows via adopts_legacy.
@@ -392,7 +393,7 @@ def aggregator_sources(config_dir) -> tuple[Path, Path]:
     return d / AGGREGATORS_LOCAL, d / AGGREGATORS_SHIPPED
 
 
-def parse_aggregator_file(path) -> tuple:
+def parse_aggregator_file(path, candidates: "dict | None" = None) -> tuple:
     """Parse one aggregator file: a bare ``[[aggregators]]`` list and nothing else.
 
     The stray-key check matters more here than it looks. This file is what you get after
@@ -402,7 +403,13 @@ def parse_aggregator_file(path) -> tuple:
     """
     path = Path(path)
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        # `candidates` for the same reason `_parse_toml_file` takes it: an edit to the forked
+        # board list has to be checked by the REAL loader before it is written, and this is
+        # the only place that file is parsed.
+        if candidates and path in candidates:
+            data = tomllib.loads(candidates[path])
+        else:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: not valid TOML — {e}") from e
     except OSError as e:
@@ -414,7 +421,7 @@ def parse_aggregator_file(path) -> tuple:
     return parse_aggregators(data.get("aggregators"), str(path))
 
 
-def load_aggregators(config_path) -> tuple[tuple, "Path | None"]:
+def load_aggregators(config_path, candidates: "dict | None" = None) -> tuple[tuple, "Path | None"]:
     """The aggregator list for a given canonical config: ``(aggregators, source_file)``.
 
     Your ``aggregators.toml`` replaces the shipped file **wholesale** — not merged per
@@ -426,9 +433,12 @@ def load_aggregators(config_path) -> tuple[tuple, "Path | None"]:
     when you pull.
     """
     local, shipped = aggregator_sources(Path(config_path).parent)
-    for candidate in (local, shipped):
-        if candidate.exists():
-            return parse_aggregator_file(candidate), candidate
+    for source in (local, shipped):
+        # A candidate TEXT for a file that does not exist yet counts as existing — that is
+        # what lets "fork the list and edit it" be verified as ONE change rather than needing
+        # the file on disk first.
+        if source.exists() or (candidates and source in candidates):
+            return parse_aggregator_file(source, candidates), source
     return (), None
 
 
@@ -755,7 +765,7 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
     # Aggregators are a shared global (whether a posting is an aggregator repost is an
     # objective fact about it, not a per-lens judgement), so they are parsed once and are
     # identical for every lens — but from their own file, not from this one.
-    aggregators, agg_path = load_aggregators(path)
+    aggregators, agg_path = load_aggregators(path, candidates)
     # Watched for mtime changes like any other config file, so editing your fork takes effect
     # on the next request. Only the file actually in use goes in source_files (_reload_if_stale
     # stats every entry, so naming an absent one would crash the reload); a fork that doesn't
@@ -1263,8 +1273,30 @@ def trim_defaults(config_path) -> tuple[bool, str]:
 
 # `key = ` at the start of a line. Deliberately not anchored to a value: the value may be on
 # the next line (a triple-quoted block) and may be anything at all.
+# A key may be bare or QUOTED. The quoted form is not exotic: it is the only way to write a
+# key with a space in it, which is exactly what the open-ended maps in this app hold —
+# `"Amazon Web Services (AWS)" = "Amazon"` in [company_aliases], and the feed labels in
+# [labels]. A bare-key-only pattern made those invisible to `assignment_spans`, so `set_keys`
+# INSERTED a second line for a key that was already there and produced a file tomllib then
+# refused to parse ("Cannot overwrite a value") — silently, since nothing re-read the result.
 _ASSIGN_LINE_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<key>[A-Za-z0-9_-]+)(?P<pad>[ \t]*)=(?P<rest>.*)$")
+    r"""^(?P<indent>[ \t]*)(?P<key>"[^"]*"|'[^']*'|[A-Za-z0-9_-]+)(?P<pad>[ \t]*)=(?P<rest>.*)$""")
+
+
+def _unquote_key(key: str) -> str:
+    """A TOML key as its logical name, quotes stripped. Callers of `set_keys` name a key the
+    way they'd say it out loud (`Sirius XM`), not the way the file spells it (`"Sirius XM"`)."""
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
+        return key[1:-1]
+    return key
+
+
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def render_toml_key(key: str) -> str:
+    """A logical key name as TOML source — bare when it can be, quoted when it must be."""
+    return key if _BARE_KEY_RE.match(key) else toml_basic_string(key)
 
 # A trailing `# …` on an otherwise complete single-line assignment. Applied only to a value
 # that cannot contain a `#` unquoted (we re-split on the LAST quote first), so this never
@@ -1354,7 +1386,7 @@ def assignment_spans(lines: list[str]) -> list[tuple[str, str, int, int]]:
                     i += 1
             else:
                 i += 1
-            spans.append((stanza, a.group("key"), start, i))
+            spans.append((stanza, _unquote_key(a.group("key")), start, i))
             continue
         i += 1
     return spans
@@ -1486,7 +1518,10 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
             value, gap, comment = "", "  ", ""
         else:
             value, gap, comment = _split_eol_comment(m.group("rest"))
-        lines[a:b] = [_render_assignment(key, encoded, indent=m.group("indent"),
+        # The key AS WRITTEN, not re-rendered: that preserves the file's own spelling
+        # (single vs double quotes, a quoted key that didn't need to be) on a line the user
+        # is not asking to restyle.
+        lines[a:b] = [_render_assignment(m.group("key"), encoded, indent=m.group("indent"),
                                          pad=m.group("pad") or " ", comment=comment,
                                          gap=gap or "  ", nl=nl)]
     if not pending:
@@ -1498,7 +1533,7 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
         if encoded is not None:                  # deleting an absent key is already done
             by_stanza.setdefault(stanza, []).append((key, encoded))
     for stanza, items in by_stanza.items():
-        rendered = [_render_assignment(k, v, nl=nl) for k, v in items]
+        rendered = [_render_assignment(render_toml_key(k), v, nl=nl) for k, v in items]
         here = [(a, b) for s, _k, a, b in assignment_spans(lines) if s == stanza]
         # After the last SINGLE-LINE assignment, not simply the last one. In a real lens file
         # the final assignment in [viability] is a 48-line prompt block, so "after the last"
@@ -1537,6 +1572,12 @@ def effective_snapshot(cfg: "AppConfig") -> dict:
     """
     snap: dict = {f"shared.{k}": v for k, v in cfg.shared.items() if k != "searches"}
     snap["searches"] = [s.id for s in cfg.searches]
+    # The board list is part of what a config DECIDES (it drives the masked-employer badge,
+    # the Masked filter, the unmask lookup and the scorer's "posted via" note), so an edit
+    # that moved it without being asked to must be refusable. Names only: the extraction
+    # patterns are compiled regexes, which do not compare usefully, and the editor does not
+    # touch them.
+    snap["aggregators"] = [a.name for a in cfg.aggregators]
     for s in cfg.searches:
         for stanza, body in (s.own or {}).items():
             if isinstance(body, dict):
@@ -1600,3 +1641,117 @@ def write_config_atomically(path, text: str) -> "str | None":
             tmp.unlink()
         return f"could not write {path.name} ({e}); nothing was changed."
     return None
+
+
+# ── The forked board list: adding and removing a board BY NAME ─────────────────────────────
+# Deliberately names only. Extraction patterns stay upstream's job — reading each field twice
+# (once off the rendered page, once off the JSON-LD) is what turns a layout change into a
+# question the user is asked instead of a wrong value nobody sees, and hand-maintaining a regex
+# against a page that changes without telling you is the opposite of that. What a fork is
+# actually for is *deleting* a board, and the second thing it is for is naming one the scorer
+# should stop treating as an employer; both are name-only operations.
+#
+# This is the one list where a user's file replaces the shipped one WHOLESALE (load_aggregators
+# explains why), so the only install that can edit it is one that has already forked. An
+# unforked install has nothing of its own to edit.
+
+_AGGREGATOR_HEADER_RE = re.compile(r"^\s*\[\[\s*aggregators\s*\]\]\s*$")
+
+
+def aggregator_entry_spans(lines: list[str]) -> list[tuple[str, int, int, int]]:
+    """Every ``[[aggregators]]`` entry as ``(name, start, end, pattern_count)``, spans half-open.
+
+    A span runs from its own header to the line before the NEXT ``[[aggregators]]`` header, so
+    the entry's ``[[aggregators.extract]]`` sub-tables travel with it — which is the whole
+    reason this exists instead of reusing ``_toml_segments``. That helper splits on every
+    header and flattens ``aggregators.extract`` to the same base name, so it cannot tell a
+    board from one of the board's own pattern blocks, and deleting "the segment" would strand
+    the patterns under whichever board happened to come next.
+
+    Prose BETWEEN two boards belongs to the first — which is right in the shipped file, where
+    the note explaining Remote Hunter's signal-to-noise ratio sits beneath its entry. Prose
+    ABOVE the first board (the file's banner) belongs to no board and is never touched. A
+    group heading written above a board therefore stays behind when that board goes; it is
+    visible, and deleting someone's explanation would not be.
+
+    Trailing blank lines are trimmed off each span so removing an entry doesn't leave a
+    widening gap behind, and so re-adding reads the same as it did before.
+    """
+    heads = [i for i, ln in enumerate(lines) if _AGGREGATOR_HEADER_RE.match(ln)]
+    spans: list[tuple[str, int, int, int]] = []
+    for n, start in enumerate(heads):
+        end = heads[n + 1] if n + 1 < len(heads) else len(lines)
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        # The span is parsed by tomllib rather than scanned for `name = "…"`. Both the shipped
+        # file's bare entries carry an EOL comment that itself contains a quote
+        # (`name = "Jobgether"  # … says only "a partner company"`), and `_split_eol_comment`
+        # re-splits on the value's LAST quote — which lands inside that comment and hands back
+        # a "name" with half the prose attached. A span starting at a top-level header is a
+        # valid TOML document on its own, sub-tables included, so the real parser is both
+        # exact and less code.
+        name, patterns = "", 0
+        try:
+            entries = tomllib.loads("".join(lines[start:end])).get("aggregators") or [{}]
+        except tomllib.TOMLDecodeError:
+            entries = [{}]
+        if isinstance(entries[0], dict):
+            name = str(entries[0].get("name") or "")
+            patterns = len(entries[0].get("extract") or [])
+        spans.append((name, start, end, patterns))
+    return spans
+
+
+def find_aggregator_entry(lines: list[str], name: str) -> "tuple[str, int, int, int] | None":
+    """The span of the board called ``name``, matched the way the app matches board names.
+
+    ``normalize_org``, never ``lower()`` — one entry covers every respelling of a board
+    (`"RemoteHunter"`, `"Remote Hunter"`, `"remotehunter"`), which is the point of the
+    matching rule and is why the shipped file tells you not to chase a feed's spelling
+    changes. Removing by the name the page shows has to find the entry the loader found.
+    """
+    target = normalize_org(name)
+    return next((s for s in aggregator_entry_spans(lines) if normalize_org(s[0]) == target),
+                None)
+
+
+def add_aggregator_name(text: str, name: str, nl: str = "\n") -> tuple[str, "str | None"]:
+    """``(new_text, error)`` with ``name`` appended as a bare ``[[aggregators]]`` entry.
+
+    Dated, like the alias writer's comment, because months later "why is this board in my
+    list?" is answered by when you added it and nothing else.
+    """
+    name = name.strip()
+    if not name:
+        return text, "A board name is required."
+    lines = text.splitlines(keepends=True)
+    if existing := find_aggregator_entry(lines, name):
+        return text, (f"{existing[0]!r} is already on the list — board names are matched "
+                      f"ignoring case, spaces and punctuation, so it already covers "
+                      f"{name!r}.")
+    stamp = date.today().isoformat()
+    block = (f"{nl}[[aggregators]]{nl}"
+             f"name = {toml_basic_string(name)}  # Added {stamp} via the settings page.{nl}")
+    pad = "" if not text or text.endswith(("\n", "\r")) else nl
+    return text + pad + block, None
+
+
+def remove_aggregator_name(text: str, name: str, nl: str = "\n") -> tuple[str, "str | None"]:
+    """``(new_text, error)`` with the board called ``name`` and its pattern blocks removed."""
+    lines = text.splitlines(keepends=True)
+    found = find_aggregator_entry(lines, name)
+    if not found:
+        return text, f"{name!r} isn't on the list."
+    _name, start, end, _patterns = found
+    del lines[start:end]
+    return "".join(lines), None
+
+
+def aggregator_pattern_count(text: str, name: str) -> int:
+    """How many extraction blocks that board carries, for the confirm dialog.
+
+    Removing a board with patterns throws away work someone did; removing a bare name does
+    not. The dialog should be able to tell those apart rather than warning identically.
+    """
+    found = find_aggregator_entry(text.splitlines(keepends=True), name)
+    return found[3] if found else 0

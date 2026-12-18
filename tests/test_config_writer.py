@@ -385,3 +385,61 @@ def test_no_temp_file_is_left_behind(tmp_path):
     p.write_text("old\n", encoding="utf-8")
     write_config_atomically(p, "new\n")
     assert not list(tmp_path.glob("*.tmp"))
+
+
+# ── Quoted keys ───────────────────────────────────────────────────────────────────────
+# The open-ended maps in this app hold keys with spaces — `"Amazon Web Services (AWS)"` in
+# [company_aliases], a feed label in [labels] — and the quoted form is the only way to write
+# one. A bare-key-only pattern made those invisible to assignment_spans, so set_keys INSERTED
+# a second line for a key that was already there and emitted a file tomllib refuses to parse.
+# Silently, because nothing re-read the result. All four directions are pinned.
+
+_QUOTED = '[company_aliases]\n"Sirius XM" = "Sirius XM Radio"\nFoo = 1\n'
+
+
+def test_a_quoted_key_is_seen_as_an_assignment():
+    spans = config.assignment_spans(_QUOTED.splitlines(keepends=True))
+    assert ("company_aliases", "Sirius XM", 1, 2) in spans
+
+
+def test_a_quoted_key_is_reported_by_its_logical_name():
+    # Callers name a key the way they'd say it, not the way the file spells it — otherwise
+    # every caller has to know whether this particular file used single or double quotes.
+    keys = [k for _s, k, _a, _b in config.assignment_spans(_QUOTED.splitlines(keepends=True))]
+    assert keys == ["Sirius XM", "Foo"]
+
+
+def test_updating_a_quoted_key_replaces_it_rather_than_duplicating_it():
+    out = config.set_keys(_QUOTED, {("company_aliases", "Sirius XM"): '"SiriusXM Radio"'})
+    assert tomllib.loads(out)["company_aliases"] == {"Sirius XM": "SiriusXM Radio", "Foo": 1}
+    assert out.count("Sirius XM") == 1
+
+
+def test_updating_a_quoted_key_keeps_the_files_own_spelling():
+    # Re-rendering the key would restyle a line the user didn't ask to restyle.
+    out = config.set_keys("[t]\n'single' = 1\n", {("t", "single"): "2"})
+    assert out == "[t]\n'single' = 2\n"
+
+
+def test_deleting_a_quoted_key_removes_its_line():
+    out = config.set_keys(_QUOTED, {("company_aliases", "Sirius XM"): None})
+    assert tomllib.loads(out)["company_aliases"] == {"Foo": 1}
+
+
+def test_inserting_a_key_that_needs_quoting_gets_them():
+    out = config.set_keys(_QUOTED, {("company_aliases", "Amazon Web Services (AWS)"): '"Amazon"'})
+    assert tomllib.loads(out)["company_aliases"]["Amazon Web Services (AWS)"] == "Amazon"
+    assert '"Amazon Web Services (AWS)" = "Amazon"' in out
+
+
+def test_inserting_a_bare_safe_key_stays_bare():
+    out = config.set_keys(_QUOTED, {("company_aliases", "Bar"): "2"})
+    assert "\nBar = 2\n" in out and '"Bar"' not in out
+
+
+@pytest.mark.parametrize("key,expected", [
+    ("plain", "plain"), ("with-dash_1", "with-dash_1"),
+    ("has space", '"has space"'), ("dot.ted", '"dot.ted"'), ("", '""'),
+])
+def test_render_toml_key_quotes_only_what_it_must(key, expected):
+    assert config.render_toml_key(key) == expected

@@ -37,6 +37,22 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
     JSON: `.gitignore` blanket-ignores `*.toml` so no personal config can be staged by
     accident, and this file must be tracked. Don't rename it to `aggregators.toml` and don't
     add a `!` negation — a test pins both halves.
+  - **The settings page edits that list by NAME, and only once forked.** Both halves are the
+    decision, not an omission. Names only, because a pattern is maintained by whoever can see
+    the page change — reading each field twice (rendered page + JSON-LD) is what turns a
+    layout change into a question the user is asked instead of a wrong value nobody sees, and
+    hand-maintained regexes break that. Forked-only, because a user's file replaces the
+    shipped one wholesale, so an unforked install has nothing of its own to edit; the page
+    offers the fork (`config.fork_aggregators`) with its cost stated first. Adding a name is
+    deliberately NOT gated on a re-score, for the same reason the list isn't in
+    `scoring_hash_for_config`. `aggregator_entry_spans` is purpose-built rather than reusing
+    `_toml_segments`: that helper splits on EVERY header and flattens `aggregators.extract` to
+    the same base name, so it cannot tell a board from one of the board's own pattern blocks,
+    and deleting "the segment" would strand the patterns under whichever board came next. It
+    also parses each span with `tomllib` rather than scanning for `name = "…"`, because the
+    shipped file's bare entries carry an EOL comment that itself contains a quote and
+    `_split_eol_comment` re-splits on the value's LAST quote — handing back a name with half
+    the prose attached.
   - **A user's `aggregators.toml` replaces the shipped list WHOLESALE, not per board**
     (`config.load_aggregators`). Per-board merging reads better and cannot express the one
     thing a fork is for: *deleting* a board, since "I removed it" and "I didn't mention it"
@@ -146,7 +162,7 @@ Typical cron line chains ingest then rescore:
 | `search.toml.DEFAULT` | The same thing one tier down: the shipped `[viability]` defaults, overlaid under each `searches/<id>.toml`. Tiny by nature (four behaviour switches) because a lens is mostly the user's own content. `[[tasks]]`/`[labels]`/system stanzas are refused at load — see the convention above. `search.toml.example` stays the *worked example* (how to write a prompt); this file is the *values*. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
-| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
+| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
 | `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. |
 | `lib/viability.py` | Shared scoring helpers: `prompt_hash`, `score_job`, `compose_candidate_prompt` (folds a configured resume into the candidate prompt, mandating the `application_competitiveness` factor). |
 | `lib/unmask.py` | Reads the real employer **and anything else the page names** off an aggregator job page the user pastes (`extract_fields`, `rule_for_host`, `fetch_and_extract`). Generic over fields: configured patterns per `[[aggregators.extract]]` block, `_BUILTINS` as the per-field fallback. Pure except the fetch, so parsing is tested against a saved page offline. The module docstring records why the URL cannot be discovered automatically — every route was tried and is closed. |
@@ -285,6 +301,29 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   (expect-exactly-these-keys) → re-score gate → `write_config_atomically`. A refusal at any
   step leaves the file byte-identical, which is what the route tests assert rather than the
   status code alone.
+- **The open-ended COLLECTIONS are edited row by row, outside the per-tab save, and
+  `[company_aliases]` keeps its own writer on purpose.** `[company_aliases]` and (forked)
+  `[[aggregators]]` have no catalog entry to render a field from and nothing to dirty-track —
+  their keys are the user's own data — so each row posts on its own (`/settings/alias`,
+  `/settings/aggregators`). Three things worth keeping:
+  * **`_rewrite_alias_block` is shared by `add_company_alias` and `remove_company_alias`, and
+    it is NOT `set_keys`.** The alias table is grouped by stored name with the `=` and the EOL
+    comments column-aligned; `set_keys` appends at the end of the stanza and would flatten
+    that on the first touch. Its semantic guard — the parsed map must equal the old one plus
+    or minus exactly this entry — is what makes re-emitting the whole block safe.
+  * **Removing a correction removes the CORRECTION, not its effects.** `company_rename`
+    rewrote the stored `company` on every matching job at the time; those rows stay. The alias
+    is only what stops the feed's spelling coming back, so deleting it means new postings
+    arrive under the old name while existing ones keep the new one. Said next to the button,
+    because it is not discoverable afterwards.
+  * **A key with a space in it is QUOTED, and the writer was blind to it.** `_ASSIGN_LINE_RE`
+    matched bare keys only, so `"Sirius XM" = …` was invisible to `assignment_spans` and
+    `set_keys` INSERTED a second line for a key that was already there — emitting a file
+    `tomllib` then refused to parse, silently, since nothing re-read the result. It now
+    matches both forms, `assignment_spans` reports the LOGICAL key (callers name a key the way
+    they'd say it, not the way this particular file spelled it), the replace path reuses the
+    file's own spelling, and inserts go through `render_toml_key`. `[labels]` depends on this
+    too.
 - **Applying an extraction is one transaction doing three things, and splitting it breaks one
   of them.** `app.apply_extracted` (`POST /job/<id>/extract/apply`) writes each ticked field
   via `APPLICABLE_FIELDS` (→ `apply_company_actual` / `apply_title_actual`, the same helpers

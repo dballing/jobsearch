@@ -358,8 +358,14 @@ What it covers:
   setting can't be in the file and absent from the page, and a mistyped key shows up instead
   of looking like nothing at all.
 - **Employer name corrections**, in the `config.toml` tab — which feed spelling maps to which
-  stored name. This one is plain data you own: the app adds to it every time you rename an
-  employer in the jobs list.
+  stored name. This one is plain data you own, so it's **editable row by row**: type a pair and
+  **Add**, or **Remove** one you no longer want. The app also adds to it every time you rename
+  an employer in the jobs list. A correction governs what *arrives*, so removing one leaves the
+  jobs you already have under the name they were given and lets new postings come in under the
+  feed's own spelling again — the page says that next to the button rather than leaving it to
+  be discovered. Re-pointing a spelling that already maps somewhere else is refused rather than
+  silently overwritten (it would regroup jobs under a different company); remove it and add it
+  again, which is now something you can do from here.
 - **Tidying up job descriptions** — the on/off switch for AI reformatting, with its model,
   effort and per-feature key folded away beneath it. Whether postings get cleaned up is an
   ordinary choice; which model does it isn't.

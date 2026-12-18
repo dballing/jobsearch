@@ -620,6 +620,12 @@ how the formatted version is displayed.
 
 ## Company name normalization (`[company_aliases]`)
 
+> Editable from the settings page (shared-settings tab → **Employer name corrections**): add a
+> pair, or remove one. The writer re-emits the whole table in its hand-maintained layout —
+> grouped by stored name, `=` and comments column-aligned — and refuses to write anything whose
+> parsed result isn't the old map plus or minus exactly that one entry.
+
+
 Optional. Feeds spell the same employer inconsistently (e.g. `Sirius XM` vs
 `Sirius XM Radio`). This table maps each variant spelling to the canonical name to
 store; the rewrite happens at ingest, so grouping, employer search, viability, and
@@ -683,6 +689,20 @@ The suffix is `.toml.DEFAULT` rather than `.toml` because `.gitignore` blanket-i
 ./ingest.sh --forkaggregators     # copy it to aggregators.toml — yours, gitignored
 ./ingest.sh --dropaggregators     # the reverse: delete an inline block, ride the shipped list
 ```
+
+> The settings page has the same fork behind a **Take my own copy** button, with the cost
+> stated before you pay it. Once forked, that card gains **Add board** and a per-board
+> **Remove** — **names only**. A name on its own already earns its keep: it badges the board's
+> postings, puts them in the **Masked** filter, orders the canonical ranking, and stops the
+> scorer reading the board as the hiring company. Extraction patterns are not editable there
+> and are not meant to be — reading each field twice (off the rendered page and off the
+> JSON-LD) is what turns a layout change into a question you get asked instead of a wrong value
+> nobody sees, and that only works while the patterns are maintained by someone who can see the
+> page change. Removing a board with patterns says how many go with it, since this page can't
+> put them back.
+>
+> An **unforked** install has nothing of its own to edit, so those controls aren't there —
+> which is why the fork button is.
 
 `aggregators.toml`, if it exists, **replaces** the shipped file — wholesale, not merged per
 board. That's deliberate: merging can't express a *deletion* (removing a board so its

@@ -111,7 +111,9 @@ Discussed: 2026-12-17.
 
 The settings page became editable on 2026-12-18 for every **catalogued scalar** — one save per
 tab, verified against the real loader, with a counted-and-priced confirmation for anything that
-moves a scoring hash. Four things it still sends you to a text editor for:
+moves a scoring hash — and, the same day, for the two open-ended collections that are plain
+data the user owns: `[company_aliases]` row by row, and (once forked) the `[[aggregators]]`
+board list by name. Four things it still sends you to a text editor for:
 
 - **`db_path` and `uploads_dir`** render but are refused by `app.UNEDITABLE_FIELDS`. They bind
   the open DB handle, its WAL files, the writer lock's identity (`lock_path_for` hashes the
@@ -129,8 +131,9 @@ moves a scoring hash. Four things it still sends you to a text editor for:
   scoped — two of the author's lenses scope both feeds to a schedule that is **disabled** in
   Apify, and two tasks are referenced by no lens. That cross-check belongs to a new producer,
   **not** `inert.py`, which must stay pure and I/O-free.
-- **`[labels]`** are read-only; an open-ended key→value map wants the same writer
-  `app.add_company_alias` already has, generalised rather than copied.
+- **`[labels]`** are read-only. The groundwork is now in place — `set_keys` handles quoted
+  keys (a label key has spaces in it), and `[company_aliases]` showed the shape a row-by-row
+  editor takes — so this is the small one of the four.
 - **Creating a search** is the one that makes the rest matter for a new user: two files
   (lens before manifest, per the `split_lenses` ordering rule), `SEARCH_ID_RE` validation, both
   candidates through one `verify_candidate`, and an offer to `ingest.seed_search` so a new

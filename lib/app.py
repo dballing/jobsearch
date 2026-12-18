@@ -34,7 +34,9 @@ import spend
 import fx_rates
 import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
-                    ConfigError, load_config, toml_basic_string, verify_candidate,
+                    ConfigError, add_aggregator_name, aggregator_pattern_count,
+                    aggregator_sources, fork_aggregators, load_config,
+                    remove_aggregator_name, toml_basic_string, verify_candidate,
                     write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
@@ -2841,6 +2843,130 @@ def save_settings():
                    message=_saved_message(len(plan), label, path.name))
 
 
+@app.post("/settings/alias")
+def settings_alias():
+    """Add or remove one employer name correction. JSON `{action, variant, canonical}`.
+
+    Separate from `/settings/save` rather than folded into it, because `[company_aliases]` is
+    an open-ended MAP: its keys are the user's own data, not a fixed vocabulary, so there is no
+    catalog entry to render a field from and no dirty-tracking to diff. It also has its own
+    writer — `add_company_alias` re-emits the whole block grouped and column-aligned, which is
+    the formatting a hand-maintained config has and which `set_keys` would flatten.
+    """
+    payload = request.get_json(silent=True) or {}
+    action = (payload.get("action") or "add").strip()
+    variant = (payload.get("variant") or "").strip()
+    if not variant:
+        return jsonify(error="invalid", message="The feed's spelling is required."), 400
+    if action == "remove":
+        removed, err = remove_company_alias(variant)
+        if err:
+            return jsonify(error="refused", message=err), 400
+        return jsonify(ok=True, changed=int(removed), message=(
+            f"Removed the correction for {variant!r}. Jobs already stored keep the corrected "
+            f"name; new postings will arrive under the feed's own spelling again."
+            if removed else f"{variant!r} wasn't in the list."))
+    canonical = (payload.get("canonical") or "").strip()
+    if not canonical:
+        return jsonify(error="invalid", message="The name to store it under is required."), 400
+    if normalize_org(variant) == normalize_org(canonical):
+        # Not pedantry: an alias from a name to itself is a no-op the ingest path would apply
+        # forever, and it is what a mis-click on a prefilled form produces.
+        return jsonify(error="invalid", message=(
+            "Those two names are already the same as far as the app is concerned.")), 400
+    added, err = add_company_alias(variant, canonical)
+    if err:
+        return jsonify(error="refused", message=err), 409
+    return jsonify(ok=True, changed=int(added), message=(
+        f"Feed postings for {variant!r} will be stored as {canonical!r} from the next ingest. "
+        f"Jobs already stored keep the name they have."
+        if added else f"{variant!r} is already stored as {canonical!r}."))
+
+
+@app.post("/settings/aggregators/fork")
+def settings_fork_aggregators():
+    """Take ownership of the job-board list — the UI form of `./ingest.sh --forkaggregators`.
+
+    Exposed because the name editor below is forked-installs-only, and without this the only
+    way to reach it would be a command line. `config.fork_aggregators` is verify-before-write
+    and refuses when an inline block merely mirrors what we ship, so the route is a thin
+    wrapper over a migrator that already has opinions.
+    """
+    cfg = current_config()
+    changed, msg = fork_aggregators(cfg.aliases_path)
+    if not changed:
+        return jsonify(error="refused", message=msg), 400
+    return jsonify(ok=True, changed=1, message=msg)
+
+
+@app.post("/settings/aggregators")
+def settings_aggregators():
+    """Add or remove a job board BY NAME in a forked `aggregators.toml`.
+
+    Names only, and only when forked. Both halves are the recorded decision, not an omission:
+
+    * **Extraction patterns stay upstream's.** Reading each field twice — once off the
+      rendered page, once off the JSON-LD — is what turns a layout change into a question the
+      user is asked instead of a wrong value nobody sees, and that only works if the patterns
+      are maintained by whoever can see the page change. A board with no patterns is still
+      worth having: the name alone drives the masked badge, the Masked filter, the canonical
+      ranking, and keeps the scorer from reading the board as the employer.
+    * **Only a forked install has anything of its own to edit.** A user's file replaces the
+      shipped list wholesale (see `config.load_aggregators`), so editing the shipped one is
+      not a thing that exists — you fork first, and then upstream additions stop reaching you,
+      which is the cost the fork button states before you pay it.
+
+    Adding a name is NOT gated on a re-score, deliberately and for the same reason the list is
+    not in `scoring_hash_for_config`: hashing it would mark every stored job stale to add one
+    name, and it can only change the verdict for a job that is flagged for re-scoring anyway.
+    """
+    payload = request.get_json(silent=True) or {}
+    action = (payload.get("action") or "add").strip()
+    name = (payload.get("name") or "").strip()
+    if not name:
+        return jsonify(error="invalid", message="A board name is required."), 400
+
+    cfg = current_config()
+    local, _shipped = aggregator_sources(cfg.aliases_path.parent)
+    if cfg.aggregators_path != local:
+        return jsonify(error="unforked", message=(
+            "This list ships with the app and updates when you pull. Take your own copy first "
+            "if you need to change it — after that, boards added upstream won't reach you.")), 409
+    try:
+        original = local.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {local.name}: {e}"), 500
+
+    if action == "remove":
+        patterns = aggregator_pattern_count(original, name)
+        candidate, err = remove_aggregator_name(original, name)
+    else:
+        patterns = 0
+        candidate, err = add_aggregator_name(original, name)
+    if err:
+        return jsonify(error="refused", message=err), 400
+
+    # Verified through the REAL loader, which is what threading candidates into
+    # parse_aggregator_file bought: a board list that no longer parses, or that lost a board
+    # nobody asked to lose, is refused with the file untouched. `{"aggregators"}` is the only
+    # snapshot key this is allowed to move — a stray that reached config.toml would be caught.
+    ok, why = verify_candidate(cfg.aliases_path, {local: candidate}, {"aggregators"})
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+    if err := write_config_atomically(local, candidate):
+        return jsonify(error="write", message=err), 500
+
+    if action == "remove":
+        extra = (f" Its {patterns} extraction rule{'' if patterns == 1 else 's'} went with it; "
+                 f"postings already unmasked keep the employer you recorded."
+                 if patterns else "")
+        return jsonify(ok=True, changed=1, message=(
+            f"Removed {name!r} from your board list.{extra}"))
+    return jsonify(ok=True, changed=1, message=(
+        f"Added {name!r}. Its postings will be badged as hiding the employer, and the scorer "
+        f"will stop reading it as the hiring company."))
+
+
 def _saved_message(n: int, label: str, filename: str) -> str:
     """What the save bar says afterwards. Names the FILE, because that is what changed and the
     page's whole organising idea is one tab per file."""
@@ -3448,13 +3574,15 @@ def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
     """Add `variant = canonical` to [company_aliases] in config.toml with an EOL
     "# Added YYYY-MM-DD via web app." comment, so future ingests normalize the variant.
 
-    Re-emits the whole [company_aliases] block in the hand-maintained style: entries
-    grouped by canonical (variants of one employer sit together), canonicals ordered
-    A->Z, the `=` column-aligned, and the EOL comments aligned into their own column too.
-    Every other line in the file (comments, prompts, the API key) is left untouched. Two
-    guards before writing: the result must parse as TOML, and its parsed aliases must
-    equal the old set plus exactly this one entry (so re-ordering/re-formatting can't drop
-    or mangle a row). Then writes atomically (temp + os.replace).
+    The formatting, the guards and the atomic write live in `_rewrite_alias_block`, shared
+    with `remove_company_alias`. What belongs HERE is the one thing adding has to decide that
+    removing doesn't: whether this variant is already spoken for.
+
+    The refusal when it maps somewhere else is deliberately not an overwrite. An alias is a
+    claim about an employer's identity that previous ingests have already acted on, and
+    silently re-pointing it would quietly regroup jobs under a different company — so it says
+    where the variant currently goes and leaves the decision to a human (who can now remove it
+    from the settings page and add it again, which is what made this refusal tolerable).
 
     Returns (added, error): (True, None) on success; (False, None) if an equivalent alias
     was already present (idempotent no-op); (False, msg) if it refused and wrote nothing
@@ -3472,14 +3600,70 @@ def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
             return False, (f"'{variant}' already maps to '{val}' in config.toml; "
                            "edit it there to change the target.")
 
-    new_key, new_val = toml_basic_string(variant), toml_basic_string(canonical)
     new_comment = f"# Added {datetime.now().strftime('%Y-%m-%d')} via web app."
+    new_row = (toml_basic_string(variant), toml_basic_string(canonical), new_comment)
+    return _rewrite_alias_block(
+        original, lambda rows: rows + [new_row],
+        expected={**old_aliases, variant: canonical},
+        create_with=new_row)
+
+
+def remove_company_alias(variant: str) -> tuple[bool, str | None]:
+    """Delete one `[company_aliases]` entry from config.toml. Returns (removed, error).
+
+    The counterpart that was missing: an alias could be created (as a side effect of renaming
+    an employer on a job) and then never got rid of, by any route, so a typo was permanent
+    short of hand-editing the file that holds the API key.
+
+    It removes the CORRECTION, not its effects. `company_rename` rewrote the stored `company`
+    on every matching job at the time, and those rows stay as they are — the alias is what
+    stops the feed's spelling coming back on the next ingest, so deleting it means new
+    postings arrive under the old name again while the ones you already have keep the new
+    one. The UI says that next to the button; it is not a thing to discover afterwards.
+    """
+    try:
+        original = _config_path.read_text(encoding="utf-8")
+    except OSError as e:
+        return False, f"could not read config.toml: {e}"
+    old_aliases = tomllib.loads(original).get("company_aliases", {})
+    match = next((k for k in old_aliases if str(k).strip() == variant.strip()), None)
+    if match is None:
+        return False, None                      # already gone — idempotent, like the adder
+    expected = {k: v for k, v in old_aliases.items() if k != match}
+    quoted = toml_basic_string(str(match))
+    return _rewrite_alias_block(
+        original,
+        lambda rows: [r for r in rows if r[0] != quoted and r[0] != str(match)],
+        expected=expected)
+
+
+def _rewrite_alias_block(original: str, mutate, *, expected: dict,
+                         create_with: "tuple[str, str, str] | None" = None
+                         ) -> tuple[bool, str | None]:
+    """Re-emit `[company_aliases]` with ``mutate`` applied to its rows, then write it.
+
+    Shared by the adder and the remover because the formatting is the hard part and a second
+    copy of it would drift: entries grouped by canonical (an employer's variants sit
+    together), canonicals A->Z, the `=` column-aligned, EOL comments aligned into their own
+    column. Every other line in the file — comments, prompts, the API key — is untouched.
+
+    Two guards before anything is written, and the second is the one that earns its keep: the
+    result must parse as TOML, and its parsed alias map must equal ``expected`` exactly, so a
+    re-format that dropped or mangled a row is refused rather than saved. Then temp +
+    os.replace.
+
+    ``create_with`` is the row to seed a brand-new table with when the file has none; without
+    it a missing table is simply nothing to do (which is the right answer for a removal).
+    """
     lines = original.splitlines(keepends=True)
     nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
     header_idx = next((i for i, ln in enumerate(lines) if ln.strip() == "[company_aliases]"), None)
 
-    if header_idx is None:  # no table yet — create one at EOF
-        block = f"{nl}[company_aliases]{nl}{new_key} = {new_val}  {new_comment}{nl}"
+    if header_idx is None:
+        if create_with is None:
+            return False, None
+        k, v, c = create_with
+        block = f"{nl}[company_aliases]{nl}{k} = {v}  {c}{nl}"
         new_text = original + ("" if not original or original.endswith("\n") else nl) + block
     else:
         end = next((i for i in range(header_idx + 1, len(lines))
@@ -3488,32 +3672,38 @@ def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
         matched = {i: (m["key"], m["val"], m["comment"])
                    for i, ln in enumerate(body) if (m := _ALIAS_LINE_RE.match(ln))}
         pos = sorted(matched)
-        # All aliases (existing + the new one) grouped by canonical then variant — both
-        # case-insensitive — so an employer's variants sit together and canonicals go A->Z.
-        # Sorting the quoted text is fine: the leading quote is constant across entries.
-        rows = list(matched.values()) + [(new_key, new_val, new_comment)]
-        rows.sort(key=lambda e: (e[1].lower(), e[0].lower()))
-        width = max(len(k) for k, _, _ in rows)
-        prefixes = [f"{k}{' ' * (width - len(k))} = {v}" for k, v, _ in rows]
-        comment_col = max(len(p) for p in prefixes) + 2  # aligned comment column
-        emitted = [
-            (p + (" " * (comment_col - len(p)) + c if c else "")) + nl
-            for p, (_, _, c) in zip(prefixes, rows)
-        ]
-        # Preserve any non-entry lines (blank/standalone-comment) around the block; only
-        # the alias rows are re-ordered.
-        preamble  = body[:pos[0]] if pos else []
-        between   = [body[j] for j in range(pos[0] + 1, pos[-1]) if j not in matched] if pos else []
-        trailing  = body[pos[-1] + 1:] if pos else body
-        new_body  = preamble + emitted + between + trailing
-        new_text = "".join(lines[:header_idx + 1] + new_body + lines[end:])
+        rows = mutate([matched[i] for i in pos])
+        if not rows:
+            # The last entry went: drop the header too rather than leaving an empty table.
+            # An empty `[company_aliases]` is valid and harmless, but it reads as "there is
+            # something here" on a page whose whole job is saying what is configured.
+            new_body: list[str] = [ln for i, ln in enumerate(body) if i not in matched]
+            while new_body and not new_body[0].strip():
+                new_body.pop(0)
+            new_text = "".join(lines[:header_idx] + new_body + lines[end:])
+        else:
+            # Sorting the quoted text is fine: the leading quote is constant across entries.
+            rows = sorted(rows, key=lambda e: (e[1].lower(), e[0].lower()))
+            width = max(len(k) for k, _, _ in rows)
+            prefixes = [f"{k}{' ' * (width - len(k))} = {v}" for k, v, _ in rows]
+            comment_col = max(len(p) for p in prefixes) + 2  # aligned comment column
+            emitted = [
+                (p + (" " * (comment_col - len(p)) + c if c else "")) + nl
+                for p, (_, _, c) in zip(prefixes, rows)
+            ]
+            # Preserve any non-entry lines (blank/standalone-comment) around the block; only
+            # the alias rows are re-ordered.
+            preamble  = body[:pos[0]] if pos else []
+            between   = [body[j] for j in range(pos[0] + 1, pos[-1]) if j not in matched] if pos else []
+            trailing  = body[pos[-1] + 1:] if pos else body
+            new_body  = preamble + emitted + between + trailing
+            new_text = "".join(lines[:header_idx + 1] + new_body + lines[end:])
 
     try:
         parsed = tomllib.loads(new_text)  # never write something that won't parse back
     except tomllib.TOMLDecodeError as e:
         return False, f"refused: edit would not parse as TOML ({e})"
-    # Semantic guard: the alias set must be exactly what it was plus this one entry.
-    if parsed.get("company_aliases", {}) != {**old_aliases, variant: canonical}:
+    if parsed.get("company_aliases", {}) != expected:
         return False, "refused: re-format would have changed existing aliases"
     tmp = _config_path.with_name(_config_path.name + ".tmp")
     try:

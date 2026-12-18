@@ -368,20 +368,49 @@
         <p class="small text-muted">
           Job sites spell the same employer several ways. These pairs fold the variants into one
           name, so a company's jobs group together instead of scattering. The app adds entries
-          here itself when you rename an employer in the jobs list.
+          here itself when you rename an employer in the jobs list; you can also add and remove
+          them directly.
         </p>
-        {% if aliases %}
-        <table class="table table-sm mb-0">
-          <thead><tr><th>Shows up in feed as</th><th>Stored locally in database as</th></tr></thead>
+        {# Not a catalogued field and not part of the tab's save, because this is an open-ended
+           MAP — its keys are employer names, not a fixed vocabulary, so there is nothing to
+           render a form field from and nothing to dirty-track. Each row acts on its own, like
+           the alias the jobs list writes. #}
+        <table class="table table-sm align-middle mb-2">
+          <thead><tr><th>Shows up in feed as</th><th>Stored locally in database as</th><th></th></tr></thead>
           <tbody>
             {% for variant, canonical_name in aliases | dictsort(by='value') %}
-            <tr><td class="small">{{ variant }}</td><td class="small fw-semibold">{{ canonical_name }}</td></tr>
+            <tr>
+              <td class="small">{{ variant }}</td>
+              <td class="small fw-semibold">{{ canonical_name }}</td>
+              <td class="text-end" style="width:1%">
+                <button class="btn btn-sm btn-outline-danger py-0" type="button"
+                        onclick="removeAlias(this, {{ variant | tojson }}, {{ canonical_name | tojson }})"
+                        title="Remove this correction">Remove</button>
+              </td>
+            </tr>
             {% endfor %}
+            <tr>
+              <td><input type="text" class="form-control form-control-sm" data-alias-variant
+                         placeholder="e.g. Amazon Web Services (AWS)"></td>
+              <td><input type="text" class="form-control form-control-sm" data-alias-canonical
+                         placeholder="e.g. Amazon"></td>
+              <td class="text-end" style="width:1%">
+                <button class="btn btn-sm btn-primary py-0" type="button"
+                        onclick="addAlias(this)">Add</button>
+              </td>
+            </tr>
           </tbody>
         </table>
-        {% else %}
-        <p class="small text-muted mb-0">None yet.</p>
-        {% endif %}
+        {# The limit of what a correction is, stated where the button is rather than left to be
+           discovered: it governs what ARRIVES, so removing one doesn't rename the jobs you
+           already have — those were rewritten at the time, and the alias is only what stops
+           the feed's spelling coming back. #}
+        <p class="small text-muted mb-0">
+          A correction applies to postings as they arrive. Removing one leaves the jobs you
+          already have under the name they were given; new postings come in under the feed's own
+          spelling again.
+        </p>
+        <div class="small mt-2 d-none" data-alias-status></div>
       </div>
     </div>
 
@@ -409,11 +438,16 @@
           marks its postings so you can see which ones still need the real employer filled in —
           and stops the AI from mistaking the board for the hiring company.
         </p>
-        {# Shipped data, not a setting to tune — which is why it is folded away and why the
-           blurb points upstream rather than at this page. Recognising a board and writing the
-           search expressions that read its pages is a job for whoever maintains the app: the
-           list travels in config.toml.example precisely so everyone gets a working rule
-           instead of each person re-deriving a regex from a page they have to find first. #}
+        {# The EXTRACTION PATTERNS are shipped data, not a setting to tune — which is why they
+           are folded away and why the blurb points upstream. Recognising a board and writing
+           the search expressions that read its pages is a job for whoever maintains the app;
+           the list travels in aggregators.toml.DEFAULT precisely so everyone gets a working
+           rule instead of each person re-deriving a regex from a page they have to find first.
+
+           A board's NAME is a different matter once you've forked, which is the case this
+           section grew for: a fork replaces the shipped list wholesale, so upstream can no
+           longer reach you, and "you forked and now can't edit the thing you forked" would be
+           a dead end. Names only — add one, remove one. #}
         {% if aggregators_forked %}
         <p class="small text-muted">
           This list is <strong>yours</strong> — it comes from
@@ -422,6 +456,22 @@
           won't reach you until you merge them in; delete that file to go back to the
           shipped one.
         </p>
+        <div class="row g-2 align-items-center mb-2" style="max-width:34rem">
+          <div class="col">
+            <input type="text" class="form-control form-control-sm" data-board-name
+                   placeholder="Add a board by name — e.g. TalentHop">
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-sm btn-primary" type="button"
+                    onclick="addBoard(this)">Add board</button>
+          </div>
+        </div>
+        <p class="small text-muted">
+          A name on its own is worth having: it badges the board's postings as hiding the
+          employer, puts them in the <strong>Masked</strong> filter, and stops the AI reading
+          the board as the hiring company. Reading the real employer off its pages needs search
+          expressions, which stay with the app — pass the board along so everyone gets them.
+        </p>
         {% else %}
         <p class="small text-muted">
           This list ships with the app{% if aggregators_file %} (<span class="font-monospace">{{ aggregators_file }}</span>){% endif %}
@@ -429,7 +479,15 @@
           so it can be added for everyone — writing the search expressions below is a job for
           whoever maintains the app, not something you should have to do.
         </p>
+        <p class="small text-muted">
+          To add or remove a board yourself you have to take your own copy of the list first.
+          After that it's <em>yours</em>: boards added upstream stop reaching you, and you'd
+          merge them in by hand.
+          <button class="btn btn-sm btn-outline-secondary ms-1 py-0" type="button"
+                  onclick="forkBoards(this)">Take my own copy</button>
+        </p>
         {% endif %}
+        <div class="small mb-2 d-none" data-board-status></div>
         {% if aggregators %}
         <details>
           <summary class="small text-muted" style="cursor:pointer">
@@ -455,6 +513,11 @@
             <span class="badge bg-body-tertiary border text-body-secondary fw-normal">
               employer typed in by hand
             </span>
+            {% endif %}
+            {% if aggregators_forked %}
+            <button class="btn btn-sm btn-outline-danger py-0 ms-auto" type="button"
+                    onclick="removeBoard(this, {{ a.name | tojson }}, {{ (a.extracts | length) }})"
+                    title="Remove this board from your list">Remove</button>
             {% endif %}
           </div>
           {% if a.extracts %}
@@ -859,6 +922,126 @@ async function saveSettings(btn) {
     btn.disabled = false;
     status.className = 'small ms-auto text-danger';
     status.textContent = 'Could not reach the server — nothing was saved.';
+  }
+}
+
+// ── Employer corrections and the forked board list ────────────────────────────────────
+// These two sit outside the per-tab save, because both are open-ended lists rather than
+// catalogued fields: there is no form control to dirty-track, and each row is its own
+// decision. Each action posts once and reloads, so the table it rebuilds is the server's.
+
+function showNote(sel, scope, text, ok) {
+  const el = (scope || document).querySelector(sel);
+  if (!el) return;
+  el.className = 'small mt-2 ' + (ok ? 'text-success' : 'text-danger');
+  el.textContent = text;
+}
+
+async function postJSON(url, body) {
+  const resp = await fetch(url, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  return [resp, await resp.json()];
+}
+
+// Reload rather than splicing the row in: the table is grouped by stored name and sorted by
+// the server's own writer, so the position a new entry lands in is the server's answer, not
+// something the page can guess.
+function reloadSoon() { leavingDeliberately = true; setTimeout(() => location.reload(), 700); }
+
+async function addAlias(btn) {
+  const card = btn.closest('.card-body');
+  const variant = card.querySelector('[data-alias-variant]').value.trim();
+  const canonical = card.querySelector('[data-alias-canonical]').value.trim();
+  if (!variant || !canonical) {
+    showNote('[data-alias-status]', card, 'Both names are needed.', false);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/alias',
+      {action: 'add', variant, canonical});
+    showNote('[data-alias-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok && data.changed) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-alias-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+async function removeAlias(btn, variant, canonical) {
+  // Says what survives, because that is the part that surprises people: the jobs keep the
+  // corrected name, only new arrivals change.
+  if (!confirm(`Stop correcting "${variant}" to "${canonical}"?\n\n`
+             + `Jobs you already have keep "${canonical}". New postings will arrive as `
+             + `"${variant}" again.`)) return;
+  const card = btn.closest('.card-body');
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/alias', {action: 'remove', variant});
+    showNote('[data-alias-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-alias-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+async function forkBoards(btn) {
+  if (!confirm('Take your own copy of the job-board list?\n\n'
+             + 'After this, yours IS the whole list: boards added to the app upstream will '
+             + 'no longer reach you, and you would merge them in by hand. Deleting '
+             + 'aggregators.toml goes back to the shipped list.')) return;
+  const card = btn.closest('.card-body');
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/aggregators/fork', {});
+    showNote('[data-board-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-board-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+async function addBoard(btn) {
+  const card = btn.closest('.card-body');
+  const input = card.querySelector('[data-board-name]');
+  const name = input.value.trim();
+  if (!name) { showNote('[data-board-status]', card, 'A name is needed.', false); return; }
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/aggregators', {action: 'add', name});
+    showNote('[data-board-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-board-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+async function removeBoard(btn, name, patterns) {
+  // The pattern count is the difference between discarding a name and discarding work: a
+  // board with extraction rules can't be put back from this page.
+  const lost = patterns
+    ? `\n\nIt carries ${patterns} extraction rule${patterns === 1 ? '' : 's'} for reading the `
+      + `real employer off its pages. Those go too, and this page can't put them back — `
+      + `you would restore them from aggregators.toml.DEFAULT.`
+    : '';
+  if (!confirm(`Remove "${name}" from your board list?\n\n`
+             + `Its postings will stop being badged as hiding the employer and the AI will `
+             + `read "${name}" as the hiring company again. Employers you already filled in `
+             + `by hand are kept.${lost}`)) return;
+  const card = btn.closest('.card-body');
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/aggregators', {action: 'remove', name});
+    showNote('[data-board-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) reloadSoon(); else btn.disabled = false;
+  } catch (e) {
+    showNote('[data-board-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
   }
 }
 
