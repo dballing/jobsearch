@@ -46,13 +46,35 @@
 # up there. REQUIRED; there is no default.
 # username = "yourname"
 
-# Database file — where every job, note and attachment record is stored. Changing this
-# needs the app restarted; it is holding the current file open. Relative paths resolve
-# from wherever the app was started, so an absolute path is usually what you want.
+# ─────────────────────────────────────────────────────────────────────────────────────
+# DO NOT CHANGE THE NEXT TWO VALUES IN THIS FILE.
+#
+# Every other default here can be retuned freely — it arrives on a `git pull` and the
+# next run behaves slightly differently. These two name WHERE THE DATA IS, and an
+# install that never set them keeps no record of the old value: absence means "whatever
+# this file says". So editing either re-points every such install on the next pull, to a
+# path that almost certainly does not exist, where the app creates a brand-new empty
+# database. It then starts, serves every page, and shows no jobs — while every status,
+# note, score and attachment sits at the old path with nothing pointing at it. No click,
+# no prompt, and the restart banner cannot fire, because from the config's point of view
+# nothing was edited.
+#
+# Changing YOUR OWN path in config.toml is fine and expected — the settings page will
+# move the data for you. It is this file, the one everybody inherits, that must hold
+# still. `tests/test_shipped_defaults.py` fails the suite if either moves, and says what
+# a real migration would owe.
+# ─────────────────────────────────────────────────────────────────────────────────────
+
+# Database file — where every job, note and attachment record is stored. Set this in your
+# own config.toml to put it elsewhere; the settings page has a button that moves the file
+# and re-points the app in one step. Relative paths resolve from wherever the app was
+# started — every .sh wrapper cd's to the repo root first, so the default is stable, but
+# an absolute path is the defensive choice if you ever run the modules directly.
 db_path = "jobs.db"
 
-# Attachments folder — where files you attach to a job are saved. Changing this needs
-# the app restarted. Back it up alongside the database; the two belong together.
+# Attachments folder — where files you attach to a job are saved. Same again: override it
+# in your own config.toml, and use the settings page's button to bring the files along.
+# Back it up alongside the database; the two belong together.
 uploads_dir = "uploads"
 
 # Give up on silent applications — when on, an application with no reply after

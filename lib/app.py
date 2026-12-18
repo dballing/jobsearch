@@ -2908,7 +2908,11 @@ def relocate_preview():
             "declared": attr in (current_config().raw_canonical.get("basics") or {}),
             "default_to": shipped_default,
             "default_same_file": bool(shipped_default) and (
-                os.path.realpath(shipped_default) == os.path.realpath(current))}
+                os.path.realpath(shipped_default) == os.path.realpath(current)),
+            # Whether the path being asked about IS the shipped default, so the dialog can say
+            # the setting will be removed rather than written BEFORE the click, not after.
+            "to_is_default": bool(shipped_default) and (
+                os.path.realpath(target) == os.path.realpath(shipped_default))}
     if attr == "db_path":
         info["sidecars"] = [p.name for p in relocate.sidecar_paths(current)]
     else:
@@ -3030,7 +3034,17 @@ def relocate_pinned():
     except OSError as e:
         return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
     nl = "\r\n" if "\r\n" in original else "\n"
-    candidate = config_set_keys(original, {stanza_key: encode_toml_value(target)}, nl)
+    # Landing ON the shipped default is expressed by ABSENCE, not by writing the default's own
+    # value. Otherwise "move my database to jobs.db" ends with `db_path = "jobs.db"` in the
+    # file: the right bytes in the right place, but the key still reads as *set* on the
+    # settings page and stops following any later change to the shipped value — which is the
+    # difference between arriving at the default and resetting to it. Covers both routes in,
+    # since `fresh` lands on a path the same way `move` does.
+    shipped_default = shipped_pinned_default(cfg, attr)
+    lands_on_default = bool(shipped_default) and (
+        os.path.realpath(target) == os.path.realpath(shipped_default))
+    change = None if lands_on_default else encode_toml_value(target)
+    candidate = config_set_keys(original, {stanza_key: change}, nl)
     ok, why = verify_candidate(canonical, {canonical: candidate}, {f"shared.{stanza_key[1]}"})
     if not ok:
         return jsonify(error="refused", message=why), 400
@@ -3090,7 +3104,10 @@ def relocate_pinned():
         if lock is not None:
             lock.close()
 
-    _repoint_pinned(attr, target)
+    # The EFFECTIVE value, which after a delete is the shipped spelling rather than whatever
+    # was typed — `_compute_drift` compares it as a string, so re-pointing to the typed form
+    # would leave a restart banner up over a path that is exactly where the app is looking.
+    _repoint_pinned(attr, shipped_default if lands_on_default else target)
     if attr == "db_path":
         # The same thing a restart would do, now that DB_PATH is the new file: ensure_schema
         # then _migrate. Required for `fresh` (ingest.SCHEMA is only the base — `_migrate`
@@ -3098,8 +3115,13 @@ def relocate_pinned():
         # database the app opens happily and then 500s on the first job list) and harmless
         # for `move`, where the migrations are idempotent and already applied.
         _init_db()
+    default_note = ("" if not lands_on_default else
+                    f" That is the shipped default, so the setting was removed from "
+                    f"{canonical.name} rather than written — it now reads as \"default\" "
+                    f"and follows {DEFAULTS_SHIPPED}.")
     return jsonify(ok=True, changed=1, message=(
-        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"))
+        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"
+        f"{default_note}"))
 
 
 @app.post("/settings/alias")

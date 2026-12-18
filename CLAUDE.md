@@ -334,6 +334,33 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     a cron ingest reads a config pointing at a database that isn't there yet. If the config
     write then fails, the message says the data moved and names the key to set by hand — a bare
     "write failed" would leave someone with a database they can't find.
+  * **`db_path` and `uploads_dir` in `config.toml.DEFAULT` MUST NEVER CHANGE.** Every other
+    shipped default can be retuned — it arrives on a pull and the next run behaves slightly
+    differently. These two name WHERE THE DATA IS, and an install that never set them keeps no
+    record of the old value: absence means "whatever the shipped file says". So editing either
+    re-points every such install on the next `git pull`, onto a path that almost certainly
+    doesn't exist, where `ensure_schema` creates a brand-new empty database — the app then
+    starts, serves every page and shows no jobs, while every status, note, score and
+    attachment sits at the old path with nothing pointing at it. The restart banner cannot
+    fire, because from the config's point of view nothing was edited. A test is a COMPLETE
+    gate here (the value can change in exactly one place), so
+    `test_the_paths_that_name_where_the_data_lives_never_change` pins both, drift-locked
+    against `_PINNED_CONFIG_FIELDS`/`UNEDITABLE_FIELDS` so a third pinned path forces the same
+    decision. If one ever genuinely must move, the test is not the obstacle — the migration
+    is: a startup check that notices the OLD path still holds a database while the new one is
+    absent or newly-empty, and either adopts it or refuses to start naming both paths. Note
+    the asymmetry with everything else in this section: making "reset to the default" easy
+    *grows* the population riding the undeclared value, so the two decisions are linked.
+  * **Landing ON the shipped default is expressed by ABSENCE, not by writing the default's own
+    value.** `relocate_pinned` deletes the key when `realpath(target) == realpath(shipped)`,
+    for both `move` and `fresh`. Writing `db_path = "jobs.db"` would put the right bytes in
+    the right place and still leave the key reading as *set* on the settings page and no
+    longer following the shipped value — which is the difference between arriving at the
+    default and resetting to it, and "move my DB back to jobs.db" means the second. The
+    re-point then uses the EFFECTIVE value (the shipped spelling), not what was typed, or
+    `_compute_drift`'s string compare leaves a restart banner up over a path that is exactly
+    where the app is looking. `to_is_default` is in the preview so the dialog says this before
+    the click, not in the result.
   * **"Use the default" is a THIRD mode, and deliberately not the ordinary Reset button.**
     Every catalogued field gets "reset to the shipped default" = delete the line; for these
     two that is only SOMETIMES a no-op, and the difference is invisible on the page. If the

@@ -356,6 +356,13 @@ What it does for you:
   nothing is tracking stays put), refusing up front if any name already exists at the
   destination. *Start fresh* says how many records will point at files that are no longer
   there, and where the files remain.
+Whichever route you take, **landing on the shipped default removes the setting rather than
+writing it** — move your database to `jobs.db`, or stand a fresh one up there, and `db_path`
+disappears from `config.toml` and the field goes back to reading *default*. Writing
+`db_path = "jobs.db"` would put the file in the right place and still leave the key pinned to
+today's value; "move it back to the default" means the other thing. The dialog says so before
+you click.
+
 - **Use the default** — a third option, offered only when the key is actually in your file.
   Every other setting gets a plain *Reset to the shipped default*; these two can't, because
   clearing one is only **sometimes** a no-op and the difference doesn't show on the page. If

@@ -168,6 +168,48 @@ def test_the_shipped_file_declares_no_collections():
     assert "company_aliases" not in shipped and "searches" not in shipped
 
 
+# ── the two defaults that must never move ─────────────────────────────────────
+
+# Most shipped defaults can be retuned freely: a changed `fuzzy_desc_threshold` arrives on a
+# pull and the next ingest matches slightly differently. These two cannot, and the asymmetry
+# is the whole point of this test. `db_path` and `uploads_dir` name WHERE THE DATA IS, and an
+# install that never set them has no record of the old value — absence means "whatever the
+# shipped file says". So changing either here re-points every such install on the next
+# `git pull`, to a path that almost certainly does not exist, where `ensure_schema` creates a
+# brand-new empty database. The app then starts, serves 200, and shows no jobs: every status,
+# note, score and attachment is still on disk at the old path with nothing pointing at it and
+# nothing saying so. No click, no prompt, no banner — the restart banner cannot fire, because
+# from the config's point of view nothing was edited.
+#
+# This is a repo-only hazard, which is what makes a test a complete gate: the value can change
+# in exactly one place and this is it.
+#
+# If you ever genuinely must move one, the test is not the obstacle — the migration is. You
+# owe: a startup check that notices the OLD path still holds a database while the new one is
+# absent (or newly created and empty), and either adopts it or refuses to start with a message
+# naming both paths. Write that first, then change this.
+
+_IMMOVABLE_DEFAULTS = {"db_path": "jobs.db", "uploads_dir": "uploads"}
+
+
+@pytest.mark.parametrize("key,expected", sorted(_IMMOVABLE_DEFAULTS.items()))
+def test_the_paths_that_name_where_the_data_lives_never_change(key, expected):
+    assert load_shipped_defaults(_REPO)["basics"][key] == expected, (
+        f"{key} changed in {cfg.DEFAULTS_SHIPPED}. Every install that never set it will "
+        f"follow this on the next pull and land on an empty database. Read the comment above "
+        f"this test before changing it.")
+
+
+def test_both_immovable_defaults_are_the_pinned_fields_the_app_protects():
+    """The list above is the same two fields `app._PINNED_CONFIG_FIELDS` refuses to hot-reload
+    and `UNEDITABLE_FIELDS` refuses to save — not a coincidence, the same reason. Drift-locked
+    so a third pinned path can't be added without someone deciding whether it is immovable
+    too."""
+    import app
+    assert set(_IMMOVABLE_DEFAULTS) == set(app._PINNED_CONFIG_FIELDS)
+    assert {f.split(".", 1)[1] for f in app.UNEDITABLE_FIELDS} == set(_IMMOVABLE_DEFAULTS)
+
+
 def test_the_shipped_file_carries_no_credentials():
     """It is tracked, so a real token in it would be committed. The three credential keys are
     deliberately commented-out placeholders."""

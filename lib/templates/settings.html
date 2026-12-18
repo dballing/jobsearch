@@ -1276,6 +1276,15 @@ async function relocateCheck() {
     moveWhat += ` (${info.already_missing} record(s) already point at missing files; moving `
               + `changes nothing about those.)`;
   }
+  // Said before the click rather than in the result: landing on the shipped default removes
+  // the setting instead of writing it, which is the difference between arriving at the
+  // default and resetting to it — and it changes what the page will say about the field.
+  if (info.to_is_default) {
+    const extra = ` That path is the shipped default, so the setting will be REMOVED from your `
+                + `config rather than written — the field goes back to reading "default".`;
+    moveWhat += extra;
+    freshWhat += extra;
+  }
   relocEl('[data-relocate-move-what]').textContent = moveWhat;
   relocEl('[data-relocate-fresh-what]').textContent = freshWhat;
   relocEl('[data-relocate-options]').classList.remove('d-none');
