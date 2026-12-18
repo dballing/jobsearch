@@ -544,6 +544,13 @@ class Resolved:
     # doesn't know.
     inert: object | None = None
 
+    # Advice about the value that IS in effect — it works, but we'd counsel against it. A
+    # different axis again from `inert` ("configured but does nothing"): an inert setting is
+    # idle, this one is running and doing its job less well than it could. Supplied by the
+    # caller for the same reason as the two above — judging a model needs the pricing table,
+    # which this module deliberately cannot read.
+    advice: str | None = None
+
     @property
     def is_dormant(self) -> bool:
         """Inert, and a value the user didn't choose — shipped or inherited. Informational:
@@ -595,7 +602,8 @@ def label_for(dotted: str) -> str:
 
 def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
                   inherited: "dict[str, tuple[object, str]] | None" = None,
-                  inert: "dict[str, str] | None" = None) -> Resolved:
+                  inert: "dict[str, str] | None" = None,
+                  advice: "dict[str, str] | None" = None) -> Resolved:
     """Pair a field with the value ``raw`` gives it, falling back to the shipped default.
 
     Falling back here rather than in the template is what lets the page say "180 days
@@ -623,17 +631,22 @@ def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
         else:
             shown = inherited_value
     entry_inert = (inert or {}).get(f.dotted)
+    entry_advice = (advice or {}).get(f.dotted)
     if f.kind == "secret":
         # Never carry the plaintext past this point: `raw` is what a template reaches for
         # when it wants a checkbox state or a list, and a secret has no such use. An inherited
         # credential is masked exactly like an owned one — the reveal endpoint is the only way
         # to the plaintext either way.
-        return Resolved(f, None, is_set, mask_secret(shown), has_default, source, entry_inert)
-    return Resolved(f, shown, is_set, _as_display(shown), has_default, source, entry_inert)
+        return Resolved(f, None, is_set, mask_secret(shown), has_default, source,
+                        entry_inert, entry_advice)
+    return Resolved(f, shown, is_set, _as_display(shown), has_default, source,
+                    entry_inert, entry_advice)
 
 
 def resolve_section(section: Section, raw: dict, defaults: dict | None = None,
                     inherited: "dict[str, tuple[object, str]] | None" = None,
-                    inert: "dict[str, str] | None" = None) -> tuple[Resolved, ...]:
+                    inert: "dict[str, str] | None" = None,
+                    advice: "dict[str, str] | None" = None) -> tuple[Resolved, ...]:
     """Every field of a section, resolved against one raw config dict."""
-    return tuple(resolve_field(f, raw, defaults, inherited, inert) for f in section.fields())
+    return tuple(resolve_field(f, raw, defaults, inherited, inert, advice)
+                 for f in section.fields())

@@ -2503,6 +2503,17 @@ def _inherited_labels(effective: dict, canonical_raw: dict, shipped: dict,
     return out
 
 
+def _lens_advice(effective: dict) -> dict:
+    """Per-field advice for one search, keyed by dotted path.
+
+    Separate from `inert.py` because this one needs the pricing table and that module is
+    deliberately pure. Only `[viability].model` has anything to say today; the dict shape is
+    what keeps adding the next one from touching the template.
+    """
+    advice = ai_config.scoring_model_advice(effective)
+    return {"viability.model": advice} if advice else {}
+
+
 def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
                         canonical_raw: dict | None = None,
                         shipped: dict | None = None,
@@ -2534,9 +2545,13 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
         # `own` decides what this FILE says (see the Search.own/.config split); the inherited
         # map is built from `.config`, the effective merge, because a lens's per-feature
         # override falls back to [ai] in the shared file — which `own` cannot see.
+        # Advice is keyed by dotted path like the inert rules, so a second one needs no new
+        # plumbing. It reads the EFFECTIVE config (the model may be inherited), while the
+        # fields themselves render from `own` — the same split everything else here observes.
         "sections": [(sec, settings_schema.resolve_section(
                           sec, own, lens_defaults, inherited,
-                          inert.search_settings(search.config or {}, own)))
+                          inert.search_settings(search.config or {}, own),
+                          _lens_advice(search.config or {})))
                      for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
         # Each feed paired with its inert keys, so the table marks them in place instead of
         # carrying a hand-written special case per rule — which is how the careersite version

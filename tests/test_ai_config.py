@@ -338,3 +338,76 @@ def test_inherited_settings_reports_none_when_the_parent_is_unset():
     got = ai_config.inherited_settings({"ai": {"model": "m"}})
     assert got["viability.api_key"][0] is None
     assert got["descriptions.api_key"][0] is None
+
+
+# ── scoring_model_advice ──────────────────────────────────────────────────────
+# An OPINION about [viability].model, deliberately not a shipped default: a default would
+# populate the key in every search and break the [ai].model cascade (see the function's own
+# docstring), so this is how the recommendation reaches someone without taking the choice.
+
+def _cfg(ai_model="claude-haiku-5-5", v_model=None):
+    v = {"prompt": "p"} | ({"model": v_model} if v_model else {})
+    return {"ai": {"model": ai_model}, "viability": v}
+
+
+def test_advice_fires_when_scoring_inherits_the_bulk_tidying_model():
+    advice = ai_config.scoring_model_advice(_cfg())
+    assert advice and "does not recommend anything below" in advice
+    assert "claude-haiku-5-5" in advice
+
+
+def test_the_inherited_case_says_where_the_value_came_from():
+    """"Set it here instead" is the actionable half — the reader is looking at a field that
+    shows a value no file of theirs contains."""
+    assert "inherited from [ai].model" in ai_config.scoring_model_advice(_cfg())
+
+
+def test_the_explicitly_set_case_does_not_claim_it_was_inherited():
+    advice = ai_config.scoring_model_advice(_cfg(v_model="claude-haiku-5-5"))
+    assert advice and "inherited" not in advice
+
+
+def test_advice_is_silent_at_or_above_the_floor():
+    assert ai_config.scoring_model_advice(_cfg(v_model="claude-sonnet-5-5")) is None
+    assert ai_config.scoring_model_advice(_cfg(v_model="claude-opus-5-5")) is None
+
+
+def test_advice_is_silent_when_a_capable_model_is_inherited():
+    """Someone who points [ai].model at a strong model has already answered this — and is
+    exactly the person a shipped default would have overridden."""
+    assert ai_config.scoring_model_advice(_cfg(ai_model="claude-opus-5-5")) is None
+
+
+def test_advice_is_silent_for_an_unpriced_model():
+    """require_priced_models already refuses that config loudly; a second complaint about the
+    same line is noise."""
+    assert ai_config.scoring_model_advice(_cfg(v_model="no-such-model-9")) is None
+
+
+def test_a_dated_snapshot_is_judged_as_its_base_model():
+    """A pinned build IS that model, so it must land on the same side of the floor."""
+    assert ai_config.scoring_model_advice(_cfg(v_model="claude-sonnet-5-5-20260101")) is None
+    assert ai_config.scoring_model_advice(_cfg(v_model="claude-haiku-5-5-20260101")) is not None
+
+
+def test_the_scoring_floor_is_priced_at_all():
+    """If the floor model fell out of the pricing table the comparison would short-circuit and
+    the advice would silently never fire again."""
+    assert ai_config.pricing_for(ai_config.RECOMMENDED_SCORING_FLOOR) is not None
+
+
+def test_the_scoring_floor_actually_separates_the_tiers():
+    """The cost of naming a floor instead of deriving one: a price change could invert the
+    comparison and the advice would quietly start meaning something else. This pins the
+    separation the constant is supposed to express — every Haiku below it, every Sonnet and
+    Opus at or above — so a repriced table fails here rather than in silence.
+    """
+    floor = ai_config.pricing_for(ai_config.RECOMMENDED_SCORING_FLOOR)["output"]
+    priced = {m: ai_config.pricing_for(m) for m in ai_config.model_pricing()}
+    for model, rates in priced.items():
+        if rates is None:
+            continue
+        if model.startswith("claude-haiku"):
+            assert rates["output"] < floor, f"{model} is no longer below the scoring floor"
+        elif model.startswith(("claude-sonnet", "claude-opus")):
+            assert rates["output"] >= floor, f"{model} fell below the scoring floor"

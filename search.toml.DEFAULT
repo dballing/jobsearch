@@ -79,8 +79,22 @@ location_use_description = true
 # location_prompt = """…"""
 #
 # Model and thinking effort for this search's ratings. Unset = inherits [ai].model /
-# [ai].effort from config.toml. Worth overriding toward a capable model: the rating is
-# a judgement call, not a classification.
+# [ai].effort from config.toml.
+#
+# THE AUTHOR DOES NOT RECOMMEND ANYTHING BELOW SONNET HERE. Rating a job against your
+# background is a judgement call, and it is the one AI call where model capability
+# visibly changes the answer — unlike description tidying, which is high-volume work
+# with no judgement in it and should run on the cheapest thing available. [ai].model is
+# tuned for the latter, so inheriting it means scoring on a bulk-text model.
+#
+# Deliberately NOT given a shipped value here, though, even though one would be easy to
+# pick. A default would populate this key in EVERY search, which silently breaks the
+# cascade: someone who sets [ai].model to their best model — exactly the person who has
+# already got this right — would keep getting the shipped value for the one call they
+# most wanted it on, while the settings page truthfully reported "default". It would
+# repoint location_model too, which chains off this key and is meant to stay cheap. So
+# the recommendation is stated, in the file and on the settings page, and the choice is
+# left where it belongs.
 # model  = "…"
 # effort = "…"
 #

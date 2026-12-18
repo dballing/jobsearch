@@ -38,6 +38,13 @@
         {{ r.inert.why }}{% if r.inert.gate %} — switch on
         <span class="fw-semibold">{{ r.inert.gate | field_label }}</span> to use it{% endif %}
       </div>{% endif %}
+      {% if r.advice %}
+      {# Advice, not a defect: the value is in effect and working. Distinguished from an inert
+         note (which means "idle") by wording and by the lightbulb — a warning triangle here
+         would read as "this is broken", which it isn't. #}
+      <div class="text-warning-emphasis mt-1">
+        <i class="bi bi-lightbulb"></i> {{ r.advice }}
+      </div>{% endif %}
       {% if f.doc_anchor %}
       <a href="https://github.com/dballing/jobsearch/blob/main/docs/configuration.md#{{ f.doc_anchor }}"
          target="_blank" rel="noopener" class="ms-1" title="Full reference for this setting">docs</a>

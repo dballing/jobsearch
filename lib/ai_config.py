@@ -484,6 +484,47 @@ def warn_effort_ignored(label: str, model: str, effort: str, explicit: bool) -> 
               file=sys.stderr)
 
 
+# The weakest model the author is willing to recommend for VIABILITY SCORING. Compared by
+# price rather than by name, so a model released later lands on the right side of it without
+# this list being maintained: as of writing everything Sonnet-and-above outputs at >= $10/Mtok
+# while the Haiku tier is 5-20x cheaper, and that gap is what the comparison reads.
+#
+# Named rather than derived ("the cheapest model" / "the bulk-tidying model") because those
+# both move: a new cheaper Haiku would quietly promote the old one to acceptable. The cost of
+# naming it is that a price change could invert the comparison, so
+# `test_the_scoring_floor_actually_separates_the_tiers` pins the separation it is supposed to
+# express — if Sonnet's price ever drops below the Haiku tier, the suite says so rather than
+# the advice silently inverting.
+RECOMMENDED_SCORING_FLOOR = "claude-sonnet-5-5"
+
+
+def scoring_model_advice(config: dict) -> "str | None":
+    """Advice about ``[viability].model``, or None when there is nothing to say.
+
+    This is an OPINION, and says so in the text, which is why it isn't a shipped default: a
+    default would populate ``[viability].model`` in every search and thereby break the
+    ``[ai].model`` cascade — someone who sets ``[ai].model`` to their best model, deliberately,
+    would silently keep getting the shipped one for the single call where capability matters
+    most, and the settings page would truthfully report "default" while hiding that. Advice
+    leaves the cascade intact and puts the recommendation where the choice is made.
+
+    Silent when the model is unpriced: the unpriced-model gate already refuses that config
+    loudly elsewhere, and a second complaint about the same line would just be noise.
+    """
+    model = resolve_ai_settings(config, "viability")[1]
+    floor = pricing_for(RECOMMENDED_SCORING_FLOOR)
+    here = pricing_for(model)
+    if not floor or not here or here["output"] >= floor["output"]:
+        return None
+    inherited = not (config.get("viability") or {}).get("model")
+    where = (" It is inherited from [ai].model, which is tuned for high-volume description "
+             "tidying; setting it here overrides scoring only.") if inherited else ""
+    return (f"Scoring is running on {model}. The author does not recommend anything below "
+            f"{base_model_id(RECOMMENDED_SCORING_FLOOR)} in this field — rating a job against "
+            f"your background is a judgement call, and it is the one AI call where model "
+            f"capability visibly changes the answer.{where}")
+
+
 def resolve_geo_model(config: dict, geo_uses_description: bool) -> str:
     """Return the model for the focused location sub-call (viability.assess_location_fit).
 

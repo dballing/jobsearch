@@ -376,6 +376,20 @@ above, and the wording depends on whose value it is:
   where there's a control to point at, which one to switch on: *"there is no location_prompt,
   so the location sub-call never runs — switch on Where you'll work to use it"*.
 
+One field carries a third kind of note, on a different axis again: **advice**, marked with a
+lightbulb. The value is set, in effect and working — we would simply counsel against it. Today
+there is exactly one, on a search's **Model used for scoring**: if it resolves to a model
+cheaper than Sonnet (usually by inheriting `[ai].model`, which is tuned for bulk description
+tidying) the page says so, because rating a job against your background is the one AI call
+where model capability visibly changes the answer.
+
+That is advice rather than a shipped default on purpose. A default would populate
+`[viability].model` in every search and silently break the cascade: someone who points
+`[ai].model` at their best model — the person who has already got this right — would keep
+getting the shipped value for the call they most wanted it on, while this page truthfully
+reported `default`. It would repoint `location_model` too, which chains off the same key and
+is meant to stay cheap.
+
 `ingest.sh` and `rescore_viability.sh` print the `inactive` ones at startup from the same
 rules, so the log and the page can't disagree. Dormant ones stay off the log: a cron job
 running six times a day restating the shipped defaults is a log nobody reads. Neither is ever

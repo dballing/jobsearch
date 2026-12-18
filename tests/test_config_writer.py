@@ -180,10 +180,31 @@ def test_a_comment_moves_above_when_the_new_value_is_a_block():
 # ── set_keys: insert, create, delete ──────────────────────────────────────────
 
 def test_a_new_key_joins_its_siblings_rather_than_landing_past_the_prompt():
+    """After the last SINGLE-LINE assignment. In a real lens file the last assignment in
+    [viability] is a 48-line prompt block, so "after the last" would drop a new key below a
+    wall of prose, nowhere near the short keys it belongs with."""
     out = set_keys(_LENS, {("viability", "auto_skip"): "true"})
     assert tomllib.loads(out)["viability"]["auto_skip"] is True
     lines = out.splitlines()
     assert lines.index("auto_skip = true") > lines.index("enabled = true")
+    assert lines.index("auto_skip = true") < lines.index("I am a program manager. My old "
+                                                         'config had model = "claude-haiku-4-5" in it.')
+
+
+def test_a_new_key_lands_after_the_last_short_key_not_after_a_block():
+    """The multi-line array and the prompt both come after `reject_domains` in the fixture;
+    a new key belongs with the scalars, not between a block and its neighbours."""
+    out = set_keys(_LENS, {("viability", "effort"): encode_toml_value("medium")})
+    lines = out.splitlines()
+    assert lines[lines.index('effort = "medium"') - 1] == 'reject_domains = ["join.com"]'
+
+
+def test_a_stanza_whose_only_assignment_is_a_block_still_accepts_a_new_key():
+    """The fallback. Nothing single-line to sit after, so the new key goes at the end rather
+    than nowhere — a silently dropped edit would be the worst outcome here."""
+    text = f'[viability]\nprompt  = {_Q3}\nonly a block\n{_Q3}\n'
+    out = set_keys(text, {("viability", "enabled"): "true"})
+    assert tomllib.loads(out)["viability"] == {"prompt": "only a block\n", "enabled": True}
 
 
 def test_inserting_does_not_disturb_the_users_commented_note():

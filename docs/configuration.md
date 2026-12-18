@@ -516,7 +516,11 @@ reject_companies = [
 ]
 ```
 
-> **Recommended: set `[viability].model` to a capable model such as `claude-sonnet-5`.**
+> **The author does not recommend anything below Sonnet for `[viability].model`.** The
+> settings page says so too, on the field itself, whenever the resolved model is cheaper than
+> that — and it is advice rather than a shipped default because a default would populate the
+> key in every search and break the `[ai].model` cascade for the people who had already set it
+> well (see [features → Settings page](features.md#settings-page)).
 > The global default (`[ai].model`) is `claude-haiku-5-5` on purpose — it's the cheapest model,
 > and the other AI feature (description reformatting) is high-volume, low-judgment work where
 > Haiku is the right call. Viability scoring is different, and it's worth spending a little more

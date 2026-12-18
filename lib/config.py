@@ -1499,9 +1499,19 @@ def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = 
             by_stanza.setdefault(stanza, []).append((key, encoded))
     for stanza, items in by_stanza.items():
         rendered = [_render_assignment(k, v, nl=nl) for k, v in items]
-        tail = [b for s, _k, _a, b in assignment_spans(lines) if s == stanza]
-        if tail:
-            at = max(tail)
+        here = [(a, b) for s, _k, a, b in assignment_spans(lines) if s == stanza]
+        # After the last SINGLE-LINE assignment, not simply the last one. In a real lens file
+        # the final assignment in [viability] is a 48-line prompt block, so "after the last"
+        # drops a new `effort = "medium"` below a wall of prose, nowhere near the short keys
+        # it belongs with. Falls back to the end of the stanza when every assignment is a
+        # block (or there are none but the header exists).
+        if short := [b for a, b in here if b - a == 1]:
+            at = max(short)
+        elif here:
+            at = max(b for _a, b in here)
+        else:
+            at = None
+        if at is not None:
             lines[at:at] = rendered
             continue
         header = next((i for i, l in enumerate(lines)

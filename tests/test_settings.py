@@ -1003,3 +1003,40 @@ def test_the_nudge_uses_the_pages_own_words_for_the_switch():
     they can see two rows up; the label is what that control is actually called."""
     assert ss.label_for("descriptions.use_ai_on_descriptions") == "Tidy up job descriptions"
     assert ss.label_for("not.catalogued") == "not.catalogued"
+
+
+# ── advice: the value works, we'd just counsel against it ─────────────────────
+
+def test_advice_rides_on_the_resolved_field():
+    """A third axis, orthogonal to set/default/inherited AND to inert. An inert setting is
+    idle; an advised one is running and doing its job less well than it could."""
+    r = ss.resolve_field(ss.field_for("viability.model"), {}, None, None, None,
+                         {"viability.model": "use something stronger"})
+    assert r.advice == "use something stronger"
+    assert r.inert is None and r.is_inactive is False
+
+
+def test_advice_is_absent_by_default():
+    assert ss.resolve_field(ss.field_for("viability.model"), {}).advice is None
+
+
+def test_a_lens_on_the_bulk_tidying_model_is_advised(tmp_path):
+    """End to end through app's own helper, so the page can't quietly stop asking."""
+    assert "does not recommend anything below" in app._lens_advice(
+        {"ai": {"model": "claude-haiku-5-5"}, "viability": {"prompt": "p"}})["viability.model"]
+
+
+def test_a_lens_on_a_capable_model_is_not_advised():
+    assert app._lens_advice(
+        {"ai": {"model": "claude-haiku-5-5"},
+         "viability": {"prompt": "p", "model": "claude-sonnet-5-5"}}) == {}
+
+
+def test_the_scoring_model_is_not_a_shipped_default():
+    """The whole reason the advice exists. A shipped `[viability].model` would populate the
+    key in every search and break the [ai].model cascade — someone who deliberately points
+    [ai].model at their best model would silently keep getting the shipped one for the single
+    call where capability matters most, and this page would truthfully say "default" while
+    hiding that. Pinned here because "just ship a sensible value" is a very reasonable-looking
+    change to make later."""
+    assert "model" not in load_lens_defaults(_ROOT)["viability"]
