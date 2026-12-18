@@ -398,8 +398,8 @@ What it covers:
   reply before the app stops treating it as live. Its own card because it's the one setting
   here that rewrites your data on its own, rather than describing how something is displayed.
 - **Advanced**, collapsed — **Where your data lives** (the database and attachment paths,
-  the two that need a restart), **Tweaks** (near-duplicate matching and what happens when a
-  posting you've already seen changes), and the list of
+  each with a **Move** button that relocates the data for you), **Tweaks** (near-duplicate
+  matching and what happens when a posting you've already seen changes), and the list of
   [aggregator sites](#unmasking-an-aggregator-posting). Each board says whether the real
   employer can be read automatically and, folded away per site, the extraction patterns it
   runs — worth being able to read without opening the file, since those are what break when a

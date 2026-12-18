@@ -163,14 +163,20 @@
          handler to `relocatePinned(this,` and made the button a no-op — the same defect hit
          Remove on a correction and on a board. Ordinary autoescaping gets an attribute value
          right either way, so nothing here depends on remembering which quote to use. #}
-      <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size:.8em"
-              type="button" data-field="{{ f.dotted }}" data-field-label="{{ f.label }}"
+      {# A real button, not the 0.8em text link this was: it is the ONLY way to change this
+         field, it sits behind a collapsed Advanced disclosure, and it was reported as
+         missing. A control that performs the whole operation should not read like a
+         footnote next to the box it is the alternative to. #}
+      <button class="btn btn-sm btn-outline-secondary" type="button"
+              data-field="{{ f.dotted }}" data-field-label="{{ f.label }}"
               onclick="relocatePinned(this)">
-        Move {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }}…
+        <i class="bi bi-box-arrow-right me-1"></i>Move
+        {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }}…
       </button>
-      <div class="text-muted" style="font-size:.75em">
-        Changing this moves data, so it isn't part of Save changes — the app does the move for
-        you and updates the setting afterwards.
+      <div class="text-muted mt-1" style="font-size:.75em">
+        The box above is read-only because changing this path has to move data. This button
+        does the move, under the same lock the hourly ingest uses, and re-points the app
+        afterwards — so there is nothing to restart.
       </div>
     </div>
     {% elif r.is_set and f.kind != 'secret' %}
