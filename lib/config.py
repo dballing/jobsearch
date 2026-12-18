@@ -116,6 +116,14 @@ AGGREGATORS_LOCAL = "aggregators.toml"
 # `*.toml` to keep personal config out of the repo, and this must be tracked.
 DEFAULTS_SHIPPED = "config.toml.DEFAULT"
 
+# The same thing one tier down: the shipped defaults for a SEARCH, overlaid onto each
+# `searches/<id>.toml`. A lens is mostly the user's own content, so this file is small — four
+# behaviour switches — but they live here for the reason the global ones do: a literal in the
+# code is frozen for every search already running, while a value in a tracked file improves on
+# a pull. It holds `[viability]` keys ONLY; see the file's own header for why `[[tasks]]` and
+# `[labels]` must stay out of a key-wise overlay.
+LENS_DEFAULTS_SHIPPED = "search.toml.DEFAULT"
+
 
 class ConfigError(Exception):
     """A malformed or contradictory configuration: a bad ``[[searches]]`` entry, a search
@@ -289,25 +297,62 @@ def defaults_path_for(config_dir) -> Path:
     return Path(config_dir) / DEFAULTS_SHIPPED
 
 
-def load_shipped_defaults(config_dir) -> dict:
-    """Parse ``config.toml.DEFAULT``. Missing or malformed is a hard error.
+def lens_defaults_path_for(config_dir) -> Path:
+    """Where the shipped per-search defaults live, for a config in ``config_dir``.
 
-    Deliberately not fail-soft. This file ships with the app, so its absence means a broken
-    checkout, and carrying on would mean every unset key silently reverting to whatever each
-    call site happened to pass as a fallback — which is precisely the scattered-defaults
-    situation this file exists to end. One loud check here replaces thirteen quiet ones.
+    Beside the config rather than beside the lens files: it is shipped configuration, so it
+    sits with the other shipped configuration, and `searches/` stays entirely the user's.
     """
-    path = defaults_path_for(config_dir)
+    return Path(config_dir) / LENS_DEFAULTS_SHIPPED
+
+
+def _load_shipped_toml(path: Path, filename: str) -> dict:
+    """Parse one of the tracked ``*.toml.DEFAULT`` files. Missing or malformed is a hard error.
+
+    Deliberately not fail-soft. These ship with the app, so an absent one means a broken
+    checkout, and carrying on would mean every unset key silently reverting to whatever each
+    call site happened to pass as a fallback — precisely the scattered-defaults situation
+    these files exist to end. One loud check replaces a dozen quiet ones.
+    """
     try:
         return tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as e:
         raise ConfigError(
             f"{path}: missing. This file ships with the app and holds every default; "
-            f"restore it with `git checkout {DEFAULTS_SHIPPED}`.") from e
+            f"restore it with `git checkout {filename}`.") from e
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: not valid TOML — {e}") from e
     except OSError as e:
         raise ConfigError(f"{path}: could not be read ({e}).") from e
+
+
+def load_shipped_defaults(config_dir) -> dict:
+    """Parse ``config.toml.DEFAULT`` — the shipped values for the system tier."""
+    return _load_shipped_toml(defaults_path_for(config_dir), DEFAULTS_SHIPPED)
+
+
+def load_lens_defaults(config_dir) -> dict:
+    """Parse ``search.toml.DEFAULT`` — the shipped values for a search's own stanzas.
+
+    Guarded the same way the tier split is: a stanza here that a lens file may not declare
+    could never be overridden, so it would be a default nobody can escape. Checked at load
+    rather than trusted, because the file is hand-written.
+    """
+    path = lens_defaults_path_for(config_dir)
+    parsed = _load_shipped_toml(path, LENS_DEFAULTS_SHIPPED)
+    strays = sorted(set(parsed) - SEARCH_STANZAS)
+    if strays:
+        raise ConfigError(
+            f"{path}: declares {strays}, which no search file may override — a default there "
+            f"would be unescapable. It holds only {sorted(SEARCH_STANZAS)}.")
+    # The collections specifically: a key-wise overlay cannot express *deleting* a list entry,
+    # so shipping one would make "I removed that feed" and "I didn't mention it" the same file.
+    collections = sorted(k for k in parsed if k in ("tasks", "labels"))
+    if collections:
+        raise ConfigError(
+            f"{path}: must not declare {collections}. The overlay is key-wise, so a shipped "
+            f"list entry could not be removed by a search file — see the file's own header.")
+    return parsed
 
 
 def overlay_defaults(defaults: dict, user: dict) -> dict:
@@ -406,6 +451,10 @@ class AppConfig:
     # page needs it SEPARATELY, to say which file each value came from — the same
     # file-says/app-uses split as raw_canonical vs shared, for the same reason.
     shipped_defaults: dict = field(default_factory=dict)
+    # The raw parse of search.toml.DEFAULT, for the same reason one tier down: the settings
+    # page resolves each lens field against it, so `default` is a fact about a file rather
+    # than an annotation in the catalog. Each Search.config already has it overlaid.
+    lens_defaults: dict = field(default_factory=dict)
     # Files that do NOT exist but whose APPEARANCE would change the config — today just the
     # aggregator fork. mtime watching can't see this: creating a file changes no existing
     # file's timestamp, so `--forkaggregators` followed by an edit would sit there doing
@@ -579,10 +628,15 @@ def load_config(path) -> AppConfig:
     shipped_defaults = load_shipped_defaults(path.parent)
     shared = overlay_defaults(_flatten_basics(shipped_defaults, path),
                               _flatten_basics(canonical, path))
+    # The per-search equivalent, applied inside the loop below. Loaded once here rather than
+    # per search: it is the same file for all of them, and loading it up front means a broken
+    # one is reported before any lens is parsed.
+    lens_defaults = load_lens_defaults(path.parent)
     manifest = canonical.get("searches")
     # Watched like any other config file, so editing a default takes effect on the next
-    # request. It always exists — load_shipped_defaults would have raised otherwise.
-    source_files = [path, defaults_path_for(path.parent)]
+    # request. Both always exist — the loaders above would have raised otherwise.
+    source_files = [path, defaults_path_for(path.parent),
+                    lens_defaults_path_for(path.parent)]
 
     # A search stanza in the system file is the old single-file shape (or a hand-edit toward
     # it). Named explicitly rather than reported as "no [[searches]]", because the fix is a
@@ -653,7 +707,13 @@ def load_config(path) -> AppConfig:
             raise ConfigError(
                 f"{sfile}: search {sid!r} declares {strays}, which belong in {path.name} — "
                 f"a search file holds only {sorted(SEARCH_STANZAS)}.")
-        effective = {**shared, **sdict}
+        # Shipped lens defaults under the file's own values — the same two-level overlay the
+        # globals get, so a partial `[viability]` can't wipe the siblings it didn't mention.
+        # `sdict` stays the RAW parse and is what goes into `Search.own`: the settings page
+        # needs "what this FILE says", and an overlaid dict would have it claim four settings
+        # it never declared (see the Search.own/.config split in CLAUDE.md).
+        applied = overlay_defaults(lens_defaults, sdict)
+        effective = {**shared, **applied}
         # A resume_file in this search's [viability] is resolved relative to the search
         # file's own directory and folded into its viability prompt (per-search: each lens
         # can point at a resume tailored to that kind of role).
@@ -688,7 +748,7 @@ def load_config(path) -> AppConfig:
                      aliases_path=path, label_names=_build_label_names(searches),
                      aggregators=aggregators, aggregators_path=agg_path,
                      absent_watch=absent_watch, raw_canonical=canonical,
-                     shipped_defaults=shipped_defaults)
+                     shipped_defaults=shipped_defaults, lens_defaults=lens_defaults)
 
 
 # ── --fixbasics migrator ─────────────────────────────────────────────────────────────────

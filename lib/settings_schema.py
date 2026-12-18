@@ -58,11 +58,11 @@ class Field:
     label: str
     help: str
     kind: str
-    # Only a LENS field may declare one. Every GLOBAL default lives in config.toml.DEFAULT,
-    # which the loader reads — one home per value, so "the catalog says 180 but the file says
-    # 90" is not a state that exists. A test enforces the split in both directions. The three
-    # lens defaults stay here until per-search files get the same treatment.
-    default: object = None
+    # NOTE: there is deliberately no `default` here, at either scope. Every shipped value
+    # lives in a tracked file the loader reads — config.toml.DEFAULT for a global,
+    # search.toml.DEFAULT for a lens — so "the catalog says 180 but the file says 90" is not
+    # a state that exists. This catalog carries the SCHEMA; those files carry the values, and
+    # a test pins the correspondence in both directions.
     advanced: bool = False
     choices: tuple[str, ...] = ()
     doc_anchor: str | None = None
@@ -113,7 +113,7 @@ FIELDS: tuple[Field, ...] = (
     Field(("viability", "enabled"), LENS, "Score jobs with AI",
           "When on, every new posting gets a high / medium / low rating against the "
           "description of yourself below, plus a sentence saying why.",
-          "bool", default=False, doc_anchor="viability-scoring-viability"),
+          "bool", doc_anchor="viability-scoring-viability"),
     Field(("viability", "prompt"), LENS, "About you, and what you want",
           "Describe yourself as a candidate and what you're looking for: your background, "
           "the roles you want, and your deal-breakers. Be specific — this is the whole basis "
@@ -141,10 +141,10 @@ FIELDS: tuple[Field, ...] = (
     Field(("viability", "auto_skip"), LENS, "Automatically hide poor matches",
           "When on, jobs that score badly are set aside for you instead of sitting in the "
           "new pile. You can still find them under the Autoskipped filter.",
-          "bool", default=False, doc_anchor="viability-scoring-viability"),
+          "bool", doc_anchor="viability-scoring-viability"),
     Field(("viability", "auto_skip_confidence"), LENS, "How poor before hiding",
           "\"low\" hides only the worst-rated jobs; \"medium\" also hides middling ones.",
-          "choice", default="low", choices=("low", "medium"),
+          "choice", choices=("low", "medium"),
           doc_anchor="viability-scoring-viability"),
     Field(("viability", "reject_companies"), LENS, "Employers you'll never work for",
           "Jobs from these employers are hidden immediately, with no AI call and no cost. "
@@ -167,7 +167,7 @@ FIELDS: tuple[Field, ...] = (
           "On: the location check reads the whole job description, so it notices rules like "
           "\"remote, but only for residents of certain states\". Off is cheaper but blind to "
           "those.",
-          "bool", default=True, advanced=True, doc_anchor="viability-scoring-viability"),
+          "bool", advanced=True, doc_anchor="viability-scoring-viability"),
     Field(("viability", "api_key"), LENS, "Anthropic key for scoring",
           "Overrides the main Anthropic key for this search's ratings only. Rarely needed.",
           "secret", advanced=True, doc_anchor="viability-scoring-viability"),
@@ -433,13 +433,14 @@ def value_in(raw: dict, path: "tuple[str, ...] | str") -> object:
 
 
 def default_for(f: Field, defaults: dict | None) -> object:
-    """The shipped default for one field: the ``config.toml.DEFAULT`` value if there is one,
-    else the catalog's (lens fields only — see :class:`Field`)."""
-    if defaults is not None:
-        value = value_in(defaults, f.path)
-        if value is not None:
-            return value
-    return f.default
+    """The shipped default for one field, or None if nothing ships one.
+
+    ``defaults`` is the raw parse of whichever ``*.toml.DEFAULT`` owns this field's tier —
+    ``config.toml.DEFAULT`` for a global, ``search.toml.DEFAULT`` for a lens. There is no
+    catalog fallback: a default the catalog could supply would be a second source of truth
+    for a value, which is the thing those files exist to prevent.
+    """
+    return value_in(defaults, f.path) if defaults is not None else None
 
 
 def field_for(dotted: str) -> "Field | None":
@@ -601,10 +602,11 @@ def resolve_field(f: Field, raw: dict, defaults: dict | None = None,
     (default)" for a key the file never mentions — which is most of them, and is the
     difference between a settings page and a dump of the file.
 
-    ``defaults`` is the parsed ``config.toml.DEFAULT`` (``AppConfig.shipped_defaults``), so
-    the page reports what the app will actually use rather than a number this module claims
-    separately. ``Field.default`` is consulted only for the lens fields, which have no
-    shipped file yet; passing nothing is how a caller says "this dict is a lens file".
+    ``defaults`` is the parsed shipped file for this field's tier —
+    ``AppConfig.shipped_defaults`` when ``raw`` is the canonical config,
+    ``AppConfig.lens_defaults`` when it is a lens file — so the page reports what the app
+    will actually use rather than a number this module claims separately. Passing None means
+    "nothing ships a default for this dict", which is now only true of a test's stub.
     """
     value = value_in(raw, f.path)
     is_set = value is not None

@@ -2506,7 +2506,8 @@ def _inherited_labels(effective: dict, canonical_raw: dict, shipped: dict,
 def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
                         canonical_raw: dict | None = None,
                         shipped: dict | None = None,
-                        labels: dict | None = None) -> dict:
+                        labels: dict | None = None,
+                        lens_defaults: dict | None = None) -> dict:
     """One search ("lens") as the settings page shows it.
 
     Reads `search.own` — the raw TOML of the lens's OWN file — not `search.config`. The latter
@@ -2534,7 +2535,7 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
         # map is built from `.config`, the effective merge, because a lens's per-feature
         # override falls back to [ai] in the shared file — which `own` cannot see.
         "sections": [(sec, settings_schema.resolve_section(
-                          sec, own, None, inherited,
+                          sec, own, lens_defaults, inherited,
                           inert.search_settings(search.config or {}, own)))
                      for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
         # Each feed paired with its inert keys, so the table marks them in place instead of
@@ -2574,7 +2575,8 @@ def settings():
                          for sec in settings_schema.SECTIONS
                          if sec.scope == settings_schema.GLOBAL],
         lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""),
-                                    cfg.raw_canonical, cfg.shipped_defaults, all_labels)
+                                    cfg.raw_canonical, cfg.shipped_defaults, all_labels,
+                                    cfg.lens_defaults)
                 for s in cfg.searches],
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         aggregators=cfg.aggregators,

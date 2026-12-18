@@ -13,6 +13,11 @@
 #   search_name        = "TPM / Program Mgmt"
 #   search_config_file = "searches/tpm.toml"
 #
+# This file is a WORKED EXAMPLE — it shows how to write each setting, especially the
+# prompt, where wording changes the rating. It is not the list of shipped values: those
+# live in `search.toml.DEFAULT`, which the app reads and lays your file over, so you only
+# need the keys you actually want to change. Deleting a key reverts it to that file.
+#
 # `searches/` is gitignored, because a real lens file is as personal as config.toml —
 # it holds your criteria, your reject lists, and a path to your resume. That is why
 # this example sits in the repo root rather than in `searches/`.
@@ -155,7 +160,7 @@ reject_domains = ["join.com"]
 # location_effort = "low"               # thinking effort for the sub-call (reasoning models
 #   only). Unset: mirrors location_model's source — the viability effort when the sub-call reads
 #   descriptions, else [ai].effort.
-# location_use_description = true       # (default true) the sub-call also reads each job's
+# location_use_description = true       # the sub-call also reads each job's
 #   description to honor eligibility conditions in the prose (state-restricted remote,
 #   relocation) — and needs a capable model (see location_model). Set false to skip it: the
 #   sub-call then dedups hard by location set (cheaper, fewer calls, a cheap model is fine) but

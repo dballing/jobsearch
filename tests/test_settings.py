@@ -27,7 +27,8 @@ import pytest
 
 import ai_config
 import settings_schema as ss
-from config import EXTRACTABLE_FIELDS, load_config, load_shipped_defaults
+from config import (EXTRACTABLE_FIELDS, load_config, load_lens_defaults,
+                    load_shipped_defaults)
 
 import app
 
@@ -231,14 +232,17 @@ def test_collection_member_keys_cover_every_extractable_field():
     assert EXTRACTABLE_FIELDS <= ss.COLLECTION_MEMBER_KEYS
 
 
-def test_no_global_field_declares_a_default_in_the_catalog():
-    """One home per value. A global default belongs in config.toml.DEFAULT, which the loader
-    reads; a `default=` here would be a second opinion that only the settings page consults,
-    so the page could say 180 while ingest used 90 and nothing would notice."""
-    strays = [f.dotted for f in ss.FIELDS
-              if f.scope == ss.GLOBAL and f.default is not None]
-    assert not strays, (f"{strays} declare a default in the catalog — move the value to "
-                        f"config.toml.DEFAULT")
+def test_no_field_declares_a_default_in_the_catalog():
+    """One home per value, now at BOTH tiers. A global default belongs in
+    config.toml.DEFAULT and a per-search one in search.toml.DEFAULT, which the loader reads;
+    a `default=` here would be a second opinion that only the settings page consults, so the
+    page could say 180 while ingest used 90 and nothing would notice. The attribute is gone
+    from the dataclass, so this asserts against the class rather than the instances — a
+    re-added field would otherwise pass silently until someone used it."""
+    assert not hasattr(ss.Field, "default"), (
+        "Field grew a `default` again — the value belongs in config.toml.DEFAULT (global) "
+        "or search.toml.DEFAULT (per-search)")
+    assert "default" not in ss.Field.__dataclass_fields__
 
 
 def test_every_shipped_default_is_a_catalogued_global_key():
@@ -274,6 +278,68 @@ def test_every_global_key_appears_in_the_shipped_file():
     missing = {f.key for f in ss.FIELDS if f.scope == ss.GLOBAL} - documented
     assert not missing, (f"config.toml.DEFAULT never mentions {sorted(missing)} — add the "
                          f"value, or a commented-out line saying what unset means")
+
+
+def test_every_shipped_lens_default_is_a_catalogued_lens_key():
+    """The per-search half of the same check. A typo in search.toml.DEFAULT would be a key
+    the loader faithfully overlays onto every search and nothing ever reads."""
+    shipped = load_lens_defaults(_ROOT)
+    catalogued = {f.dotted for f in ss.FIELDS if f.scope == ss.LENS}
+    present = {f"{stanza}.{key}" for stanza, body in shipped.items() for key in body}
+    assert present <= catalogued, f"not in the catalog: {sorted(present - catalogued)}"
+
+
+def test_every_lens_key_appears_in_the_shipped_lens_file():
+    """Live if it has a default, commented out if it hasn't — so the file answers "what can a
+    search configure?" and a new per-search key can't quietly skip it."""
+    documented = _keys_mentioned(_ROOT / "search.toml.DEFAULT")
+    missing = {f.key for f in ss.FIELDS if f.scope == ss.LENS} - documented
+    assert not missing, (f"search.toml.DEFAULT never mentions {sorted(missing)} — add the "
+                         f"value, or a commented-out line saying what unset means")
+
+
+def test_the_shipped_lens_file_declares_no_collections():
+    """`[[tasks]]` and `[labels]` must never acquire shipped entries. The overlay is key-wise,
+    so a shipped list entry could not be DELETED by a search file — "I removed that feed" and
+    "I didn't mention it" would be the same file, which is the aggregator lesson. The loader
+    refuses it too; this says so at the level of the file, where someone would add one."""
+    shipped = load_lens_defaults(_ROOT)
+    assert set(shipped) == {"viability"}, (
+        f"search.toml.DEFAULT declares {sorted(set(shipped) - {'viability'})} — it holds "
+        f"[viability] only")
+
+
+def test_the_shipped_lens_default_agrees_with_the_in_code_hash_fallback():
+    """The one that would have been expensive to get wrong.
+
+    `location_use_description` is folded into `prompt_hash`, and until now its default lived
+    only as `vcfg.get("location_use_description", True)` inside viability.py. Moving the value
+    into search.toml.DEFAULT means every search now has the key PRESENT where before it was
+    absent — so if the file and that literal ever disagreed, the mere act of shipping the file
+    would restamp every stored score in every search as stale and bill a full re-score. This
+    asserts the two resolve to the same hash rather than comparing them by eye.
+    """
+    import viability
+    shipped = load_lens_defaults(_ROOT)["viability"]["location_use_description"]
+    absent = {"viability": {"prompt": "about me", "location_prompt": "near here"}}
+    present = {"viability": {**absent["viability"], "location_use_description": shipped}}
+    assert viability.scoring_hash_for_config(absent) is not None
+    assert (viability.scoring_hash_for_config(absent)
+            == viability.scoring_hash_for_config(present))
+
+
+def test_the_other_shipped_lens_defaults_match_their_in_code_fallbacks():
+    """The same deliberate-second-copy problem as DEFAULT_MODEL, one tier down.
+
+    These three are read as `.get(key, <literal>)` in rescore_viability/app/compare_scoring.
+    Those fallbacks are now unreachable in production (the loader raises if the shipped file
+    is missing), exactly like the signature defaults below — but they are still a second
+    answer, and this is what stops the two drifting apart unnoticed.
+    """
+    v = load_lens_defaults(_ROOT)["viability"]
+    assert v["enabled"] is False              # rescore_viability.py / app.py / compare_scoring
+    assert v["auto_skip"] is False            # rescore_viability.py
+    assert v["auto_skip_confidence"] == "low"  # rescore_viability.py
 
 
 def test_the_function_signature_defaults_match_the_shipped_file():
@@ -465,10 +531,19 @@ def test_a_global_field_has_no_default_without_the_shipped_file():
     assert r.is_set is False and r.is_default is False
 
 
-def test_an_unset_lens_field_still_resolves_from_the_catalog():
-    """The three lens defaults have no shipped file yet, so they stay in the catalog."""
-    r = ss.resolve_field(ss.field_for("viability.auto_skip_confidence"), {})
+def test_an_unset_lens_field_resolves_from_the_shipped_lens_file():
+    """A lens default now comes from search.toml.DEFAULT, the same way a global one comes
+    from config.toml.DEFAULT — passed in by the caller, never claimed by this module."""
+    r = ss.resolve_field(ss.field_for("viability.auto_skip_confidence"), {},
+                         load_lens_defaults(_ROOT))
     assert r.is_set is False and r.is_default is True and r.display == "low"
+
+
+def test_a_lens_field_resolves_to_nothing_without_the_shipped_file():
+    """And with no defaults dict there is no fallback at all — the catalog holds no values,
+    so "unset" stays unset rather than quietly producing one."""
+    r = ss.resolve_field(ss.field_for("viability.auto_skip_confidence"), {})
+    assert r.is_set is False and r.is_default is False and r.display == ""
 
 
 def test_a_set_field_is_not_marked_default():

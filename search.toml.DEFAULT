@@ -1,0 +1,101 @@
+#  ─────────────────────────────────────────────────────────────────────────────
+#  search.toml.DEFAULT — every shipped default for a SEARCH ("lens")
+#
+#  THIS FILE SHIPS WITH THE APP AND IS TRACKED IN GIT. It is to `searches/<id>.toml`
+#  what `config.toml.DEFAULT` is to `config.toml`: the app reads it, overlays each of
+#  your search files on top key by key, and uses the result.
+#
+#  So a search file only needs what that search actually says — who you are, what you
+#  want, which feeds it pulls from — and anything you leave out comes from here.
+#
+#  DON'T EDIT THIS FILE. Not because anything stops you, but because a pull will
+#  conflict with your edit and the usual way out of that conflict silently throws it
+#  away. Put the value in the search's own file instead; it always wins over this one.
+#  To go back to a shipped default, DELETE the key from the search file.
+#
+#  Keys that are COMMENTED OUT have no default: they're unset until you set them, and
+#  the comment says what happens meanwhile. They're listed anyway so this file answers
+#  "what can a search configure?" and not just "what is it set to?".
+#
+#  WHY THERE IS SO LITTLE HERE. A lens is mostly your own content, and nothing shipped
+#  can have an opinion about what job you want. What's left is four behaviour switches
+#  — and they are here rather than as literals in the code for the same reason the
+#  global ones are: so improving one reaches a search you are ALREADY running, instead
+#  of being frozen at whatever the template said the day you created it.
+#
+#  `[[tasks]]` and `[labels]` are deliberately absent, and must stay absent. The
+#  overlay is key-wise, and a key-wise merge cannot express *deleting* a list entry —
+#  "I removed that feed" and "I didn't mention it" would be the same file. Same lesson
+#  as `[[aggregators]]`, which is why that one replaces the shipped list wholesale.
+#
+#  For how to WRITE these — especially the prompt, where wording changes the rating —
+#  see `search.toml.example`, which is a worked example rather than a list of defaults.
+#  Full reference: docs/configuration.md.
+#  ─────────────────────────────────────────────────────────────────────────────
+
+[viability]
+
+# Score jobs with AI. Off by default, and deliberately so: scoring is the one feature
+# that spends money per posting, so it is opt-in rather than something a fresh install
+# starts billing for. The rest of the app works fine without it.
+enabled = false
+
+# Automatically hide poor matches — jobs the scorer rates badly are set aside as
+# `autoskipped` instead of sitting in the new pile. Off by default because it is a
+# judgement acting on your behalf, and you should see a few ratings before deciding
+# you trust them. Nothing is lost either way: the Autoskipped filter shows them.
+auto_skip = false
+
+# How poor before hiding. "low" hides only the worst-rated jobs; "medium" also hides
+# middling ones. Ships set even though auto_skip ships OFF, so turning the switch on
+# gives you a sensible threshold rather than a blank to fill in — the same pairing as
+# `auto_ghost` / `auto_ghost_days` in config.toml.DEFAULT.
+auto_skip_confidence = "low"
+
+# Read the full posting for the location check. On, the location sub-call reads the
+# whole job description, so it notices rules like "remote, but only for residents of
+# certain states". Off is cheaper but blind to those, and that blindness is expensive
+# in the other direction: a job ruled out on geography never reaches you to correct.
+#
+# NOTE: this one is folded into the scoring staleness hash. Changing it marks every
+# score in the search stale and they re-score on the next run — which is correct (the
+# model saw different input) but is not free. See the settings page's warning.
+location_use_description = true
+
+# ── No default: unset until the search says otherwise ─────────────────────────────
+#
+# About you, and what you want. UNSET = this search scores nothing, whatever `enabled`
+# says, because there is no basis to judge against. This is the setting.
+# prompt = """…"""
+#
+# Your resume (.md/.txt/.pdf/.docx), read as the factual record of your experience.
+# Unset = the rating is judged against your self-description above alone. The path is
+# relative to this search's own file. Check it with ./tools/preview_resume.sh first.
+# resume_file = "…"
+#
+# Where you'll work, in your own words. Unset = no location sub-call runs at all, and
+# the three location_* settings below do nothing. Keep location and remote-work
+# preferences HERE and out of `prompt`, so they aren't weighed twice.
+# location_prompt = """…"""
+#
+# Model and thinking effort for this search's ratings. Unset = inherits [ai].model /
+# [ai].effort from config.toml. Worth overriding toward a capable model: the rating is
+# a judgement call, not a classification.
+# model  = "…"
+# effort = "…"
+#
+# Model and effort for the location sub-call. Unset = resolved from the scorer's own,
+# which is what `location_use_description` is really choosing between. Rarely set.
+# location_model  = "…"
+# location_effort = "…"
+#
+# Employers you'll never work for, and posting sites you don't trust. Unset = no
+# pre-filter; a listed match is forced to low/autoskipped with NO AI call and no cost.
+# Employer names must match in full (ignoring case); domains are bare hosts.
+# Neither is folded into the staleness hash — adding one entry must not bill a
+# re-score of the whole database.
+# reject_companies = []
+# reject_domains   = []
+#
+# Anthropic key for this search's ratings only. Unset = the shared [ai].api_key.
+# api_key = "…"

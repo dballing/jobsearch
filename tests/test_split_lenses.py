@@ -91,9 +91,14 @@ def test_the_result_loads_and_is_settings_neutral(pre_split):
     # so this compares effective config to effective config. Reaching for the raw parse here
     # would now be comparing a pre-overlay dict to a post-overlay one and failing for a
     # reason that has nothing to do with the migration.
+    # Two overlays, because there are two shipped-defaults tiers: the globals go under the
+    # whole file, then the per-search defaults go under its [viability]. Order matters only
+    # in that both sit UNDER what the file says; neither can alter a value it declares.
     before = config.overlay_defaults(
-        config._flatten_basics(config.load_shipped_defaults(pre_split.parent), pre_split),
-        config._flatten_basics(tomllib.loads(PRE_SPLIT), pre_split))
+        config.load_lens_defaults(pre_split.parent),
+        config.overlay_defaults(
+            config._flatten_basics(config.load_shipped_defaults(pre_split.parent), pre_split),
+            config._flatten_basics(tomllib.loads(PRE_SPLIT), pre_split)))
     assert split_lenses(pre_split, "tpm", "TPM roles")[0]
 
     cfg = load_config(pre_split)

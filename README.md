@@ -190,7 +190,8 @@ jobsearch/
 ├── config.toml              # your local system config — only what you changed (gitignored)
 ├── config.toml.DEFAULT      # every shipped default, read by the app; yours is laid over it
 ├── config.toml.example      # starter for the keys you must supply
-├── search.toml.example      # template for a per-search file (searches/ is gitignored)
+├── search.toml.DEFAULT      # shipped defaults for a search, laid under each searches/*.toml
+├── search.toml.example      # worked example of a per-search file (searches/ is gitignored)
 ├── aggregators.toml.DEFAULT # the shipped job-board list, read directly (fork: aggregators.toml)
 ├── searches/                # one file per job search (gitignored)
 ├── requirements.txt         # Python dependencies

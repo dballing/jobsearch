@@ -51,14 +51,27 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
   entire purpose is "show me what's configured". The reverse check accepts
   `docs/configuration.md` and `config.toml.DEFAULT` as sources too — the per-feature `api_key`
   overrides are deliberately absent from the example.
-  - **If the key is global and has a default, the default's one and only home is
-    `config.toml.DEFAULT`** — never a `default=` in the catalog. The catalog carries the
-    *schema* (label, help, kind, choices, advanced); the shipped file carries the *values*,
-    and `config.toml` carries only what the user overrode. A test asserts no `GLOBAL` field
-    declares a `default`, and another asserts every `GLOBAL` key appears in the shipped file
-    (commented out, with the cascade explained, if it genuinely has no default — silence
-    would read as "this key doesn't exist"). The four per-lens fields still carry theirs in
-    code; closing that seam waits on the new-search wizard's starter template.
+  - **A default's one and only home is the shipped file for its tier** —
+    `config.toml.DEFAULT` for a global, `search.toml.DEFAULT` for a per-search key — and
+    **never** a `default=` in the catalog. `Field` has no such attribute any more: the catalog
+    carries the *schema* (label, help, kind, choices, advanced), the shipped files carry the
+    *values*, and the user's files carry only what they overrode. Tests assert the attribute
+    stays gone, that every key of either scope appears in its shipped file (commented out,
+    with the cascade explained, if it genuinely has no default — silence would read as "this
+    key doesn't exist"), and that nothing in a shipped file is uncatalogued.
+  - **`search.toml.DEFAULT` holds `[viability]` ONLY, and the loader enforces it.** Not
+    `[[tasks]]`, not `[labels]`, not a system stanza. Two separate reasons, both fatal at
+    load: a key-wise overlay cannot express *deleting* a list entry (so a shipped feed would
+    be one no lens file could remove — the `[[aggregators]]` lesson), and a default under a
+    stanza no lens may declare would be unescapable. `Search.own` stays the RAW parse while
+    `Search.config` gets the overlay, which is what keeps the settings page from claiming a
+    lens declares four settings it never mentioned.
+  - **Moving a default out of code into a shipped file can restamp every score.** A key read
+    as `.get(k, <literal>)` is ABSENT from the effective config until the file ships it, and
+    `prompt_hash` folds in `location_use_description` — so a shipped value disagreeing with
+    its literal would mark every score in every search stale and bill a full re-score, with
+    nothing visibly wrong. Prove equality through `load_config` before shipping such a key
+    (`test_shipping_the_file_cannot_change_a_scoring_hash` is the template).
   - **A gated key still ships its default, even when the gate ships off.**
     `use_ai_on_descriptions = false` sits next to a live `effort = "low"`, and
     `auto_ghost = false` next to `auto_ghost_days = 180`, on purpose: turning a feature on
@@ -127,6 +140,7 @@ Typical cron line chains ingest then rescore:
 | File | Role |
 |------|------|
 | `config.toml.DEFAULT` | Every shipped **default** for the system tier, tracked and read directly by the loader; `config.toml` is laid over it per key (two-level, so a partial `[ai]` can't wipe its siblings). Hand-written and canonical — there is no copy of these values in the code to drift from. Its absence is a hard `ConfigError` naming the file, since it ships. Deleting a key from `config.toml` is how you reset one. |
+| `search.toml.DEFAULT` | The same thing one tier down: the shipped `[viability]` defaults, overlaid under each `searches/<id>.toml`. Tiny by nature (four behaviour switches) because a lens is mostly the user's own content. `[[tasks]]`/`[labels]`/system stanzas are refused at load — see the convention above. `search.toml.example` stays the *worked example* (how to write a prompt); this file is the *values*. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
 | `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
@@ -158,7 +172,7 @@ Typical cron line chains ingest then rescore:
 - Schema changes happen in `app.py:_migrate()` (idempotent `ALTER TABLE` guards), run on app start. There are no migration files. A **shared helper `ingest.ensure_job_search_state()`** creates the `job_search_state` table + one-time backfill; it's called from all three migration paths (`ingest.open_db`, `app._migrate`, `rescore_viability.open_db`).
 - **Per-lens state lives in `job_search_state(job_id, search_id, …)`** — status, viability (+reason/factors/hash/needs_rescored), the `salary_min_actual`/`salary_max_actual`/`salary_currency_actual`/`geo_fit_actual` overrides, `applied_at`, and per-lens `history`. A row's existence IS the job's membership in that search. Most override columns have a **dormant** twin on `jobs` (kept for rollback, migrated once to `__default__`); nothing reads them (a poison test guards this). `salary_currency_actual` is the exception — it's a newer field with **no** `jobs` counterpart (a plain nullable column, NULL ⇒ use the feed's shared `jobs.salary_currency`), so don't look for a dormant `jobs.salary_currency_actual`. Shared, objective posting facts stay on `jobs`: notes, attachments, `salary_currency` (the feed currency), `description_actual`, `company_actual`, `title_actual`, `work_arrangement_actual`.
 - **Spend ledger — every billed AI call must go through `spend.record_usage`** (feature, model, usage, `search_id`, `job_id`), and every ingested Apify run through `spend.record_apify_run`. They're what the stats "All lenses" tab and the cost-per-application figures read; spend that skips them is silently uncounted. Record AI usage even when the reply is unusable (`score_job`/`assess_location_fit`/`reformat_description` return it on those paths because the call was billed); don't record cache hits. Neither commits — the caller's existing commit covers it. The table is created by `ensure_spend_ledger` in all three migration paths (it also migrates the pre-Apify `ai_usage` table by copy-then-drop, since a live app may already have made the new one) and is part of `ingest.SCHEMA`. `compare_scoring.py` is deliberately not recorded. **Never backfill historical Apify runs**: those jobs have no AI cost recorded, so loading them with scraping cost would skew every cost-per-job figure.
-- `config.toml` is gitignored and holds **only what you overrode**; `config.toml.DEFAULT` (tracked) holds the shipped values and `config.toml.example` is the starter for the keys nobody can default for you (credentials, the `[[searches]]` manifest). `docs/configuration.md` documents every key.
+- `config.toml` and `searches/*.toml` are gitignored and hold **only what you overrode**; `config.toml.DEFAULT` / `search.toml.DEFAULT` (tracked) hold the shipped values for their tier, and `config.toml.example` is the starter for the keys nobody can default for you (credentials, the `[[searches]]` manifest). `docs/configuration.md` documents every key.
 - **Two tracked templates, because there are two config TIERS, and each documents the keys it
   holds.** `config.toml.example` is the system file (`[basics]`, `[ai]`, `[descriptions]`,
   `[company_aliases]`, `[[aggregators]]`, a live `[[searches]]`); `search.toml.example` is a

@@ -3,7 +3,7 @@
 # per-search [[searches]] file (e.g. midatl_tpm.toml), and a forked aggregators.toml. The
 # tracked files dodge this glob by their suffix rather than by a `!` negation, which would
 # erode the one rule standing between a secret and the repo: config.toml.example (.example)
-# and the two .DEFAULT files — shipped data the app reads directly, so an improved default
+# and the three .DEFAULT files — shipped data the app reads directly, so an improved default
 # or a newly-added job board reaches an existing install on a pull.
 *.toml
 # Local pricing overrides: personal data (a pre-announcement rate, a negotiated deal), and the

@@ -156,12 +156,23 @@ remains open from that item:
   a freshened example file when you merge. Wants either a schema version per stanza or a
   one-shot "this override matches no catalogued key" warning at load — the latter is cheap and
   the catalog already enumerates every key.
-- **A defaults template for a new lens.** `searches/<id>.toml` deliberately did not
-  participate: a lens is user content ("what job do you want" has no shipped answer). But the
-  three knobs that do have defaults (`viability.enabled`, `auto_skip_confidence`,
-  `location_use_description`) still declare them in `settings_schema`, which is the one
-  remaining `default=` in the catalog. Closing that seam is tangled with what the new-search
-  wizard should pre-fill, so it waits on that decision — in code or in a `search.toml.DEFAULT`,
-  undecided.
 
 Discussed: 2026-12-17.
+
+## Done: `search.toml.DEFAULT` (2026-12-18)
+
+The second item that stood under the entry above — "a defaults template for a new lens, in
+code or in a `search.toml.DEFAULT`, undecided" — was decided in favour of the file, because
+the settings page becoming editable means creating a search from the UI, which needs a
+starting point anyway. `Field.default` is now gone from the catalog entirely, at both tiers.
+
+The thing worth remembering: moving `location_use_description` out of a `.get(k, True)`
+literal and into a shipped file makes the key **present** in every search's effective config
+where it used to be **absent**, and `prompt_hash` folds it in. Had the file disagreed with the
+literal by even that one value, shipping it would have restamped all ~45k scores as stale —
+a four-figure re-score with no visible symptom. Verified against the live three-lens config
+before the commit (all three hashes unchanged, `own` untouched, two keys materialised at the
+values the code already used) and pinned by
+`test_shipping_the_file_cannot_change_a_scoring_hash`.
+
+Discussed: 2026-12-18.

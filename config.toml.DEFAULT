@@ -29,9 +29,10 @@
 #  ignores `*.toml` so no personal config can ever be staged by accident, and this file
 #  has to be tracked. Naming it out of the way of that glob beats poking a hole in it.
 #
-#  Per-search settings are NOT here. A lens file is all your own content — what job you
-#  want, which feeds, which labels — and nothing shipped can have an opinion about it.
-#  See `search.toml.example`.
+#  Per-search settings are NOT here — they have their own shipped file, `search.toml.DEFAULT`,
+#  which stands in the same relation to `searches/<id>.toml` as this one does to `config.toml`.
+#  It is deliberately tiny: a lens is mostly your own content (what job you want, which feeds,
+#  which labels), so all that can be defaulted is a handful of behaviour switches.
 #  ─────────────────────────────────────────────────────────────────────────────
 
 [basics]

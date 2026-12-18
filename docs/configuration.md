@@ -6,12 +6,13 @@ Configuration lives in **two kinds of file**, split by question:
 |------|---------|---------|
 | `config.toml` | *What did **you** change?* | `[basics]`, `[ai]`, `[descriptions]`, `[company_aliases]`, `[[searches]]` |
 | `searches/<id>.toml` | *How does **this** search work?* | `[viability]`, `[[tasks]]`, `[labels]` |
-| `config.toml.DEFAULT` | *What is everything set to otherwise?* | every global default — **shipped with the app**, tracked in git, read automatically |
+| `config.toml.DEFAULT` | *What is every global setting otherwise?* | every global default — **shipped with the app**, tracked in git, read automatically |
+| `search.toml.DEFAULT` | *What is every per-search setting otherwise?* | the handful of `[viability]` defaults — shipped the same way |
 | `aggregators.toml.DEFAULT` | *Which job boards hide the employer?* | `[[aggregators]]` — shipped the same way |
 
-The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The two `.DEFAULT` files need no copying: they ship ready to use, and `git pull` is how an improved default — or a newly-added job board — reaches an install that already exists.
+The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The three `.DEFAULT` files need no copying: they ship ready to use, and `git pull` is how an improved default — or a newly-added job board — reaches an install that already exists.
 
-**`config.toml` only needs what you changed.** The app reads `config.toml.DEFAULT` and lays your file over it, key by key, so every setting you leave out has a working value. See [Defaults and overrides](#defaults-and-overrides).
+**Your files only need what you changed.** The app reads `config.toml.DEFAULT` and lays `config.toml` over it key by key, and does the same for `search.toml.DEFAULT` under each `searches/<id>.toml` — so every setting you leave out has a working value. See [Defaults and overrides](#defaults-and-overrides).
 
 The split is **enforced in both directions**, as a hard startup error rather than a silent merge: a `[viability]` stanza in `config.toml` is an error, and a `[basics]` stanza in a search file is too. Shared settings are *inherited*, not copied — a search file never restates `[basics]` or `[ai]`, but the search still uses them.
 
@@ -21,23 +22,40 @@ The split is **enforced in both directions**, as a hard startup error rather tha
 
 ## Defaults and overrides
 
-Every global setting has a shipped value, and they all live in one tracked file,
-`config.toml.DEFAULT`. The app reads it, lays your `config.toml` over it key by key, and uses
-the result. So:
+Every setting with a shipped value has it in a tracked file, one per tier:
 
-- **`config.toml` only needs the things you changed** — your credentials, your searches, and
+| Your file | Shipped defaults under it |
+|-----------|---------------------------|
+| `config.toml` | `config.toml.DEFAULT` |
+| `searches/<id>.toml` | `search.toml.DEFAULT` |
+
+The app reads the shipped file, lays yours over it key by key, and uses the result. So:
+
+- **Your files only need the things you changed** — your credentials, your searches, and
   wherever you disagree. An otherwise-empty `config.toml` is a valid one.
 - **To go back to a shipped value, delete the key.** That is the whole mechanism; there is no
   "reset" syntax to learn.
 - **An improved default reaches you on a `git pull`**, instead of being frozen at whatever the
-  template said the day you copied it.
+  template said the day you copied it. That is the point of reading these files rather than
+  copying them: it applies to a search you are *already running*, not just a new one.
 
 Two levels of merging, which matters for tables: setting `[ai].model` does **not** wipe the
-shipped `[ai].effort`. Collections (`[company_aliases]`, `[[searches]]`, and everything in a
-search file) are never merged — they're your data, so they aren't in the defaults file at all.
+shipped `[ai].effort`, and one `[viability]` key in a search file doesn't wipe its siblings.
 
-**Don't edit `config.toml.DEFAULT`.** Nothing stops you, but a pull will conflict with your
-edit and the usual way out of that conflict throws it away. Put the value in `config.toml`,
+**Collections are never merged** — `[company_aliases]`, `[labels]`, `[[tasks]]`,
+`[[searches]]`. They're your data, so they aren't in either defaults file, and that is a rule
+rather than an oversight: a key-wise merge cannot express *deleting* an entry, so a shipped
+feed or label would be one no file of yours could remove. (`[[aggregators]]` is the same
+problem solved the other way — your `aggregators.toml` replaces the shipped list *wholesale*,
+precisely so you can delete a board.)
+
+`search.toml.DEFAULT` is deliberately tiny — four behaviour switches. A search is mostly your
+own content, and nothing shipped can have an opinion about what job you want. Note that one of
+the four, `location_use_description`, feeds the scoring staleness hash: changing it in a
+search file marks that search's existing scores stale and they re-score on the next run.
+
+**Don't edit the `.DEFAULT` files.** Nothing stops you, but a pull will conflict with your
+edit and the usual way out of that conflict throws it away. Put the value in your own file,
 which always wins.
 
 ```bash
@@ -49,8 +67,12 @@ removal means: afterwards, "I deliberately chose this value" and "I never touche
 same file, so a value you meant to **pin** should be re-added — a pinned value won't change
 when the shipped default does.
 
-If `config.toml.DEFAULT` is missing, the app refuses to start rather than guessing. It ships
-with the code; restore it with `git checkout config.toml.DEFAULT`.
+If either `.DEFAULT` file is missing, the app refuses to start rather than guessing. They ship
+with the code; restore one with `git checkout config.toml.DEFAULT` (or
+`git checkout search.toml.DEFAULT`).
+
+`--trimdefaults` covers `config.toml` only. A search file's four defaults are few enough to
+spot by eye, and the settings page marks each value `default` or `inherited` anyway.
 
 ## Seeing your current configuration
 
