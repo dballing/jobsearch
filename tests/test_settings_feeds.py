@@ -112,7 +112,7 @@ def test_one_schedule_writes_a_bare_string_and_two_write_a_list(lens, client):
     """Both forms are load-bearing: `schedule_names()` normalizes them, and churning a single
     value into a one-element list would be a diff nobody asked for. The list form is how one
     search spreads across sibling schedules."""
-    _post(client, "/settings/feeds", action="add", search_id=TEST_SEARCH_ID,
+    _post(client, "/settings/feeds", action="add", actor="linkedin", search_id=TEST_SEARCH_ID,
           name="europe-tpm", schedule_name=["usa"])
     assert _feeds(lens)[-1]["schedule_name"] == "usa"
     _post(client, "/settings/feeds", action="update", search_id=TEST_SEARCH_ID,
@@ -122,7 +122,7 @@ def test_one_schedule_writes_a_bare_string_and_two_write_a_list(lens, client):
 
 
 def test_a_new_feed_lands_above_the_label_map(lens, client):
-    _post(client, "/settings/feeds", action="add", search_id=TEST_SEARCH_ID,
+    _post(client, "/settings/feeds", action="add", actor="linkedin", search_id=TEST_SEARCH_ID,
           name="europe-tpm")
     text = lens.read_text()
     assert text.index('"europe-tpm"') < text.index("[labels]")
@@ -132,14 +132,14 @@ def test_a_new_feed_lands_above_the_label_map(lens, client):
 def test_the_entry_carries_a_dated_provenance_comment(lens, client):
     """Months later, "why is this feed here?" is answered by when it was added and by which
     route, and by nothing else."""
-    _post(client, "/settings/feeds", action="add", search_id=TEST_SEARCH_ID,
+    _post(client, "/settings/feeds", action="add", actor="linkedin", search_id=TEST_SEARCH_ID,
           name="europe-tpm")
     assert "via the settings page." in lens.read_text()
 
 
 def test_a_feed_with_no_name_is_refused_and_writes_nothing(lens, client):
     before = lens.read_text()
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="  ")
     assert status == 400 and "task name is required" in data["message"]
     assert lens.read_text() == before
@@ -153,9 +153,33 @@ def test_an_unknown_kind_is_refused(lens, client):
     assert lens.read_text() == before
 
 
+def test_a_new_feed_with_no_kind_chosen_is_refused_and_writes_nothing(lens, client):
+    """The form leaves Kind EMPTY when it cannot tell the task's scraper, so an absent kind
+    on an ADD means nobody chose. Writing the LinkedIn default anyway is the guess that read a
+    career-site task with the wrong extractor, which fails with no error anywhere."""
+    before = lens.read_text()
+    for actor in (None, ""):
+        body = dict(action="add", search_id=TEST_SEARCH_ID, name="job-fetch")
+        if actor is not None:
+            body["actor"] = actor
+        status, data = _post(client, "/settings/feeds", **body)
+        assert status == 400 and "Choose what kind of feed" in data["message"]
+    assert lens.read_text() == before
+
+
+def test_editing_a_feed_without_a_kind_still_means_the_default(lens, client):
+    """Only a NEW feed must choose. A feed already in a file with no `actor` genuinely runs as
+    LinkedIn today, so an edit that sends no kind keeps it that way — refusing would make every
+    existing feed unsaveable until someone answered a question about it."""
+    status, _data = _post(client, "/settings/feeds", action="update",
+                          search_id=TEST_SEARCH_ID, index=0,
+                          expect_name="tpm-linkedin", name="tpm-linkedin", label="md")
+    assert status == 200 and "actor" not in _feeds(lens)[0]
+
+
 def test_an_unknown_search_is_a_404_not_a_write_to_the_wrong_file(lens, client):
     before = lens.read_text()
-    status, _data = _post(client, "/settings/feeds", action="add",
+    status, _data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id="no-such-lens", name="x")
     assert status == 404 and lens.read_text() == before
 
@@ -168,7 +192,7 @@ def test_a_second_entry_for_the_same_task_is_refused_with_the_reason(lens, clien
     never sees a job again — silently, every cycle. The message has to say that, and has to
     say what to do instead, because nothing about the symptom would ever suggest it."""
     before = lens.read_text()
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="tpm-linkedin", label="x")
     assert status == 409
     assert "starve" in data["message"] and "runs as seen" in data["message"]
@@ -201,7 +225,7 @@ def test_a_task_the_account_lacks_asks_before_writing(lens, client, with_catalog
     The account can be listed for free, so it is caught at entry rather than diagnosed."""
     with_catalog()
     before = lens.read_text()
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="tpm-linkdin")
     assert status == 409 and data["error"] == "unknown_task"
     assert "fetches nothing" in data["message"] and "europe-tpm" in data["message"]
@@ -212,7 +236,7 @@ def test_confirming_writes_it_anyway(lens, client, with_catalog):
     """A confirm rather than a hard refusal, because the listing is up to 24h old and someone
     may have created the task five minutes ago."""
     with_catalog()
-    status, _data = _post(client, "/settings/feeds", action="add",
+    status, _data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id=TEST_SEARCH_ID, name="tpm-linkdin",
                           confirm={"unknown_task": True})
     assert status == 200 and _feeds(lens)[-1]["name"] == "tpm-linkdin"
@@ -220,7 +244,7 @@ def test_confirming_writes_it_anyway(lens, client, with_catalog):
 
 def test_a_known_task_needs_no_confirmation(lens, client, with_catalog):
     with_catalog()
-    status, _data = _post(client, "/settings/feeds", action="add",
+    status, _data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id=TEST_SEARCH_ID, name="europe-tpm")
     assert status == 200
 
@@ -230,7 +254,7 @@ def test_an_unknown_schedule_is_deliberately_not_gated(lens, client, with_catalo
     warn and list what the account does have, so it is diagnosable; a bad task name is not.
     Gating both would mean a confirm dialog on a mistake that already announces itself."""
     with_catalog()
-    status, _data = _post(client, "/settings/feeds", action="add",
+    status, _data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id=TEST_SEARCH_ID, name="europe-tpm",
                           schedule_name=["no-such-schedule"])
     assert status == 200
@@ -240,7 +264,7 @@ def test_an_unknown_schedule_is_deliberately_not_gated(lens, client, with_catalo
 def test_with_no_catalog_a_name_is_taken_at_face_value(lens, client):
     """The autouse fixture pins None — the no-token, no-network path. The editor must still
     work there; the listing is help, not the gate."""
-    status, _data = _post(client, "/settings/feeds", action="add",
+    status, _data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id=TEST_SEARCH_ID, name="anything-at-all")
     assert status == 200 and _feeds(lens)[-1]["name"] == "anything-at-all"
 
@@ -325,7 +349,7 @@ def test_a_missing_index_is_refused_rather_than_defaulting_to_the_first(lens, cl
 
 
 def test_every_feed_write_leaves_a_backup(lens, client):
-    _post(client, "/settings/feeds", action="add", search_id=TEST_SEARCH_ID,
+    _post(client, "/settings/feeds", action="add", actor="linkedin", search_id=TEST_SEARCH_ID,
           name="europe-tpm")
     backup = lens.with_name(lens.name + ".backup")
     assert backup.exists() and "europe-tpm" not in backup.read_text()
@@ -447,7 +471,7 @@ def seeded(monkeypatch):
 
 
 def test_seeding_marks_the_tasks_existing_runs_as_seen(lens, client, seeded):
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
     assert status == 200
     assert seeded == [(TEST_SEARCH_ID, "europe-tpm", "someone",
@@ -457,7 +481,7 @@ def test_seeding_marks_the_tasks_existing_runs_as_seen(lens, client, seeded):
 
 
 def test_not_seeding_names_the_command_instead(lens, client, seeded):
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="europe-tpm")
     assert status == 200 and seeded == []
     assert f"--seed {TEST_SEARCH_ID}" in data["message"]
@@ -479,7 +503,7 @@ def test_a_seeding_failure_still_leaves_the_feed_added(lens, client, monkeypatch
         raise RuntimeError("Apify is down")
 
     monkeypatch.setattr(app, "seed_task", _boom)
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
     assert status == 200 and _feeds(lens)[-1]["name"] == "europe-tpm"
     assert f"--seed {TEST_SEARCH_ID}" in data["message"]
@@ -489,7 +513,7 @@ def test_a_busy_writer_lock_says_so_and_still_adds_the_feed(lens, client, monkey
     """The lock is HELD for the seeding, not probed: `mark_run_seen` writes the same ingest
     bookmarks a cron ingest is writing."""
     monkeypatch.setattr(app, "try_acquire_run_lock", lambda _p: None)
-    status, data = _post(client, "/settings/feeds", action="add",
+    status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                          search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
     assert status == 200 and _feeds(lens)[-1]["name"] == "europe-tpm"
     assert "ingest or re-score is running" in data["message"]
@@ -498,6 +522,6 @@ def test_a_busy_writer_lock_says_so_and_still_adds_the_feed(lens, client, monkey
 
 def test_a_task_with_no_runs_says_there_was_no_backlog(lens, client, monkeypatch):
     monkeypatch.setattr(app, "seed_task", lambda *a, **k: 0)
-    _status, data = _post(client, "/settings/feeds", action="add",
+    _status, data = _post(client, "/settings/feeds", action="add", actor="linkedin",
                           search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
     assert "no backlog to skip" in data["message"]

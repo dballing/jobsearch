@@ -812,6 +812,18 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   unapplied edit. And every failure is **fail-soft to the same sentence** (the `--seed`
   command): the config write has already succeeded, so the feed exists, and reporting an
   error for the half that did not happen would be wrong about the half that did.
+- **A new feed's Kind is DETECTED from its scraper or CHOSEN, never defaulted.** Every add
+  form (wizard step 3, add-a-feed, the new-search tab) used to start at LinkedIn, so a
+  career-site task added through the wizard was written with no `actor` and would have been
+  read by the LinkedIn extractor — found by a first-run dry-run, not a test. Now
+  `apify_catalog.actor_kind_for` answers from `KNOWN_ACTOR_KINDS` (the two `fantastic-jobs`
+  actors the extractors were written against, keyed by Apify's `actUsername/actName`, and
+  drift-locked against the extractors' own "Field names from <actor>." comments) BEFORE the
+  sibling-feed precedent, since a sibling may itself be one of those mislabelled feeds. The
+  task's NAME is never consulted. Unknown ⇒ the box is empty and `coerce_feed(new=True)`
+  refuses; an EDIT keeps "absent = linkedin", because an existing line-less feed really does
+  run as LinkedIn and refusing would make every one unsaveable. The page gets the guesses as
+  one server-computed map (`feed_kind_guesses`) so the rule is not re-implemented in JS.
 - **The Apify cross-check is reported in `inert.py`'s vocabulary but produced OUTSIDE it.**
   `inert.py` is pure by contract and this needs the network, so `apify_catalog.feed_notes`
   constructs the same `Inert` dataclass and the template's existing `inert_note` macro renders

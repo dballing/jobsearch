@@ -258,7 +258,8 @@ FEED_BOOL_KEYS = ("exclude_ats_duplicates", "reset_on_change", "fuzzy_dedup")
 FEED_TEXT_KEYS = ("label", "label_from_input")
 
 
-def coerce_feed(submitted: dict, kinds: "tuple[str, ...]") -> tuple[dict, list[str]]:
+def coerce_feed(submitted: dict, kinds: "tuple[str, ...]", *,
+                new: bool = False) -> tuple[dict, list[str]]:
     """One feed form as ``({key: value|None}, errors)``; None means *delete this key*.
 
     The tri-state is the whole job. A feed's booleans are "on", "off" and **absent**, and
@@ -280,6 +281,15 @@ def coerce_feed(submitted: dict, kinds: "tuple[str, ...]") -> tuple[dict, list[s
 
     actor = submitted.get("actor")
     actor = str(actor).strip() if actor is not None else ""
+    # A NEW feed must say which extractor reads it. The page pre-selects the kind when the
+    # task's actor is one we know (`apify_catalog.actor_kind_for`) and otherwise leaves the
+    # box EMPTY rather than on LinkedIn — so "no kind" here means nobody chose, and quietly
+    # writing the default would be a guess: a career-site task read by the LinkedIn extractor
+    # fails with no error anywhere. An EDIT keeps the old meaning (absent = the default),
+    # because a feed already in a file without `actor` genuinely is a LinkedIn feed today.
+    if new and not actor:
+        errors.append("Choose what kind of feed this is (LinkedIn or Career sites). It "
+                      "decides how its results are read, and the wrong one fails quietly.")
     if actor and actor not in kinds:
         errors.append(f"{actor!r} isn't a kind of feed this app can read "
                       f"({' or '.join(kinds)}).")

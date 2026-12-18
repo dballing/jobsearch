@@ -412,7 +412,8 @@ out['setup_after_2'] = app.in_setup_mode()
 r = client.post('/initial-setup/search', json={
     'search_id': 'uk_sre', 'name': 'UK SRE',
     'settings': {'viability.enabled': True, 'viability.prompt': 'Fifteen years of SRE work.'},
-    'feed': {'name': 'linkedin-uk', 'label': 'LinkedIn UK', 'seed': False}})
+    'feed': {'name': 'linkedin-uk', 'label': 'LinkedIn UK', 'actor': 'linkedin',
+             'seed': False}})
 out['step3'] = r.status_code
 out['next'] = (r.get_json() or {}).get('next')
 out['setup_after_3'] = app.in_setup_mode()
@@ -616,6 +617,52 @@ def test_no_offer_when_the_config_already_names_a_capable_model(tmp_path):
     assert out["offer"] is None
 
 
+def test_step_three_knows_a_career_site_task_is_one_and_writes_it_so(tmp_path):
+    """The dry-run that found this: a career-site task created through the wizard came out as
+    `actor: linkedin`, because the form had no Kind and the file therefore no `actor`. The page
+    now offers the box and fills it from the task's actor — with no sibling feed to copy from,
+    which on a fresh install there never is — and the choice reaches the lens file."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+apify_catalog.load_catalog = lambda *a, **k: apify_catalog.Catalog(
+    tasks=apify_catalog.parse_tasks([
+        {'id': 'u~sites', 'name': 'uk-sites', 'actId': 'act-cs',
+         'actUsername': 'fantastic-jobs', 'actName': 'career-site-job-listing-api'}]),
+    schedules=(), fetched_at=0)
+app._apify_memo.update(catalog=None, loaded_at=0)
+_seen = {}
+_orig_render = app.render_template
+app.render_template = lambda name, **kw: (_seen.update({name: kw}), _orig_render(name, **kw))[1]
+client.get('/initial-setup/search')
+out['kinds'] = _seen['setup_search.html']['feed_kinds']
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk', 'name': 'UK', 'settings': {'viability.enabled': False},
+    'feed': {'name': 'uk-sites', 'label': 'sites', 'actor': out['kinds']['uk-sites'],
+             'seed': False}})
+out['create'] = r.status_code
+""")
+    assert out["kinds"] == {"uk-sites": "careersite"}
+    assert out["create"] == 200, out
+    assert config.load_config(config_path).searches[0].tasks[0]["actor"] == "careersite"
+
+
+def test_step_three_refuses_a_feed_whose_kind_nobody_chose(tmp_path):
+    """The task's scraper is unknown (or Apify could not be listed), so the Kind box is empty —
+    and the server refuses rather than writing the LinkedIn default, leaving neither file."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk', 'name': 'UK', 'settings': {'viability.enabled': False},
+    'feed': {'name': 'job-fetch', 'label': 'x', 'actor': '', 'seed': False}})
+out['status'] = r.status_code
+out['message'] = (r.get_json() or {}).get('message', '')
+out['setup'] = app.in_setup_mode()
+""")
+    assert out["status"] == 400 and "Choose what kind of feed" in out["message"]
+    assert out["setup"] is True
+    assert not (tmp_path / "searches").exists(), "a refusal left a lens file behind"
+
+
 def test_step_three_refuses_a_search_with_no_criteria_and_leaves_nothing_behind(tmp_path):
     """`test_create_search.py`'s guarantees, re-run through the wizard, which is what makes the
     delegation to `_create_search` proven rather than asserted in a docstring: the `required`
@@ -650,7 +697,7 @@ def test_an_unknown_task_name_is_a_confirm_not_a_refusal(tmp_path):
 client.post('/initial-setup', data={'api_token': 'apify_api_GOOD'})
 body = {'search_id': 'uk_sre', 'name': 'UK SRE',
         'settings': {'viability.enabled': False},
-        'feed': {'name': 'typo-task', 'label': 'Oops'}}
+        'feed': {'name': 'typo-task', 'label': 'Oops', 'actor': 'linkedin'}}
 r = client.post('/initial-setup/search', json=body)
 out['first'] = [r.status_code, (r.get_json() or {}).get('error')]
 body['confirm'] = {'unknown_task': True}

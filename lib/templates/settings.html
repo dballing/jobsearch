@@ -302,9 +302,14 @@
   </div>
   <div class="col-md-3">
     <label class="form-label small mb-0">Kind</label>
+    {#- A NEW feed (no name yet) starts with no kind chosen: the input listener sets it when
+        the task's actor is known, and otherwise the server refuses until someone picks. An
+        existing feed shows what its file says, with an absent `actor` as the default it
+        really does run under. -#}
     <select class="form-select form-select-sm" data-feed-actor>
+      {% if not t.get('name') %}<option value="" selected>Choose…</option>{% endif %}
       {% for kind in kinds %}
-      <option value="{{ kind }}" {{ 'selected' if t.get('actor', kinds[0]) == kind }}>
+      <option value="{{ kind }}" {{ 'selected' if t.get('name') and t.get('actor', kinds[0]) == kind }}>
         {{ 'LinkedIn' if kind == 'linkedin' else 'Career sites' }}</option>
       {% endfor %}
     </select>
@@ -1515,6 +1520,7 @@
    declaration an onclick calls later, which is what made the breakage hard to spot.) #}
 {% block scripts %}
 <script>
+{% include "_feed_kind.js.html" %}
 // Remember the chosen tab in the URL. Two reasons, both specific to this page: editing
 // config is a save-and-refresh loop, and being thrown back to "Shared settings" every time
 // while you iterate on one lens's prompt is the friction that stops people using the page;

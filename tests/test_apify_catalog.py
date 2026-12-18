@@ -280,3 +280,68 @@ def test_two_dead_schedules_are_both_named():
     why = notes["schedule_name"].why
     assert "'tpm-usa-old' is switched off" in why and "no schedule called 'ghost'" in why
     assert "never receives a run at all" in why
+
+
+# ── Knowing the actors the extractors were written for ────────────────────────────────
+
+_KNOWN = [
+    {"id": "k1", "name": "uk-sites", "actId": "act-cs",
+     "actUsername": "fantastic-jobs", "actName": "career-site-job-listing-api"},
+    {"id": "k2", "name": "uk-linkedin", "actId": "act-li",
+     "actUsername": "fantastic-jobs", "actName": "advanced-linkedin-job-search-api"},
+    {"id": "k3", "name": "homegrown", "actId": "act-mine",
+     "actUsername": "someone", "actName": "my-own-scraper"},
+]
+
+
+def test_a_task_records_which_actor_it_runs_and_an_old_cache_entry_still_parses():
+    """`actUsername/actName` is what Apify's listing says; an entry cached before this field
+    was read lacks both, and must still parse — to an empty actor, not an error."""
+    tasks = {t.name: t for t in apify_catalog.parse_tasks(_KNOWN + _TASKS)}
+    assert tasks["uk-sites"].actor == "fantastic-jobs/career-site-job-listing-api"
+    assert tasks["tpm-linkedin"].actor == ""
+
+
+def test_a_known_actor_needs_no_sibling_which_is_the_fresh_install_case():
+    """The case that bit: a first-run wizard has no feeds to copy a kind from, so a career-site
+    task got no `actor` and ingest would have read it with the LinkedIn extractor."""
+    cat = _catalog(tasks=_KNOWN)
+    assert apify_catalog.actor_kind_for("uk-sites", cat, {}) == "careersite"
+    assert apify_catalog.actor_kind_for("uk-linkedin", cat, {}) == "linkedin"
+    assert apify_catalog.actor_kind_for("homegrown", cat, {}) is None
+
+
+def test_a_known_actor_beats_a_mislabelled_sibling():
+    """A sibling is only a precedent, and feeds written before this existed defaulted to
+    `linkedin` whatever they ran — copying that would propagate the very mistake this fixes."""
+    cat = _catalog(tasks=_KNOWN + [{"id": "k4", "name": "us-sites", "actId": "act-cs",
+                                    "actUsername": "fantastic-jobs",
+                                    "actName": "career-site-job-listing-api"}])
+    assert apify_catalog.actor_kind_for("uk-sites", cat, {"us-sites": "linkedin"}) == "careersite"
+
+
+def test_an_unknown_actor_still_follows_a_sibling_running_it():
+    cat = _catalog(tasks=_KNOWN + [{"id": "k5", "name": "homegrown-2", "actId": "act-mine",
+                                    "actUsername": "someone", "actName": "my-own-scraper"}])
+    assert apify_catalog.actor_kind_for("homegrown", cat, {"homegrown-2": "careersite"}) \
+        == "careersite"
+
+
+def test_the_guess_map_covers_exactly_the_tasks_it_can_tell():
+    """Absent means "leave the Kind box alone" to the page, so a task we cannot tell must not
+    appear — mapping it to the default would snap an unknown scraper to LinkedIn."""
+    assert apify_catalog.feed_kind_guesses(_catalog(tasks=_KNOWN)) == {
+        "uk-sites": "careersite", "uk-linkedin": "linkedin"}
+    assert apify_catalog.feed_kind_guesses(None) == {}
+
+
+def test_every_known_actor_maps_to_a_kind_whose_extractor_names_it():
+    """An entry in the table is a claim that an extractor understands that actor's output, so
+    it is held against the extractors' own comments ("Field names from <actor>.") — a table
+    naming an actor no extractor was written for would hand out a confident wrong answer."""
+    import inspect
+    import ingest
+    source = inspect.getsource(ingest)
+    for actor, kind in apify_catalog.KNOWN_ACTOR_KINDS.items():
+        assert kind in apify_catalog.ACTOR_KINDS
+        assert f"Field names from {actor}." in source, actor

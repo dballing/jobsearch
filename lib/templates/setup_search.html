@@ -111,8 +111,8 @@
   fetched yet whatever you put here.
 </p>
 {% endif %}
-<div class="row g-3">
-  <div class="col-sm-7">
+<div class="row g-3" data-feed-block>
+  <div class="col-sm-5">
     <label class="form-label" for="task">Apify task name</label>
     <input class="form-control" id="task" data-feed-name list="tasklist"
            spellcheck="false" autocomplete="off"
@@ -128,7 +128,19 @@
     </div>
     {% endif %}
   </div>
-  <div class="col-sm-5">
+  {#- Which extractor reads this task. Set for you when the task's scraper is one the app
+      knows (`apify_catalog.KNOWN_ACTOR_KINDS`); offered anyway, because a feed read by the
+      wrong extractor fails quietly and this is the only place on the page to say otherwise. -#}
+  <div class="col-sm-3">
+    <label class="form-label" for="fkind">Kind</label>
+    <select class="form-select" id="fkind" data-feed-actor>
+      <option value="" selected>Choose…</option>
+      {% for kind in actor_kinds %}
+      <option value="{{ kind }}">{{ 'LinkedIn' if kind == 'linkedin' else 'Career sites' }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-sm-4">
     <label class="form-label" for="flabel">Label in the filter bar</label>
     <input class="form-control" id="flabel" data-feed-label placeholder="LinkedIn UK"
            autocomplete="off">
@@ -151,6 +163,7 @@
 
 {% block scripts %}
 <script>
+{% include "_feed_kind.js.html" %}
 // Deliberately NOT the settings page's save machinery. Nothing here is being SAVED — there is
 // no file to write a key into, no mtime to guard and nothing to dirty-track; it is collected
 // and posted once, exactly as the settings page's own create button does (`createSearch`).
@@ -198,9 +211,18 @@ async function finishSetup(btn) {
   // a label and forgot the name is told so, with their draft intact, rather than silently
   // handed a search with no feeds and no explanation.
   const touched = !!(task || label);
+  // Said here so the draft stays put, and checked again server-side (`coerce_feed(new=True)`)
+  // because this is a client claim. Empty means the task's scraper was not one the app knows,
+  // so it could not be filled in — and a guess would be the quiet failure this box prevents.
+  if (touched && !document.querySelector('[data-feed-actor]').value) {
+    say('Choose what kind of feed this is — the task’s scraper isn’t one the app recognises, ' +
+        'so it can’t tell for you.', false);
+    return;
+  }
   const body = {
     search_id: id, name, settings: settingsPayload(), confirm: {},
     feed: touched ? {name: task, label: label,
+                     actor: document.querySelector('[data-feed-actor]').value,
                      seed: document.querySelector('[data-feed-seed]').checked} : null,
   };
   btn.disabled = true;

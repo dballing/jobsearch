@@ -1385,6 +1385,11 @@ def initial_setup_search_form():
         fields=[r for r in resolved if r.field.required],
         tasks=list(catalog.task_names) if catalog else [],
         catalog_known=catalog is not None,
+        # A first search has no sibling feeds, so this is the known-actor table alone — which
+        # is the case it exists for: without it a career-site task picked here was written
+        # with no `actor` and would have been read by the LinkedIn extractor.
+        actor_kinds=apify_catalog.ACTOR_KINDS,
+        feed_kinds=apify_catalog.feed_kind_guesses(catalog),
         has_token=bool(cfg.api_token))
 
 
@@ -3317,6 +3322,12 @@ def settings():
         # renders free-text boxes instead, which is a degraded editor rather than no editor.
         catalog=catalog,
         actor_kinds=apify_catalog.ACTOR_KINDS,
+        # Task → kind, for every task whose kind can be told from its actor, so choosing a task
+        # in an add-a-feed form sets Kind for you. The sibling precedent is what each feed is
+        # set to NOW, with an absent `actor` read as the default it actually runs under.
+        feed_kinds=apify_catalog.feed_kind_guesses(catalog, {
+            str(t.get("name") or ""): str(t.get("actor") or apify_catalog.ACTOR_KINDS[0])
+            for se in cfg.searches for t in (se.own or {}).get("tasks") or []}),
         unreferenced_tasks=apify_catalog.unreferenced_tasks(configured_tasks, catalog),
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
         # The resume library, which is cross-search state — hence the shared tab, and hence
@@ -4089,7 +4100,8 @@ def settings_feeds():
             f"ingest resumes from where it left off rather than re-importing the backlog "
             f"(use ./ingest.sh --seed {search.id} if you want to skip it)."))
 
-    values, errors = settings_write.coerce_feed(payload, apify_catalog.ACTOR_KINDS)
+    values, errors = settings_write.coerce_feed(payload, apify_catalog.ACTOR_KINDS,
+                                                new=action != "update")
     if errors:
         return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
     name = str(values["name"])
@@ -4280,7 +4292,8 @@ def _create_search(cfg: AppConfig, payload: dict, *, verify, can_seed: bool,
 
     feed, feed_values = payload.get("feed") or None, None
     if feed:
-        feed_values, ferrors = settings_write.coerce_feed(feed, apify_catalog.ACTOR_KINDS)
+        feed_values, ferrors = settings_write.coerce_feed(feed, apify_catalog.ACTOR_KINDS,
+                                                          new=True)
         if ferrors:
             return dict(error="invalid", message=" ".join(ferrors), problems=ferrors), 400
         task_name = str(feed_values["name"])

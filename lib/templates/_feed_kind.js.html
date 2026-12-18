@@ -1,0 +1,19 @@
+// Picking a task sets its Kind. The map is `apify_catalog.feed_kind_guesses` — computed
+// server-side, so the rule (known actor first, then a sibling running the same one) lives in
+// one place and not also here. Only on the user's own edit of the name, never on load, so a
+// saved feed always renders exactly as its file says; and only for tasks the map knows, so an
+// unrecognised scraper leaves whatever was chosen alone rather than snapping it to LinkedIn.
+// Without this every add form defaulted to LinkedIn whatever the task ran, and a career-site
+// feed read by the LinkedIn extractor fails quietly.
+const FEED_KINDS = {{ feed_kinds | default({}) | tojson }};
+document.addEventListener('input', ev => {
+  const name = ev.target.closest && ev.target.closest('[data-feed-name]');
+  if (!name) return;
+  const kind = FEED_KINDS[name.value.trim()];
+  const box = name.closest('[data-feed-form], [data-feed-block]');
+  const select = box && box.querySelector('[data-feed-actor]');
+  if (kind && select && select.value !== kind) {
+    select.value = kind;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+});

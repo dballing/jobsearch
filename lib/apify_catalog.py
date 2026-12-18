@@ -45,15 +45,31 @@ APIFY_BASE = "https://api.apify.com/v2"
 # LinkedIn extractor, which is why the settings page offers a choice rather than a text box.
 ACTOR_KINDS = ("linkedin", "careersite")
 
+# The Apify actors the two extractors in `ingest.py` were WRITTEN AGAINST (each extractor's own
+# comment names its actor), as Apify's listing names them: `actUsername/actName`. This is what
+# lets a brand-new install pick the right kind with no sibling feed to copy from — the case
+# that bit: a first-run wizard on a career-site task wrote no `actor`, so ingest would have
+# read it with the LinkedIn extractor. It is code-coupled knowledge, not configuration: an
+# entry here is a claim that the extractor understands that actor's output, which only a
+# change to the extractor can make true.
+KNOWN_ACTOR_KINDS = {
+    "fantastic-jobs/advanced-linkedin-job-search-api": "linkedin",
+    "fantastic-jobs/career-site-job-listing-api": "careersite",
+}
+
 
 @dataclass(frozen=True)
 class Task:
     """One saved Apify task. `act_id` is which actor it runs, which is what lets a new feed
-    guess its own `actor` kind from a sibling that already runs the same scraper."""
+    guess its own `actor` kind from a sibling that already runs the same scraper; `actor` is
+    that actor's readable `username/name`, which is what lets it guess with no sibling at all
+    (see `KNOWN_ACTOR_KINDS`). Empty when Apify did not say — including in a cache written
+    before this field was read, which is why it defaults."""
     id: str
     name: str
     title: str
     act_id: str
+    actor: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,9 +137,12 @@ def parse_tasks(items: object) -> tuple[Task, ...]:
         name = str(item.get("name") or "").strip()
         if not name:
             continue
+        owner = str(item.get("actUsername") or "").strip()
+        act = str(item.get("actName") or "").strip()
         out.append(Task(id=str(item.get("id") or ""), name=name,
                         title=str(item.get("title") or "").strip(),
-                        act_id=str(item.get("actId") or "")))
+                        act_id=str(item.get("actId") or ""),
+                        actor=f"{owner}/{act}" if owner and act else ""))
     return tuple(sorted(out, key=lambda t: t.name))
 
 
@@ -315,18 +334,49 @@ def actor_kind_for(task_name: str, catalog: "Catalog | None",
                    configured: "dict[str, str] | None" = None) -> "str | None":
     """Which extractor a newly-added feed should default to, or None for "can't tell".
 
-    Inferred from the ACTOR, not the name: a task that runs the same Apify actor as a feed you
-    have already labelled `careersite` is the same kind of scraper, whatever it is called.
-    Guessing from the name instead (`*-career-sites`) would be a naming convention this app
-    invented and the account has never heard of.
+    Inferred from the ACTOR, never the task's name: guessing from a `*-career-sites` suffix
+    would be a naming convention this app invented and the account has never heard of.
+
+    Two sources, in this order, and the order is the point:
+
+    1. **A known actor** (`KNOWN_ACTOR_KINDS`) — the actors the extractors were written for.
+       First, because it is the only source that works on a fresh install (no feeds yet), and
+       because it is AUTHORITATIVE where the other is only a precedent: a sibling feed may
+       itself be mislabelled — a feed written before this existed defaulted to `linkedin`
+       whatever it ran — and copying its kind would propagate exactly that mistake.
+    2. **A sibling feed running the same actor** — for an actor we don't know (a fork, a
+       different scraper whose output happens to match), where the user's own earlier choice
+       is the best evidence there is.
     """
     if catalog is None:
         return None
     task = catalog.task(task_name)
-    if task is None or not task.act_id:
+    if task is None:
+        return None
+    if task.actor in KNOWN_ACTOR_KINDS:
+        return KNOWN_ACTOR_KINDS[task.actor]
+    if not task.act_id:
         return None
     by_act = {t.name: t.act_id for t in catalog.tasks}
     for other, kind in (configured or {}).items():
         if other != task_name and by_act.get(other) == task.act_id and kind in ACTOR_KINDS:
             return kind
     return None
+
+
+def feed_kind_guesses(catalog: "Catalog | None",
+                      configured: "dict[str, str] | None" = None) -> dict[str, str]:
+    """`{task name: kind}` for every task in the account whose kind `actor_kind_for` can tell.
+
+    Computed server-side for the WHOLE listing and handed to the page as one map, so picking a
+    task in any add-a-feed form can set its Kind with no request — and so the guess comes from
+    the one function above rather than a second copy of its rules in JavaScript. Tasks it
+    cannot tell are absent, which the page reads as "leave the Kind box alone".
+    """
+    if catalog is None:
+        return {}
+    out = {}
+    for task in catalog.tasks:
+        if kind := actor_kind_for(task.name, catalog, configured):
+            out[task.name] = kind
+    return out

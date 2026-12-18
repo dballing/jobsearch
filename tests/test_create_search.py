@@ -359,7 +359,7 @@ def test_a_feed_can_be_created_with_the_search(installed, client, monkeypatch):
 def test_the_created_search_with_its_feed_loads(installed, client, monkeypatch):
     canonical, _searches = installed
     monkeypatch.setattr(app, "_seed_new_feed", lambda *a: None)
-    assert _post(client, feed={"name": "europe-task", "label": "eu"})[0] == 200
+    assert _post(client, feed={"actor": "linkedin", "name": "europe-task", "label": "eu"})[0] == 200
     cfg = config.load_config(canonical)
     created = cfg.get_search("eu-tpm")
     assert [t["name"] for t in created.tasks] == ["europe-task"]
@@ -383,7 +383,7 @@ def test_a_feed_with_no_task_name_is_refused_rather_than_dropped(installed, clie
     search with no feeds and no explanation."""
     canonical, searches = installed
     before = canonical.read_text()
-    status, data = _post(client, feed={"name": "  ", "label": "eu"})
+    status, data = _post(client, feed={"actor": "linkedin", "name": "  ", "label": "eu"})
     assert status == 400 and "task name is required" in data["message"]
     assert canonical.read_text() == before and not list(searches.glob("eu*.toml"))
 
@@ -399,13 +399,13 @@ def test_a_feed_naming_a_task_the_account_lacks_asks_first(installed, client, mo
         tasks=(apify_catalog.Task(id="t1", name="real-task", title="", act_id="a"),),
         schedules=(), fetched_at=0.0, stale=False)
     monkeypatch.setattr(app, "get_apify_catalog", lambda: catalog)
-    status, data = _post(client, feed={"name": "typo-task"})
+    status, data = _post(client, feed={"actor": "linkedin", "name": "typo-task"})
     assert status == 409 and data["error"] == "unknown_task"
     assert "real-task" in data["message"]
     assert canonical.read_text() == before and not list(searches.glob("eu*.toml"))
 
     monkeypatch.setattr(app, "_seed_new_feed", lambda *a: None)
-    status, _data = _post(client, feed={"name": "typo-task"},
+    status, _data = _post(client, feed={"actor": "linkedin", "name": "typo-task"},
                           confirm={"unknown_task": True})
     assert status == 200
 
@@ -417,8 +417,8 @@ def test_seeding_is_offered_with_the_feed_and_not_without_one(installed, client,
     calls = []
     monkeypatch.setattr(app, "_seed_new_feed",
                         lambda cfg, sid, task: calls.append((sid, task)) or "seeded.")
-    _post(client, search_id="eu-a", feed={"name": "t", "seed": True})
-    _post(client, search_id="eu-b", feed={"name": "t", "seed": False})
+    _post(client, search_id="eu-a", feed={"actor": "linkedin", "name": "t", "seed": True})
+    _post(client, search_id="eu-b", feed={"actor": "linkedin", "name": "t", "seed": False})
     _post(client, search_id="eu-c")
     assert calls == [("eu-a", "t")]
 
@@ -494,7 +494,7 @@ def test_a_created_search_can_immediately_take_another_feed(installed, client):
     canonical, searches = installed
     _post(client)
     app._active_config = config.load_config(canonical)
-    resp = client.post("/settings/feeds", json={"action": "add", "search_id": "eu-tpm",
+    resp = client.post("/settings/feeds", json={"action": "add", "actor": "linkedin", "search_id": "eu-tpm",
                                                 "name": "europe-task", "label": "eu"})
     assert resp.status_code == 200
     parsed = tomllib.loads((searches / "eu-tpm.toml").read_text())
