@@ -39,6 +39,7 @@ from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        warn_effort_ignored)
 from spend import (SCHEMA as SPEND_SCHEMA, ensure_spend_ledger, record_apify_run,
                    record_usage, search_spend)
+from resume_store import SCHEMA as RESUMES_SCHEMA
 from reformat import content_preserved, description_hash, reformat_description
 from runlock import acquire_run_lock
 
@@ -174,7 +175,14 @@ CREATE TABLE IF NOT EXISTS job_search_state (
     PRIMARY KEY (job_id, search_id)
 );
 CREATE INDEX IF NOT EXISTS idx_jss_search ON job_search_state(search_id, status);
-""" + SPEND_SCHEMA  # per-call AI cost ledger (DDL owned by spend.py; see that module)
+""" + SPEND_SCHEMA + RESUMES_SCHEMA
+# Per-call AI cost ledger + the resume library. Both DDLs are owned by the module that reads
+# them (spend.py / resume_store.py), and both arrive here because `ensure_schema` runs on every
+# open of every entry point — so a plain `CREATE TABLE IF NOT EXISTS` reaches a live database,
+# not just a fresh one. `ensure_spend_ledger` exists ON TOP of that because it also renames the
+# pre-Apify `ai_usage` table; `resume_store.ensure_resumes` has no such migration to do, so it
+# is deliberately NOT called from the migration paths — a call that cannot fail is a call no
+# test can defend. It is there for a caller holding a bare connection (tools/resumes.py).
 
 # Legacy/default search id — the single implicit search (Path A) and the id every
 # pre-multi-search row is backfilled under. Mirrors config.DEFAULT_SEARCH_ID (kept here
