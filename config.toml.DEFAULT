@@ -63,6 +63,11 @@
 # move the data for you. It is this file, the one everybody inherits, that must hold
 # still. `tests/test_shipped_defaults.py` fails the suite if either moves, and says what
 # a real migration would owe.
+#
+# Belt and braces: the app also writes these two into your own config.toml at their
+# current value the first time ingest or rescore runs (and offers a button in the web UI),
+# precisely so nobody is left inheriting them. That makes this a backstop rather than the
+# only line of defence — but it only covers installs that have run since, so the rule stands.
 # ─────────────────────────────────────────────────────────────────────────────────────
 
 # Database file — where every job, note and attachment record is stored. Set this in your

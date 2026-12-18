@@ -16,6 +16,7 @@ import tomllib
 import pytest
 
 import app
+import config
 import ingest
 import relocate
 import runlock
@@ -474,7 +475,7 @@ def test_the_refusal_the_dialog_shows_carries_a_message(relocatable, client):
 # a path that probably doesn't exist, `ensure_schema` creates an empty database there, and it
 # looks exactly like a working one with no jobs yet.
 
-def test_clearing_a_pinned_path_that_means_a_different_file_is_refused(relocatable, client):
+def test_resetting_a_pinned_path_that_means_a_different_file_is_refused(relocatable, client):
     """The fixture's database is at an absolute tmp path, so the shipped `jobs.db` resolves
     somewhere else entirely — which makes this the dangerous case, and it must refuse."""
     canonical, db, _uploads = relocatable
@@ -487,12 +488,12 @@ def test_clearing_a_pinned_path_that_means_a_different_file_is_refused(relocatab
     assert app.DB_PATH == str(db)                   # still pointing at the real one
 
 
-def test_clearing_a_pinned_path_that_means_the_same_file_just_deletes_the_key(
+def test_resetting_a_pinned_path_to_the_same_file_rewrites_it_the_short_way(
         relocatable, client, tmp_path, monkeypatch):
     """The case this exists for: `/long/path/to/jobs.db` and the shipped `jobs.db` are the
-    same bytes, so clearing the key is a pure re-spelling. Nothing moves, and crucially the
-    restart banner must NOT fire — `config_drift` compares strings, so the re-point is what
-    keeps it honest."""
+    same bytes, so this is a pure re-spelling. Nothing moves, the VALUE is written rather than
+    the key removed, and crucially the restart banner must NOT fire — `config_drift` compares
+    strings, so the re-point is what keeps it honest."""
     canonical, db, _uploads = relocatable
     monkeypatch.chdir(tmp_path)                     # what `jobs.db` resolves against
     assert os.path.realpath("jobs.db") == os.path.realpath(str(db))
@@ -501,8 +502,8 @@ def test_clearing_a_pinned_path_that_means_the_same_file_just_deletes_the_key(
     assert status == 200, data
     assert "same file" in data["message"]
     assert db.exists() and db.stat().st_size > 0    # untouched
-    assert "db_path" not in tomllib.loads(canonical.read_text())["basics"]
-    # The effective value is now the shipped one, and the process agrees — so no banner.
+    # WRITTEN, not deleted: an absent key would follow config.toml.DEFAULT forever after.
+    assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == "jobs.db"
     assert app.current_config().db_path == "jobs.db"
     assert app.config_drift() == []
 
@@ -535,7 +536,7 @@ def test_a_path_the_file_never_declared_is_not_offered_a_reset(config_file, clie
     assert info["declared"] is False
 
 
-def test_clearing_still_refuses_an_env_pinned_path(relocatable, client, monkeypatch):
+def test_resetting_still_refuses_an_env_pinned_path(relocatable, client, monkeypatch):
     """Same reason the move does: the file value is permanently inert, so the key would be
     deleted and the process would carry on reading the environment's path regardless."""
     canonical, _db, _uploads = relocatable
@@ -545,11 +546,13 @@ def test_clearing_still_refuses_an_env_pinned_path(relocatable, client, monkeypa
     assert status == 409 and canonical.read_text() == before
 
 
-# ── Landing ON the default is expressed by absence ───────────────────────────────────────
-# "Move my database to jobs.db" and "reset db_path to the default" are the same intent, and
-# writing `db_path = "jobs.db"` satisfies only the first: the right bytes in the right place,
-# but the key still reads as *set* on the settings page and no longer follows the shipped
-# value. Both routes in — move and start-fresh — delete the key instead.
+# ── Landing on the default still RECORDS the path ────────────────────────────────────────
+# The tempting tidy-up is to delete the key when the destination is the shipped default, so
+# the field reads "default" again. That is the hazard, not the fix: absence means "follow
+# config.toml.DEFAULT", so an upstream change to that file would re-point the install onto a
+# path that probably doesn't exist, where the schema helper creates an empty database — every
+# page still serving, no jobs shown, and no banner possible because nothing was edited here.
+# These two keys name where the DATA is, so they are recorded, never inferred.
 
 @pytest.fixture
 def named_db(config_file, tmp_path, monkeypatch):
@@ -573,54 +576,126 @@ def named_db(config_file, tmp_path, monkeypatch):
     return canonical, db, uploads
 
 
-def test_moving_onto_the_default_removes_the_key_instead_of_writing_it(named_db, client):
+def test_moving_onto_the_default_writes_the_key_rather_than_deleting_it(named_db, client):
     canonical, db, _uploads = named_db
     status, data = _move(client, field="basics.db_path", to="jobs.db", mode="move")
     assert status == 200, data
-    assert "removed from" in data["message"]
-    assert "db_path" not in tomllib.loads(canonical.read_text())["basics"]
+    assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == "jobs.db"
     assert (db.parent / "jobs.db").exists() and not db.exists()
-    assert app.current_config().db_path == "jobs.db"
     assert app.config_drift() == []
 
 
-def test_starting_fresh_on_the_default_also_removes_the_key(named_db, client):
+def test_starting_fresh_on_the_default_also_writes_the_key(named_db, client):
     """The other way to the same place: a new empty database under the default name, with the
-    old one left where it is."""
+    old one left where it is — and the path recorded either way."""
     canonical, db, _uploads = named_db
     status, data = _move(client, field="basics.db_path", to="jobs.db", mode="fresh")
     assert status == 200, data
-    assert "db_path" not in tomllib.loads(canonical.read_text())["basics"]
+    assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == "jobs.db"
     assert db.exists()                                     # the old one is untouched
     assert sqlite3.connect(db).execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
     assert sqlite3.connect(db.parent / "jobs.db").execute(
         "SELECT count(*) FROM jobs").fetchone()[0] == 0
 
 
-def test_moving_the_uploads_folder_onto_its_default_removes_the_key(named_db, client):
+def test_moving_the_uploads_folder_onto_its_default_writes_the_key(named_db, client):
     canonical, _db, uploads = named_db
     status, data = _move(client, field="basics.uploads_dir", to="uploads", mode="move")
     assert status == 200, data
-    assert "uploads_dir" not in tomllib.loads(canonical.read_text())["basics"]
+    assert tomllib.loads(canonical.read_text())["basics"]["uploads_dir"] == "uploads"
     assert (uploads.parent / "uploads" / "cv.pdf").exists()
-    assert app.current_config().uploads_dir == "uploads"
 
 
-def test_moving_somewhere_that_is_not_the_default_still_writes_the_key(named_db, client,
-                                                                      tmp_path):
-    """The rule is about the DEFAULT, not about moving — an ordinary relocation must still
-    record where it went, or the next start would look in the wrong place."""
+def test_no_relocation_ever_leaves_a_pinned_path_undeclared(named_db, client, tmp_path):
+    """The invariant behind all three: whatever route you take and wherever you land, the key
+    is in the file afterwards. An undeclared pinned path is the thing we never create."""
     canonical, _db, _uploads = named_db
-    target = tmp_path / "elsewhere.db"
-    status, data = _move(client, field="basics.db_path", to=str(target), mode="move")
-    assert status == 200, data
-    assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == str(target)
-    assert "removed from" not in data["message"]
+    for to, mode in (("jobs.db", "move"), (str(tmp_path / "e1.db"), "move"),
+                     (str(tmp_path / "e2.db"), "fresh")):
+        assert _move(client, field="basics.db_path", to=to, mode=mode)[0] == 200
+        assert config.undeclared_pinned_paths(canonical) == ()
 
 
-def test_the_preview_warns_before_the_click_that_the_key_will_be_removed(named_db, client,
-                                                                         tmp_path):
-    on = client.get("/settings/relocate?field=basics.db_path&to=jobs.db").get_json()
-    off = client.get("/settings/relocate?field=basics.db_path"
-                     f"&to={tmp_path / 'elsewhere.db'}").get_json()
-    assert on["to_is_default"] is True and off["to_is_default"] is False
+# ── Writing the paths down ───────────────────────────────────────────────────────────────
+# These two ship with defaults like every other key, and unlike every other key the default
+# must not be *inherited*: absence means "follow config.toml.DEFAULT", so an upstream change
+# to that file re-points the install with nobody choosing anything. So the batch runs write
+# the current effective value into the user's own file, and the web app reports it with a
+# button rather than mutating config.toml inside a page load.
+
+def test_an_undeclared_path_is_reported(config_file, tmp_path):
+    canonical = config_file(f'[basics]\nuploads_dir = "{tmp_path}"\n',
+                            lens='[viability]\nenabled = false\n')
+    assert config.undeclared_pinned_paths(canonical) == ("db_path",)
+
+
+def test_a_bare_top_level_key_counts_as_declared(config_file, tmp_path):
+    """Pre-[basics] configs keep these at the top level and `_flatten_basics` lifts them at
+    load, so treating a bare key as undeclared would make --fixbasics look like a regression."""
+    canonical = config_file(f'db_path = "{tmp_path / "j.db"}"\nuploads_dir = "{tmp_path}"\n',
+                            lens='[viability]\nenabled = false\n')
+    assert config.undeclared_pinned_paths(canonical) == ()
+
+
+def test_materializing_writes_the_effective_value_and_changes_nothing_else(config_file,
+                                                                           tmp_path):
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    before = config.load_config(canonical)
+    written, err = config.materialize_pinned_paths(
+        canonical, {"db_path": before.db_path, "uploads_dir": before.uploads_dir})
+    assert err is None and set(written) == {"db_path", "uploads_dir"}
+    after = config.load_config(canonical)
+    # The whole point: more explicit, identically behaved.
+    assert (after.db_path, after.uploads_dir) == (before.db_path, before.uploads_dir)
+    assert config.effective_snapshot(after) == config.effective_snapshot(before)
+    assert config.undeclared_pinned_paths(canonical) == ()
+
+
+def test_materializing_twice_is_a_no_op(config_file, tmp_path):
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    cfg = config.load_config(canonical)
+    vals = {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir}
+    config.materialize_pinned_paths(canonical, vals)
+    text = canonical.read_text()
+    assert config.materialize_pinned_paths(canonical, vals) == ((), None)
+    assert canonical.read_text() == text
+
+
+def test_materializing_leaves_a_declared_path_alone(config_file, tmp_path):
+    """Only the MISSING ones are written. A user who set an absolute path keeps it."""
+    mine = str(tmp_path / "mine.db")
+    canonical = config_file(f'[basics]\ndb_path = "{mine}"\n',
+                            lens='[viability]\nenabled = false\n')
+    cfg = config.load_config(canonical)
+    written, err = config.materialize_pinned_paths(
+        canonical, {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir})
+    assert err is None and written == ("uploads_dir",)
+    assert tomllib.loads(canonical.read_text())["basics"]["db_path"] == mine
+
+
+def test_the_route_writes_them_down(relocatable, client, config_file, tmp_path, monkeypatch):
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
+    monkeypatch.setattr(app, "_active_mtime", 0.0)
+    resp = client.post("/settings/pin-paths")
+    assert resp.status_code == 200 and resp.get_json()["changed"] == 2
+    assert config.undeclared_pinned_paths(canonical) == ()
+    # Idempotent, and says so rather than reporting a phantom change.
+    again = client.post("/settings/pin-paths")
+    assert again.status_code == 200 and again.get_json()["changed"] == 0
+
+
+def test_the_notice_skips_a_path_the_environment_owns(config_file, tmp_path, monkeypatch):
+    """JOBSEARCH_DB makes the file value permanently inert, so writing it down would fix
+    nothing — advertising a button that cannot work is worse than staying quiet."""
+    canonical = config_file('[basics]\nusername = "u"\n',
+                            lens='[viability]\nenabled = false\n')
+    monkeypatch.setattr(app, "_config_path", canonical)
+    monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
+    monkeypatch.setattr(app, "_active_mtime", 0.0)
+    monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (app.DB_PATH, True))
+    monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (app.UPLOADS_DIR, False))
+    assert app._unpinned_paths() == ["the attachments folder"]

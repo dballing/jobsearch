@@ -356,23 +356,46 @@ What it does for you:
   nothing is tracking stays put), refusing up front if any name already exists at the
   destination. *Start fresh* says how many records will point at files that are no longer
   there, and where the files remain.
-Whichever route you take, **landing on the shipped default removes the setting rather than
-writing it** — move your database to `jobs.db`, or stand a fresh one up there, and `db_path`
-disappears from `config.toml` and the field goes back to reading *default*. Writing
-`db_path = "jobs.db"` would put the file in the right place and still leave the key pinned to
-today's value; "move it back to the default" means the other thing. The dialog says so before
-you click.
-
 - **Use the default** — a third option, offered only when the key is actually in your file.
-  Every other setting gets a plain *Reset to the shipped default*; these two can't, because
-  clearing one is only **sometimes** a no-op and the difference doesn't show on the page. If
-  the shipped default names the same file — `/Users/me/src/jobsearch/jobs.db` and `jobs.db`
-  resolve to the same bytes when the app runs from the repo root — then deleting the key just
-  re-spells the path: nothing moves, nothing restarts. If it names a *different* file,
-  deleting the key would point the app at an empty `jobs.db` it would happily create, so the
-  button is disabled and the dialog says to enter that path and choose move-or-fresh
-  explicitly. The app works out which case you're in (by resolving both paths the way SQLite
-  would) rather than asking you to.
+  It sets the path to the standard location (`jobs.db` / `uploads`) — **written out, not left
+  blank**, which is the one way these two differ from every other setting's *Reset*. If the
+  default names the same file your data is already in (`/Users/me/src/jobsearch/jobs.db` and
+  `jobs.db` are the same bytes when the app runs from the repo root), that's a pure
+  re-spelling: nothing moves, nothing restarts. If it names a *different* file, setting it
+  would point the app at an empty `jobs.db` it would happily create, so the button is disabled
+  and the dialog says to enter that path and choose move-or-fresh explicitly. The app works
+  out which case you're in — by resolving both paths the way SQLite would — rather than asking
+  you to.
+
+### Why these two paths are always written down
+
+`db_path` and `uploads_dir` ship with defaults like everything else, but they're the only
+settings the app writes into *your* `config.toml` on its own. Everywhere else, leaving a key
+out is the healthy state: it means "follow the shipped default", and when that default is
+retuned upstream you get the improvement on your next `git pull`.
+
+These two name **where your data is**, and that makes absence a trap. An install that never
+wrote them down keeps no record of the old value — so if the shipped default ever changed,
+the app would simply start looking somewhere else, create an empty database there, and serve
+every page as though nothing had happened while every job, status, note and attachment sat at
+the old path with nothing pointing at it. No prompt, and not even the restart banner, because
+from the config's point of view nothing was edited.
+
+So the first `./ingest.sh` or `./rescore_viability.sh` after an upgrade writes the current
+value into your config and says so:
+
+```
+NOTE: basics.uploads_dir was not set, so it followed config.toml.DEFAULT. Written into
+      your config at the current value so a future change to the shipped defaults cannot
+      move your data.
+```
+
+Nothing about how the app behaves changes — it writes the value the config already resolved
+to, and refuses if that turns out not to be true. The web UI shows a notice with a **Write it
+down** button rather than editing your config during a page load, and skips the notice
+entirely for a path that `JOBSEARCH_DB` already overrides, where writing the file would fix
+nothing. Every relocation records its destination for the same reason, even when you move
+back to the standard location.
 
 Either way the app keeps working afterwards — no restart, because the move is a thing the app
 did rather than a setting that went stale underneath it. (The restart banner still appears if

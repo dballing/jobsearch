@@ -334,6 +334,32 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     a cron ingest reads a config pointing at a database that isn't there yet. If the config
     write then fails, the message says the data moved and names the key to set by hand — a bare
     "write failed" would leave someone with a database they can't find.
+  * **`db_path`/`uploads_dir` are shipped with defaults but MATERIALIZED into the user's own
+    file, and that inverts the usual "reset = delete the line" rule.** For every other key,
+    absence is the healthy state: it means "follow the shipped file", and an upstream retune
+    arrives on a pull and behaves slightly differently. For these two, absence is the hazard —
+    they name WHERE THE DATA IS, and an install that never wrote them down keeps no record to
+    notice a changed default against. So `config.undeclared_pinned_paths` /
+    `materialize_pinned_paths` write the value the config ALREADY resolves to (a behavioural
+    no-op by construction — `verify_candidate` is called with `expect_changed=set()`, and the
+    guard is total precisely because nothing should change). Consequences to keep straight:
+    every relocation WRITES the key even when it lands on the shipped default, "Use the
+    default" writes the value rather than deleting the key, and no path through
+    `relocate_pinned` may leave one undeclared
+    (`test_no_relocation_ever_leaves_a_pinned_path_undeclared`).
+  * **The materialization runs from the BATCH entry points, not the web app.** `ingest.py` and
+    `rescore_viability.py` do it after `load_config` and print a NOTE; they run on cron, so the
+    hole closes within hours unasked, and they already own a writer lock and a log nobody is
+    reading mid-click. `app.py` only REPORTS it — an app-wide notice in `base.html` plus
+    `POST /settings/pin-paths` — because silently rewriting someone's config during a page
+    render is a surprise in the present to fix a hazard in the future. Every other config write
+    in this repo is request-initiated or an explicit CLI migrator; keep it that way. The notice
+    skips an ENV-sourced path (`JOBSEARCH_DB`), for the same reason the relocation refuses one:
+    the file value is inert there, so the button would advertise a fix that cannot work. Its
+    Jinja block is whitespace-controlled (`{#- … -#}`, `{%- if %}`, `{%- endif %}` with no blank
+    line before the drift banner) so a page WITHOUT the notice renders byte-identically —
+    `mock_screenshot.html` is a whole-page golden driving a committed PNG, and three blank lines
+    from an `{% if %}` that didn't fire is churn with no reader.
   * **`db_path` and `uploads_dir` in `config.toml.DEFAULT` MUST NEVER CHANGE.** Every other
     shipped default can be retuned — it arrives on a pull and the next run behaves slightly
     differently. These two name WHERE THE DATA IS, and an install that never set them keeps no
@@ -349,18 +375,9 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     decision. If one ever genuinely must move, the test is not the obstacle — the migration
     is: a startup check that notices the OLD path still holds a database while the new one is
     absent or newly-empty, and either adopts it or refuses to start naming both paths. Note
-    the asymmetry with everything else in this section: making "reset to the default" easy
-    *grows* the population riding the undeclared value, so the two decisions are linked.
-  * **Landing ON the shipped default is expressed by ABSENCE, not by writing the default's own
-    value.** `relocate_pinned` deletes the key when `realpath(target) == realpath(shipped)`,
-    for both `move` and `fresh`. Writing `db_path = "jobs.db"` would put the right bytes in
-    the right place and still leave the key reading as *set* on the settings page and no
-    longer following the shipped value — which is the difference between arriving at the
-    default and resetting to it, and "move my DB back to jobs.db" means the second. The
-    re-point then uses the EFFECTIVE value (the shipped spelling), not what was typed, or
-    `_compute_drift`'s string compare leaves a restart banner up over a path that is exactly
-    where the app is looking. `to_is_default` is in the preview so the dialog says this before
-    the click, not in the result.
+    Materialization (above) is the primary fix and this is the backstop: it only protects an
+    install that has run the batch at least once since, which is every real one but not a
+    guarantee.
   * **"Use the default" is a THIRD mode, and deliberately not the ordinary Reset button.**
     Every catalogued field gets "reset to the shipped default" = delete the line; for these
     two that is only SOMETIMES a no-op, and the difference is invisible on the page. If the

@@ -1755,3 +1755,71 @@ def aggregator_pattern_count(text: str, name: str) -> int:
     """
     found = find_aggregator_entry(text.splitlines(keepends=True), name)
     return found[3] if found else 0
+
+
+# ── Pinned paths: shipped as a default, but materialized into the user's own file ──────────
+
+# The two keys that name WHERE THE DATA IS. Defined here rather than in app.py because
+# config.py owns the writer and cannot import app; app.py's _PINNED_CONFIG_FIELDS is this
+# tuple, and a test drift-locks them.
+PINNED_PATH_KEYS = ("db_path", "uploads_dir")
+
+
+def undeclared_pinned_paths(config_path) -> tuple[str, ...]:
+    """Which of :data:`PINNED_PATH_KEYS` the user's own file does not declare.
+
+    Absence is the hazard, not a wrong value. These two are shipped with defaults like every
+    other key, but every other key can be retuned upstream harmlessly — a changed fuzzy
+    threshold arrives on a pull and the next ingest matches a little differently. A changed
+    path arrives on a pull and the app opens a DIFFERENT FILE, which it then creates empty,
+    serving every page as if nothing were wrong while the real data sits elsewhere with
+    nothing pointing at it. An install that never set the key keeps no record of the old value
+    to notice the change against.
+
+    So the fix is to stop inheriting: write the current effective value into the user's file,
+    where a future upstream edit cannot reach it. Reads the RAW parse, not the overlay —
+    `AppConfig.shared` has the shipped value merged in and so can never answer this.
+    """
+    try:
+        with open(config_path, "rb") as fh:
+            raw = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return ()
+    basics = raw.get("basics") or {}
+    # Pre-[basics] configs keep these at the top level; `_flatten_basics` lifts them at load,
+    # so a bare key counts as declared here too or --fixbasics would look like a regression.
+    return tuple(k for k in PINNED_PATH_KEYS if k not in basics and k not in raw)
+
+
+def materialize_pinned_paths(config_path, values: dict) -> tuple[tuple[str, ...], "str | None"]:
+    """Write the effective value of any undeclared pinned path into the user's config.
+
+    ``values`` maps key → the value to write (the caller resolves it; this module does not
+    decide policy). Returns ``(written_keys, error)``; ``((), None)`` means there was nothing
+    to do, which is the common case after the first run.
+
+    Verify-before-write like every other writer here: the candidate goes through the real
+    loader and the effective config must come out changed in exactly these keys — which, since
+    we write the value it already resolves to, means NO key changes value at all. That is the
+    point. A materialization that altered any effective setting would be a bug, so the check
+    is `expect_changed=set()` and the guard is total.
+    """
+    missing = undeclared_pinned_paths(config_path)
+    if not missing:
+        return (), None
+    path = Path(config_path)
+    try:
+        original = path.read_text(encoding="utf-8")
+    except OSError as e:
+        return (), f"could not read {path.name}: {e}"
+    nl = "\r\n" if "\r\n" in original else "\n"
+    changes = {("basics", k): encode_toml_value(values[k]) for k in missing if k in values}
+    if not changes:
+        return (), None
+    candidate = set_keys(original, changes, nl)
+    ok, why = verify_candidate(path, {path: candidate}, set())
+    if not ok:
+        return (), why
+    if err := write_config_atomically(path, candidate):
+        return (), err
+    return tuple(k for (_stanza, k) in changes), None

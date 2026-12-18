@@ -37,8 +37,9 @@ import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
-                    load_shipped_defaults, remove_aggregator_name, toml_basic_string,
-                    verify_candidate, write_config_atomically)
+                    load_shipped_defaults, materialize_pinned_paths, remove_aggregator_name,
+                    toml_basic_string, undeclared_pinned_paths, verify_candidate,
+                    write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
 from config import set_keys as config_set_keys
@@ -177,6 +178,25 @@ def _compute_drift(cfg: AppConfig, pinned_startup: dict[str, tuple[str, bool]]) 
         if getattr(cfg, field) != start_val:
             drifted.append(field)
     return drifted
+
+
+def _unpinned_paths() -> list[str]:
+    """Pinned paths the user's own config never declares, as labels, for the app-wide notice.
+
+    An ENV-sourced path is skipped, for the same reason the relocation refuses one: the file
+    value is permanently inert there, so writing it down would change nothing and the notice
+    would be advertising a fix that cannot work. (`JOBSEARCH_DB` is the only such override; the
+    tuple is read rather than assumed so adding a second one can't quietly break this.)
+
+    Fail-soft and never fatal: this is an advisory about a *future* hazard, not a problem with
+    the config as it stands today, so a hiccup reading the file must not take the UI down.
+    """
+    try:
+        return [UNEDITABLE_FIELDS[f"basics.{k}"]
+                for k in undeclared_pinned_paths(_config_path)
+                if not _PINNED_STARTUP.get(k, ("", False))[1]]
+    except Exception:
+        return []
 
 
 def config_drift() -> list[str]:
@@ -933,6 +953,12 @@ def inject_nav_timestamps() -> dict:
         # Pinned config fields edited since startup (need a restart) → the sticky, app-wide
         # stale-config banner in base.html. Empty list ⇒ no banner.
         "config_drift":    config_drift(),
+        # The other pinned-path banner, and a different problem: not "edited since startup" but
+        # "never written down at all", so the path is inherited from the shipped file and an
+        # upstream change to it would silently re-point this install. Reported rather than
+        # fixed here on purpose — mutating config.toml inside an ordinary page load is a
+        # surprise nobody asked for, and the cron batch run closes it within hours anyway.
+        "unpinned_paths":  _unpinned_paths(),
     }
 
 
@@ -2908,11 +2934,7 @@ def relocate_preview():
             "declared": attr in (current_config().raw_canonical.get("basics") or {}),
             "default_to": shipped_default,
             "default_same_file": bool(shipped_default) and (
-                os.path.realpath(shipped_default) == os.path.realpath(current)),
-            # Whether the path being asked about IS the shipped default, so the dialog can say
-            # the setting will be removed rather than written BEFORE the click, not after.
-            "to_is_default": bool(shipped_default) and (
-                os.path.realpath(target) == os.path.realpath(shipped_default))}
+                os.path.realpath(shipped_default) == os.path.realpath(current))}
     if attr == "db_path":
         info["sidecars"] = [p.name for p in relocate.sidecar_paths(current)]
     else:
@@ -2933,16 +2955,22 @@ def shipped_pinned_default(cfg: AppConfig, attr: str) -> "str | None":
 
 
 def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str):
-    """Delete a pinned path from the config so it inherits the shipped default again.
+    """Set a pinned path to the shipped default's VALUE — written out, not left to inherit.
 
-    Worth its own mode rather than a plain Reset button like every other field, because
-    clearing one of these is only sometimes a no-op and the difference is invisible on the
-    page. If the shipped default resolves to the SAME file, deleting the key just re-spells
-    the path (`/Users/me/src/jobsearch/jobs.db` → `jobs.db`) and nothing moves. If it resolves
-    somewhere ELSE, deleting the key silently re-points the app at a path that probably
-    doesn't exist — where `ensure_schema` would cheerfully create an empty database that looks
-    exactly like a working one with no jobs yet. That is the precise failure the pin exists to
-    prevent, so this refuses and sends you to the move/start-fresh question instead.
+    "Reset to the default" means the standard location, not an empty line: these two keys name
+    where the data is, and a config that merely omits them follows `config.toml.DEFAULT`
+    forever after, so an upstream change to that file could move this install's data with
+    nobody choosing anything. The value is therefore copied in rather than the key deleted,
+    which is the one place this field's Reset differs from every other field's.
+
+    Worth its own mode rather than a plain Reset button for a second reason: the default is
+    only sometimes where the data already is, and the difference is invisible on the page. If
+    it resolves to the SAME file this is a pure re-spelling (`/Users/me/src/jobsearch/jobs.db`
+    → `jobs.db`) and nothing moves. If it resolves somewhere ELSE, writing it would re-point
+    the app at a path that probably doesn't exist — where `ensure_schema` would cheerfully
+    create an empty database that looks exactly like a working one with no jobs yet. That is
+    the precise failure the pin exists to prevent, so this refuses and sends you to the
+    move/start-fresh question instead.
 
     The comparison is `realpath`, resolved against the process's cwd — deliberately, because
     cwd-relative is exactly how SQLite will interpret the shipped `jobs.db`, so this asks the
@@ -2960,9 +2988,9 @@ def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str
     if os.path.realpath(target) != os.path.realpath(current):
         return jsonify(error="refused", message=(
             f"The default is {target!r}, which is not where your data is — it resolves to "
-            f"{os.path.realpath(target)}. Clearing the setting would point the app there and "
-            f"leave your data behind. Enter that path above instead and choose whether to "
-            f"move the data or start fresh. Nothing was changed.")), 409
+            f"{os.path.realpath(target)}. Setting it would point the app there and leave your "
+            f"data behind. Enter that path above instead and choose whether to move the data "
+            f"or start fresh. Nothing was changed.")), 409
 
     canonical = cfg.aliases_path
     try:
@@ -2970,7 +2998,8 @@ def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str
     except OSError as e:
         return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
     nl = "\r\n" if "\r\n" in original else "\n"
-    candidate = config_set_keys(original, {("basics", attr): None}, nl)
+    candidate = config_set_keys(
+        original, {("basics", attr): encode_toml_value(target)}, nl)
     ok, why = verify_candidate(canonical, {canonical: candidate}, {f"shared.{attr}"})
     if not ok:
         return jsonify(error="refused", message=why), 400
@@ -2983,8 +3012,38 @@ def _reset_pinned_to_default(cfg: AppConfig, field: str, attr: str, current: str
     # without this the banner would claim a restart is due for a path that didn't change.
     _repoint_pinned(attr, target)
     return jsonify(ok=True, changed=1, message=(
-        f"{UNEDITABLE_FIELDS[field].capitalize()} now follows the shipped default "
-        f"({target}). Nothing moved — that is the same file, spelled the short way."))
+        f"{UNEDITABLE_FIELDS[field].capitalize()} is now set to {target}, the standard "
+        f"location. Nothing moved — that is the same file, spelled the short way — and the "
+        f"path is written into your config rather than inherited, so a future update can't "
+        f"move it."))
+
+
+@app.post("/settings/pin-paths")
+def pin_paths():
+    """Write the two data paths into config.toml at the value they already resolve to.
+
+    The button behind the app-wide notice, and the web counterpart of what the batch runs do
+    on their own. Deliberately a POST the user clicks rather than something a page render does
+    for them: the hazard it closes is in the future (an upstream change to the shipped default
+    moving this install's data), while silently rewriting someone's config during a page load
+    is a surprise in the present.
+
+    Nothing about the effective config changes — `materialize_pinned_paths` verifies exactly
+    that — so there is no re-point, no lock and no restart. Only the file gets more explicit.
+    """
+    cfg = current_config()
+    written, err = materialize_pinned_paths(
+        _config_path, {"db_path": cfg.db_path, "uploads_dir": cfg.uploads_dir})
+    if err:
+        return jsonify(error="refused", message=f"Nothing was written: {err}"), 400
+    if not written:
+        return jsonify(ok=True, changed=0, message=(
+            "Both paths were already set in your config — nothing to do.")), 200
+    names = ", ".join(UNEDITABLE_FIELDS[f"basics.{k}"] for k in written)
+    return jsonify(ok=True, changed=len(written), message=(
+        f"Wrote {names} into config.toml at the current value. Nothing moved and nothing "
+        f"changed about how the app behaves — the path is just recorded now, so a future "
+        f"update to the shipped defaults can't move your data."))
 
 
 @app.post("/settings/relocate")
@@ -3034,17 +3093,14 @@ def relocate_pinned():
     except OSError as e:
         return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
     nl = "\r\n" if "\r\n" in original else "\n"
-    # Landing ON the shipped default is expressed by ABSENCE, not by writing the default's own
-    # value. Otherwise "move my database to jobs.db" ends with `db_path = "jobs.db"` in the
-    # file: the right bytes in the right place, but the key still reads as *set* on the
-    # settings page and stops following any later change to the shipped value — which is the
-    # difference between arriving at the default and resetting to it. Covers both routes in,
-    # since `fresh` lands on a path the same way `move` does.
-    shipped_default = shipped_pinned_default(cfg, attr)
-    lands_on_default = bool(shipped_default) and (
-        os.path.realpath(target) == os.path.realpath(shipped_default))
-    change = None if lands_on_default else encode_toml_value(target)
-    candidate = config_set_keys(original, {stanza_key: change}, nl)
+    # ALWAYS written, even when the destination is the shipped default. Deleting the key
+    # instead would be tidier to look at and is the bug: absence means "follow
+    # config.toml.DEFAULT", so an upstream change to that file would re-point this install
+    # onto a path that probably doesn't exist, where the schema helper creates an empty
+    # database — every page still serving, no jobs shown, no banner possible because nothing
+    # was edited here. These two keys name where the DATA is; they are recorded, never
+    # inferred.
+    candidate = config_set_keys(original, {stanza_key: encode_toml_value(target)}, nl)
     ok, why = verify_candidate(canonical, {canonical: candidate}, {f"shared.{stanza_key[1]}"})
     if not ok:
         return jsonify(error="refused", message=why), 400
@@ -3104,10 +3160,7 @@ def relocate_pinned():
         if lock is not None:
             lock.close()
 
-    # The EFFECTIVE value, which after a delete is the shipped spelling rather than whatever
-    # was typed — `_compute_drift` compares it as a string, so re-pointing to the typed form
-    # would leave a restart banner up over a path that is exactly where the app is looking.
-    _repoint_pinned(attr, shipped_default if lands_on_default else target)
+    _repoint_pinned(attr, target)
     if attr == "db_path":
         # The same thing a restart would do, now that DB_PATH is the new file: ensure_schema
         # then _migrate. Required for `fresh` (ingest.SCHEMA is only the base — `_migrate`
@@ -3115,13 +3168,8 @@ def relocate_pinned():
         # database the app opens happily and then 500s on the first job list) and harmless
         # for `move`, where the migrations are idempotent and already applied.
         _init_db()
-    default_note = ("" if not lands_on_default else
-                    f" That is the shipped default, so the setting was removed from "
-                    f"{canonical.name} rather than written — it now reads as \"default\" "
-                    f"and follows {DEFAULTS_SHIPPED}.")
     return jsonify(ok=True, changed=1, message=(
-        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"
-        f"{default_note}"))
+        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"))
 
 
 @app.post("/settings/alias")

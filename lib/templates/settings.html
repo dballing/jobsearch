@@ -1276,15 +1276,6 @@ async function relocateCheck() {
     moveWhat += ` (${info.already_missing} record(s) already point at missing files; moving `
               + `changes nothing about those.)`;
   }
-  // Said before the click rather than in the result: landing on the shipped default removes
-  // the setting instead of writing it, which is the difference between arriving at the
-  // default and resetting to it — and it changes what the page will say about the field.
-  if (info.to_is_default) {
-    const extra = ` That path is the shipped default, so the setting will be REMOVED from your `
-                + `config rather than written — the field goes back to reading "default".`;
-    moveWhat += extra;
-    freshWhat += extra;
-  }
   relocEl('[data-relocate-move-what]').textContent = moveWhat;
   relocEl('[data-relocate-fresh-what]').textContent = freshWhat;
   relocEl('[data-relocate-options]').classList.remove('d-none');
@@ -1294,12 +1285,12 @@ async function relocateCheck() {
   const row = relocEl('[data-relocate-default]');
   if (info.declared && info.default_to) {
     relocEl('[data-relocate-default-what]').textContent = info.default_same_file
-      ? `Or just stop spelling it out: the shipped default is "${info.default_to}", which is `
-        + `this very same file. Clearing the setting changes nothing on disk — the app keeps `
-        + `running on it and no restart is needed.`
+      ? `Or put it back to the standard spelling: the shipped default is `
+        + `"${info.default_to}", which is this very same file. Nothing on disk changes and no `
+        + `restart is needed — the path is simply recorded the short way.`
       : `The shipped default is "${info.default_to}", which is NOT where your data is. `
-        + `Clearing the setting would point the app there and leave your data behind — enter `
-        + `that path above and pick one of the two options instead.`;
+        + `Setting it would point the app there and leave your data behind — enter that path `
+        + `above and pick one of the two options instead.`;
     relocEl('[data-relocate-default-btn]').disabled = !info.default_same_file;
     row.classList.remove('d-none');
   } else {

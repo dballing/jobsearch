@@ -158,6 +158,39 @@
      app started — those bind the running process (open DB connection, WAL files, writer lock,
      the uploads dir) and can't hot-reload, so the edit needs a restart. Everything else reloads
      live. Self-clears once the file matches the running value again (or on restart). #}
+  {#- The other pinned-path notice. Not "you edited something" but "you never wrote it down":
+     with db_path/uploads_dir absent, the path comes from config.toml.DEFAULT, so an update to
+     that file would point this install at a different location — where an empty database would
+     be created and every page would still serve, showing no jobs. Advisory, not an error:
+     nothing is wrong today, and the next cron ingest writes it down without being asked. -#}
+  {%- if unpinned_paths %}
+  <div class="alert alert-info rounded-0 border-0 border-bottom mb-0 px-4 py-2 small d-flex
+              align-items-center gap-3" role="alert">
+    <div class="flex-grow-1">
+      ℹ️ <strong>{{ unpinned_paths | join(" and ") }}</strong>
+      {{ "isn't" if unpinned_paths | length == 1 else "aren't" }} written down in your
+      <code>config.toml</code>, so {{ "it follows" if unpinned_paths | length == 1 else
+      "they follow" }} the shipped default. A future update could then change where the app
+      looks for your data. Writing the current value down prevents that and changes nothing else.
+    </div>
+    <button class="btn btn-sm btn-primary flex-shrink-0" type="button"
+            onclick="pinDataPaths(this)">Write it down</button>
+  </div>
+  <script>
+  async function pinDataPaths(btn) {
+    btn.disabled = true;
+    btn.textContent = 'Writing…';
+    try {
+      const resp = await fetch('/settings/pin-paths', {method: 'POST'});
+      const data = await resp.json();
+      alert(data.message || (resp.ok ? 'Done.' : 'Failed.'));
+      if (resp.ok) { location.reload(); return; }
+    } catch (e) { alert('Could not reach the server.'); }
+    btn.disabled = false;
+    btn.textContent = 'Write it down';
+  }
+  </script>
+  {%- endif %}
   {% if config_drift %}
   <div class="alert alert-warning rounded-0 border-0 border-bottom mb-0 px-4 py-2 small" role="alert">
     ⚠️ <strong>config.toml changed {{ config_drift | join(", ") }}</strong> — restart the app to

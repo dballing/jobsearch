@@ -200,6 +200,14 @@ def test_the_paths_that_name_where_the_data_lives_never_change(key, expected):
         f"this test before changing it.")
 
 
+def test_the_pinned_path_keys_are_one_list(_=None):
+    """`config.PINNED_PATH_KEYS` (which the writer uses) and `app._PINNED_CONFIG_FIELDS`
+    (which the hot-reload exception uses) are the same two keys for the same reason. config.py
+    owns the definition because it cannot import app."""
+    import app
+    assert cfg.PINNED_PATH_KEYS == app._PINNED_CONFIG_FIELDS
+
+
 def test_both_immovable_defaults_are_the_pinned_fields_the_app_protects():
     """The list above is the same two fields `app._PINNED_CONFIG_FIELDS` refuses to hot-reload
     and `UNEDITABLE_FIELDS` refuses to save — not a coincidence, the same reason. Drift-locked

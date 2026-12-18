@@ -27,9 +27,9 @@ import requests
 
 import inert
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
-from config import (ConfigError, drop_inline_aggregators, fork_aggregators,
-                    load_config, migrate_config_to_basics, split_lenses,
-                    trim_defaults)
+from config import (DEFAULTS_SHIPPED, ConfigError, drop_inline_aggregators,
+                    fork_aggregators, load_config, materialize_pinned_paths,
+                    migrate_config_to_basics, split_lenses, trim_defaults)
 
 from ai_config import (DEFAULT_EFFORT, DEFAULT_MODEL, UnpricedModelError,
                        describe_pricing_overrides,
@@ -2245,6 +2245,28 @@ def main() -> None:
         require_priced_models([(s.id, s.config) for s in app_cfg.searches])
     except UnpricedModelError as exc:
         sys.exit(f"ERROR: {exc}")
+    # Write the two paths that name where the data lives into the user's own config if they
+    # are only inherited. They ship with defaults like everything else, but absence means
+    # "follow config.toml.DEFAULT" — so an upstream edit to either would re-point this install
+    # on the next `git pull`, onto a path that almost certainly doesn't exist, where the schema
+    # helper would create an empty database. The app would then serve every page and show no
+    # jobs while the real data sat elsewhere with nothing pointing at it, and no banner could
+    # fire because nothing was edited here. Writing the value it ALREADY resolves to is a
+    # behavioural no-op that makes that impossible. Done from the batch entry points because
+    # they run on cron and already own a writer lock and a NOTE channel; the web app reports it
+    # and offers a button instead of mutating config.toml inside a page load.
+    _pinned_written, _pinned_err = materialize_pinned_paths(
+        config_path, {"db_path": app_cfg.db_path, "uploads_dir": app_cfg.uploads_dir})
+    if _pinned_err:
+        print(f"NOTE: could not pin the data paths into your config ({_pinned_err}); they "
+              f"still follow {DEFAULTS_SHIPPED}.")
+    elif _pinned_written:
+        print(f"NOTE: {', '.join('basics.' + k for k in _pinned_written)} "
+              f"{'was' if len(_pinned_written) == 1 else 'were'} not set, so "
+              f"{'it' if len(_pinned_written) == 1 else 'they'} followed {DEFAULTS_SHIPPED}. "
+              f"Written into your config at the current value so a future change to the "
+              f"shipped defaults cannot move your data.")
+
     for line in describe_pricing_overrides():
         print(f"NOTE: local pricing override — {line}")
     for line in override_coverage_warnings():
