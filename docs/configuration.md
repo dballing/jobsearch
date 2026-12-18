@@ -51,6 +51,12 @@ Two things are worth knowing about how it works, because both are visible:
   "the config loads" mean "setup finished" — and why stopping half way and coming back simply
   resumes, pre-populated from whatever is already in the file. A saved credential is reported as
   saved and never rendered back into the box; leaving the box empty keeps it.
+- **The file it writes declares almost nothing — except where your data lives.** Every setting
+  you do not choose is left out, so it follows `config.toml.DEFAULT` and picks up later
+  improvements on a `git pull`. The exceptions are `db_path` and `uploads_dir`, written in at
+  their shipped values from the very first save: a changed default for either would otherwise
+  quietly point the install at a new, empty database. That is the same thing the "Write it
+  down" notice asks an older install to do, so a new one never sees it.
 - **It is for a config that will not load, not for a thin one.** With a working config,
   `/initial-setup` hands you to the settings page instead. A config that loads but can never
   bring a job in — no Apify token, or no search with a feed — is a different problem with a

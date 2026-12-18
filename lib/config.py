@@ -1818,7 +1818,7 @@ def bootstrap_config(path) -> AppConfig:
     except OSError:
         # No file yet (step one has not run). The skeleton is what the wizard is about to
         # write anyway, so the globals resolve exactly as they will a moment from now.
-        text = new_canonical_text()
+        text = new_canonical_text(path.parent)
     rel = f"searches/{_BOOTSTRAP_PROBE_ID}.toml"
     probe = path.parent / rel
     cfg = load_config(path, {
@@ -1829,8 +1829,9 @@ def bootstrap_config(path) -> AppConfig:
     return dataclass_replace(cfg, searches=[], source_files=[path], raw_canonical=raw)
 
 
-def new_canonical_text(nl: str = "\n") -> str:
-    """The commented SKELETON for a brand-new `config.toml`: a banner and a bare ``[basics]``.
+def new_canonical_text(config_dir, nl: str = "\n") -> str:
+    """The commented SKELETON for a brand-new `config.toml`: a banner, ``[basics]``, and the two
+    pinned paths — the only values it declares.
 
     `new_lens_text`'s shape and both of its reasons. The values are not here — the wizard
     composes them on top with `set_keys`, the same primitive every other editor uses, which is
@@ -1847,10 +1848,24 @@ def new_canonical_text(nl: str = "\n") -> str:
     it; this line does. It is `print`ed rather than raised, so nothing else would ever notice
     it coming back, and `tests/test_setup_mode.py` asserts on exactly that.
 
+    **`db_path` and `uploads_dir` are written from the very first write**, and that is the one
+    deliberate exception to "declare nothing". They name WHERE THE DATA IS, and for them absence
+    is the hazard rather than the healthy state (see `undeclared_pinned_paths`): left out, the
+    first page after setup greeted every new install with the "Write it down" notice, asking
+    them to fix a file the app had written for them seconds earlier. The values are the SHIPPED
+    ones, verbatim — exactly what `materialize_pinned_paths` would write — so the resolved paths
+    are identical to inheriting them, and nothing about where the data goes changes. Read from
+    the shipped file beside the config (``config_dir``) rather than passed in, so no caller can
+    write a different value; a missing `.DEFAULT` is the loader's own hard error, same as
+    everywhere else. They sit directly under the header so the wizard's later `set_keys`
+    inserts land after them, below the banner.
+
     `config.toml.example` stays the hand-editor's template and is not what this replaces: that
     file teaches the shape, with every optional stanza commented out beside its prose. This
     writes a working file for someone who is never going to open it.
     """
+    shipped = load_shipped_defaults(config_dir).get("basics") or {}
+    pinned = [f"{k} = {encode_toml_value(shipped[k])}" for k in PINNED_PATH_KEYS if k in shipped]
     stamp = date.today().isoformat()
     return nl.join([
         "# ─────────────────────────────────────────────────────────────────────────────",
@@ -1867,12 +1882,18 @@ def new_canonical_text(nl: str = "\n") -> str:
         "# actually chose. Deleting a line here is how you go back to the shipped value;",
         "# copying one in freezes you against every later improvement to it.",
         "#",
+        "# The one exception is the two paths under [basics] below, which say where",
+        "# your data lives. They are written out on purpose, so that a later change",
+        "# to the shipped default can never quietly point this install at an empty",
+        "# database somewhere else.",
+        "#",
         "# All of it is editable from the settings page — you should not need to come",
         "# back here. For the full reference see docs/configuration.md, and for a",
         "# hand-written example with every stanza explained, config.toml.example.",
         "# ─────────────────────────────────────────────────────────────────────────────",
         "",
         "[basics]",
+        *pinned,
     ]) + nl
 
 

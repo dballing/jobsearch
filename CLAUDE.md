@@ -275,8 +275,9 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     machinery reached mid-render, and creating a database from there is a surprise.
   * **Leaving setup mode RE-POINTS the pinned paths, except an env-sourced one.** Until then
     they were a guess (the shipped defaults); the config has now spoken. Via the wizard that is
-    a no-op by construction — it never writes either key — and it is not a no-op for a config
-    that arrived some other way, which is the case that needs it. `JOBSEARCH_DB` is skipped for
+    a no-op by construction — it writes each key's SHIPPED value verbatim, so it resolves to
+    exactly what was guessed — and it is not a no-op for a config that arrived some other way,
+    which is the case that needs it. `JOBSEARCH_DB` is skipped for
     the same reason the relocation route refuses one outright: the file value is inert there,
     so re-pointing would move the process off the database it was told to use, with no banner
     (`_compute_drift` skips env-sourced fields).
@@ -330,6 +331,14 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     second copy of the `[basics]` flattening, the two-level default overlay and the pinned-path
     resolution — and the settings page's whole claim is that the cascade it displays is the
     cascade the app uses.
+  - **The wizard writes `db_path`/`uploads_dir` from its FIRST write, and nothing else it
+    did not ask about.** `new_canonical_text(config_dir)` puts both pinned paths under
+    `[basics]` at their shipped values, verbatim, and the last step runs
+    `materialize_pinned_paths` as a backstop for the one way around the skeleton (a
+    `config.toml` that predates the wizard is edited, not replaced). Without this, every new
+    install's first page was the "Write it down" notice, asking the user to fix a file the app
+    had written for them seconds earlier. It is the materialization rule below applied at
+    birth, not an exception to "declare nothing": for these two keys, absence is the hazard.
   - **`new_canonical_text`'s bare `[basics]` header is behaviour, not decoration.** With no
     `[basics]` table `_flatten_basics` takes its bare-key fallback and PRINTS advice to run
     `--fixbasics`, so a brand-new install would be told to migrate a file it has never written,

@@ -513,6 +513,53 @@ out['setup'] = app.in_setup_mode()
     assert cfg.api_token in (None, "") and len(cfg.searches) == 1
 
 
+def test_the_wizard_writes_the_data_paths_down_from_its_first_write(tmp_path):
+    """No new install should ever see the "Write it down" notice: the wizard writes the file,
+    so it writes the two paths that name where the data lives, rather than leaving them to the
+    notice (or to the next cron run) to fix. Checked after step ONE — "from the get-go", not
+    merely by the end — and then through the context processor that drives the notice, since
+    that is the thing a user would actually see."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+client.post('/initial-setup', data={'api_token': 'apify_api_GOOD'})
+out['after_step1'] = list(app.undeclared_pinned_paths(app._config_path))
+client.post('/initial-setup/ai', data={'skip': '1'})
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE', 'settings': {'viability.enabled': False}})
+out['create'] = r.status_code
+with app.app.test_request_context('/'):
+    out['notice'] = app._unpinned_paths()
+""")
+    assert out["create"] == 200, out
+    assert out["after_step1"] == [], "step one wrote a config without the data paths in it"
+    assert out["notice"] == [], "a brand-new install was asked to write its paths down"
+    shipped = config.load_shipped_defaults(tmp_path)["basics"]
+    basics = tomllib.loads(config_path.read_text(encoding="utf-8"))["basics"]
+    for key in config.PINNED_PATH_KEYS:
+        assert basics[key] == shipped[key], "the shipped value is written verbatim, unresolved"
+
+
+def test_a_config_that_predates_the_wizard_gets_its_paths_written_too(tmp_path):
+    """The one way round the skeleton: a `config.toml` that already existed (hand-started and
+    abandoned) is EDITED by the wizard, not replaced, so the skeleton's paths never arrive.
+    The final step's `materialize_pinned_paths` call is what covers it — and it must be a
+    no-op on where the data actually lives."""
+    config_path = _fresh_install(tmp_path)
+    config_path.write_text('[basics]\nusername = "hand-started"\n', encoding="utf-8")
+    out = _probe(config_path, _STUB_APIFY + """
+r = client.post('/initial-setup/search', json={
+    'search_id': 'only', 'name': 'Only', 'settings': {'viability.enabled': False}})
+out['create'] = r.status_code
+out['undeclared'] = list(app.undeclared_pinned_paths(app._config_path))
+out['db'] = app.DB_PATH
+""")
+    assert out["create"] == 200, out
+    assert out["undeclared"] == []
+    basics = tomllib.loads(config_path.read_text(encoding="utf-8"))["basics"]
+    assert basics["username"] == "hand-started", "the existing file was replaced, not edited"
+    assert config.load_config(config_path).db_path == out["db"], "writing it down moved it"
+
+
 def test_step_three_refuses_a_search_with_no_criteria_and_leaves_nothing_behind(tmp_path):
     """`test_create_search.py`'s guarantees, re-run through the wizard, which is what makes the
     delegation to `_create_search` proven rather than asserted in a docstring: the `required`

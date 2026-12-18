@@ -1121,9 +1121,9 @@ def complete_setup() -> bool:
 
     The pinned paths are re-pointed for the same reason a relocation re-points them: until now
     they were a GUESS (the shipped defaults, since there was no config to read them from), and
-    the config has now spoken. Via the wizard that is a no-op by construction — it never writes
-    either key, so the loaded value is the shipped default resolved against this same directory,
-    exactly what was guessed. It is not a no-op for a config that arrived some other way, which
+    the config has now spoken. Via the wizard that is a no-op by construction — it writes the
+    SHIPPED value of each key, verbatim, so the loaded value is the shipped default resolved
+    against this same directory, exactly what was guessed. It is not a no-op for a config that arrived some other way, which
     is the case that needs it: without this the process would keep serving the guessed database
     while `config_drift()` raised a restart banner about a path nobody edited.
 
@@ -1177,7 +1177,7 @@ def _canonical_text() -> str:
     try:
         return _config_path.read_text(encoding="utf-8")
     except OSError:
-        return new_canonical_text()
+        return new_canonical_text(_config_path.parent)
 
 
 def _write_setup_keys(changes: "dict[tuple[str, str], str | None]") -> "str | None":
@@ -1402,7 +1402,7 @@ def initial_setup_search():
     # `_create_search` would fail reading it. Write the skeleton first — it declares nothing,
     # so this is the same file the wizard would have left either way.
     if not _config_path.exists():
-        if err := write_config_atomically(_config_path, new_canonical_text()):
+        if err := write_config_atomically(_config_path, new_canonical_text(_config_path.parent)):
             return jsonify(error="write", message=err), 500
     body, status = _create_search(bootstrap_config(_config_path), payload,
                                   verify=_verify_create_during_setup,
@@ -1415,6 +1415,18 @@ def initial_setup_search():
         return jsonify(error="unloadable", message=(
             f"The search was created, but the config still will not load: {setup_reason()}. "
             f"Nothing was rolled back — the files are there to look at.")), 500
+    # The skeleton already declares both pinned paths, so this is normally a no-op. It is here
+    # for the one route around the skeleton: a `config.toml` that existed before the wizard
+    # ran (hand-started, then abandoned), which the steps edit rather than replace. Without
+    # it that install's first page after setup is the "Write it down" notice — asking the
+    # user to finish a job the wizard was supposed to do. Run only now because
+    # `materialize_pinned_paths` verifies against a config that LOADS, which is first true
+    # here. Fail-soft: setup has succeeded, and if this write is refused the notice (and the
+    # next cron run) still close the gap, so failing the whole request would misreport it.
+    _pinned, pinned_err = materialize_pinned_paths(_config_path)
+    if pinned_err:
+        app.logger.warning("first-run setup: could not write the data paths down: %s",
+                           pinned_err)
     return jsonify(**body, next=url_for("initial_setup_done")), 200
 
 
