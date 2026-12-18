@@ -334,6 +334,19 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     a cron ingest reads a config pointing at a database that isn't there yet. If the config
     write then fails, the message says the data moved and names the key to set by hand — a bare
     "write failed" would leave someone with a database they can't find.
+  * **"Start fresh there" is a VISIBLE option, not what you get by cancelling.** It first
+    shipped as `prompt()` + `confirm()` + `confirm()`, where OK meant move and Cancel meant
+    "show me the other one" — so the second of the two things this control does appeared
+    nowhere on the page and nowhere in the button's label, and was reported as missing. The
+    lesson is not "confirm can't carry three answers" (true) but "then don't use confirm":
+    `#relocate-modal` puts both options on screen together with what each costs on THIS
+    install, which is the comparison the decision actually is. The figures come from
+    `GET /settings/relocate` rather than being computed client-side, so the dialog can't
+    invent a second idea of what is in the uploads folder — and
+    `test_the_dialog_reads_only_figures_the_route_actually_returns` scrapes the `info.<key>`
+    reads out of the template and checks the route serves them, because renaming one on the
+    server would otherwise render "undefined attachment file(s)" into the sentence someone is
+    about to make an irreversible decision on.
 - **The open-ended COLLECTIONS are edited row by row, outside the per-tab save, and
   `[company_aliases]` keeps its own writer on purpose.** `[company_aliases]` and (forked)
   `[[aggregators]]` have no catalog entry to render a field from and nothing to dirty-track —

@@ -6,9 +6,11 @@ silent: strand every attachment record, or serve an empty database that looks ex
 working one with no jobs yet.
 """
 import os
+import pathlib
+import re
+import shutil
 import sqlite3
 import stat
-import shutil
 
 import pytest
 
@@ -424,3 +426,40 @@ def test_the_save_route_still_refuses_these_two_fields(relocatable, client, tmp_
     assert resp.status_code == 400 and resp.get_json()["error"] == "uneditable"
     assert "Move button" in resp.get_json()["message"]
     assert canonical.read_text() == before and db.exists()
+
+
+# ── The dialog's contract with the route ─────────────────────────────────────────────────
+# The modal reads the preview's figures by name (`info.attachment_files`, …). Nothing else
+# checks those names agree: rename one on the server and the dialog renders "undefined
+# attachment file(s)" into a sentence the user is about to make an irreversible decision on.
+# Same class of invisible seam as the truncated onclick — a contract between two files that
+# only a browser exercises. So the test scrapes the names out of the template rather than
+# restating them, which is what stops THIS list from being the thing that goes stale.
+
+def _keys_the_dialog_reads() -> set[str]:
+    tpl = pathlib.Path(app.__file__).parent / "templates" / "settings.html"
+    return {m.group(1) for m in re.finditer(r"\binfo\.([a-z_]+)", tpl.read_text())}
+
+
+def test_the_dialog_reads_only_figures_the_route_actually_returns(relocatable, client,
+                                                                  tmp_path):
+    _canonical, _db, _uploads = relocatable
+    wanted = _keys_the_dialog_reads()
+    assert wanted, "no `info.<key>` reads found — the dialog was rewritten"
+
+    served = set()
+    for field in ("basics.db_path", "basics.uploads_dir"):
+        data = client.get(f"/settings/relocate?field={field}"
+                          f"&to={tmp_path / 'somewhere'}").get_json()
+        served |= set(data)
+    # `message` is the error channel, present only on a refusal, so it is not in a success
+    # payload by design.
+    assert (wanted - {"message"}) <= served
+
+
+def test_the_refusal_the_dialog_shows_carries_a_message(relocatable, client):
+    """The other half: `info.message` is what the dialog renders when a path is rejected, so
+    a refusal with no message would show an empty red line and look like nothing happened."""
+    _canonical, _db, _uploads = relocatable
+    resp = client.get("/settings/relocate?field=basics.db_path&to=")
+    assert resp.status_code == 400 and resp.get_json()["message"]

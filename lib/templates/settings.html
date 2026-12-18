@@ -170,13 +170,14 @@
       <button class="btn btn-sm btn-outline-secondary" type="button"
               data-field="{{ f.dotted }}" data-field-label="{{ f.label }}"
               onclick="relocatePinned(this)">
-        <i class="bi bi-box-arrow-right me-1"></i>Move
-        {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }}…
+        <i class="bi bi-box-arrow-right me-1"></i>Change where
+        {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }} lives…
       </button>
       <div class="text-muted mt-1" style="font-size:.75em">
-        The box above is read-only because changing this path has to move data. This button
-        does the move, under the same lock the hourly ingest uses, and re-points the app
-        afterwards — so there is nothing to restart.
+        The box above is read-only because changing this path has to decide what happens to the
+        data: bring it along, or start fresh and leave it where it is. The button asks which,
+        with what each one costs here, then does it — under the same lock the hourly ingest
+        uses — and re-points the app afterwards, so there is nothing to restart.
       </div>
     </div>
     {% elif r.is_set and f.kind != 'secret' %}
@@ -741,6 +742,72 @@
   </div>{# /tab-content #}
 </div>
 
+{# ── Moving a pinned path ─────────────────────────────────────────────────────────────────
+   A real modal rather than prompt() + confirm() + confirm(). The old chain reached "start
+   fresh there" only by CANCELLING the move dialog, which meant the second of the two things
+   this control does was invisible from the page and from the button's own label — reported
+   as missing, correctly. `confirm` genuinely cannot carry a three-way answer; the conclusion
+   should have been "don't use confirm for a three-way choice", not "hide one branch behind
+   Cancel". Both options are now on screen together with their real costs, which is the
+   comparison the decision actually is — and neither is the default, because a wrong guess
+   here either strands every attachment record or quietly serves an empty database. #}
+<div class="modal fade" id="relocate-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" data-relocate-title>Move</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted" data-relocate-intro></p>
+        <label class="form-label small fw-semibold mb-1">New location</label>
+        <div class="input-group input-group-sm mb-1">
+          <input type="text" class="form-control" data-relocate-path
+                 placeholder="/full/path/to/the/new/location">
+          <button class="btn btn-outline-secondary" type="button"
+                  onclick="relocateCheck()">Check</button>
+        </div>
+        <div class="small text-muted" data-relocate-from></div>
+        <div class="small text-danger mt-2 d-none" data-relocate-error></div>
+
+        {# Hidden until Check has answered: every number below comes from the server looking at
+           this install, so there is nothing truthful to show before then. #}
+        <div class="d-none mt-3" data-relocate-options>
+          <div class="card mb-2">
+            <div class="card-body py-2">
+              <div class="d-flex align-items-start gap-3">
+                <div class="flex-grow-1">
+                  <div class="fw-semibold small">Bring my data with it</div>
+                  <div class="small text-muted" data-relocate-move-what></div>
+                </div>
+                <button class="btn btn-sm btn-primary flex-shrink-0"
+                        onclick="relocateGo('move')">Move it</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-body py-2">
+              <div class="d-flex align-items-start gap-3">
+                <div class="flex-grow-1">
+                  <div class="fw-semibold small">Start fresh there</div>
+                  <div class="small text-muted" data-relocate-fresh-what></div>
+                </div>
+                <button class="btn btn-sm btn-outline-danger flex-shrink-0"
+                        onclick="relocateGo('fresh')">Start fresh</button>
+              </div>
+            </div>
+          </div>
+          <div class="small text-muted mt-2" data-relocate-status></div>
+        </div>
+      </div>
+      <div class="modal-footer py-1">
+        <button type="button" class="btn btn-sm btn-link text-decoration-none"
+                data-bs-dismiss="modal">Leave everything as it is</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {% endblock %}
 
 {# These go in `scripts`, not inline in `content`: base.html renders the content block well
@@ -1097,80 +1164,134 @@ async function removeBoard(btn) {
 // silently serves an empty database, and both look fine until you go looking for something.
 // The counts in the question come from the server (GET /settings/relocate), not from
 // anything this page worked out, so the dialog can't quote a number the move disagrees with.
-async function relocatePinned(btn) {
-  // Same hazard as the collection editors, reported through `alert` because this control sits
-  // in a field row and has no status line of its own.
+// ── Moving a pinned path ──────────────────────────────────────────────────────────────
+// The one control on this page that does not write a setting so much as perform an
+// operation, which is why it gets a modal: the choice is BETWEEN moving the data and leaving
+// it behind, so both have to be visible at once with what each one costs here.
+
+const relocState = {field: null, label: null, to: null};
+const relocEl = (sel) => document.querySelector('#relocate-modal ' + sel);
+
+function relocateReset() {
+  relocEl('[data-relocate-options]').classList.add('d-none');
+  relocEl('[data-relocate-error]').classList.add('d-none');
+  relocEl('[data-relocate-status]').textContent = '';
+  for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = false;
+}
+
+function relocateFail(msg) {
+  const el = relocEl('[data-relocate-error]');
+  el.textContent = msg;
+  el.classList.remove('d-none');
+  relocEl('[data-relocate-options]').classList.add('d-none');
+}
+
+function relocatePinned(btn) {
+  // Same hazard as the collection editors: this writes config.toml the moment you confirm,
+  // and then reloads, so pending field edits on this tab would go without a word.
   if (scopeOf(btn) && controlsIn(scopeOf(btn)).some(isDirty)) {
     alert('Save or discard your other changes on this tab first — moving data rewrites the '
         + 'same file straight away and would discard them.');
     return;
   }
-  const field = btn.dataset.field, label = btn.dataset.fieldLabel;
-  const to = prompt(`Move ${label} to which path?\n\n`
-                  + `Give the full path. Nothing happens until you confirm the next step.`);
-  if (!to || !to.trim()) return;
+  relocState.field = btn.dataset.field;
+  relocState.label = btn.dataset.fieldLabel;
+  relocState.to = null;
+  const isDb = relocState.field === 'basics.db_path';
+  relocEl('[data-relocate-title]').textContent = `Move ${relocState.label.toLowerCase()}`;
+  relocEl('[data-relocate-intro]').textContent = isDb
+    ? 'Give the full path for the database file. Nothing happens until you pick one of the '
+      + 'two options below it.'
+    : 'Give the full path for the attachments folder. Nothing happens until you pick one of '
+      + 'the two options below it.';
+  relocEl('[data-relocate-from]').textContent = '';
+  relocEl('[data-relocate-path]').value = '';
+  relocateReset();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('relocate-modal')).show();
+  setTimeout(() => relocEl('[data-relocate-path]').focus(), 300);
+}
 
+// A separate step from choosing, because every figure in the options below is the server's
+// answer about THIS path — whether it already exists, how many attachment files would travel,
+// how many records already point at files that are missing. Guessing any of it would make the
+// two cards read like measurements when they weren't.
+async function relocateCheck() {
+  const to = relocEl('[data-relocate-path]').value.trim();
+  if (!to) { relocateFail('A full path is needed.'); return; }
+  relocateReset();
   let info;
   try {
-    const resp = await fetch(`/settings/relocate?field=${encodeURIComponent(field)}`
-                           + `&to=${encodeURIComponent(to.trim())}`);
+    const resp = await fetch(
+      `/settings/relocate?field=${encodeURIComponent(relocState.field)}`
+      + `&to=${encodeURIComponent(to)}`);
     info = await resp.json();
-    if (!resp.ok) { alert(info.message || 'Could not check that path.'); return; }
-  } catch (e) { alert('Could not reach the server.'); return; }
+    if (!resp.ok) { relocateFail(info.message || 'Could not check that path.'); return; }
+  } catch (e) { relocateFail('Could not reach the server.'); return; }
 
   if (info.env_pinned) {
-    alert(`${label} is being set by an environment variable, which overrides the config file. `
-        + `Change it there instead.`);
+    relocateFail(`${relocState.label} is being set by an environment variable, which overrides `
+               + `the config file — the app would keep reading the old location whatever this `
+               + `page wrote. Change it there instead.`);
     return;
   }
 
-  // What each choice actually costs, in this install's own numbers.
+  relocState.to = info.to;
+  relocEl('[data-relocate-from]').textContent = `Currently: ${info.from}`;
+
   let moveWhat, freshWhat;
-  if (field === 'basics.db_path') {
-    moveWhat = 'Move my database there (everything comes with it).';
-    freshWhat = `Start a new, empty database there. Your current one stays at ${info.from} — `
-              + `every job, status, note and score stays in it, and this app would show none `
-              + `of them until you point back.`;
+  if (relocState.field === 'basics.db_path') {
+    moveWhat = 'Your database moves to the new path — every job, status, note and score comes '
+             + 'with it, and the app keeps running on it with no restart.';
+    freshWhat = `A new, empty database is created there. Your current one stays at ${info.from} `
+              + `with everything in it, and this app shows none of it until you point back.`;
   } else {
     const n = info.attachment_files, rows = info.attachment_rows;
-    moveWhat = `Move my ${n} attachment file(s) there.`;
-    freshWhat = `Start an empty folder there. ${rows} attachment record(s) across ${n} file(s) `
-              + `would point at files that are no longer where the app looks — the files stay `
-              + `in ${info.from}.`;
+    moveWhat = `The ${n} attachment file(s) this database names move to the new folder. `
+             + `Anything else in the old folder stays put.`;
+    freshWhat = `An empty folder. ${rows} attachment record(s) across ${n} file(s) would point `
+              + `at files the app no longer looks for — the files themselves stay in `
+              + `${info.from}.`;
   }
   if (info.exists) {
-    moveWhat += ' (That path already exists, so this may refuse on a name collision.)';
+    moveWhat += ' That path already exists, so this refuses rather than overwrite anything '
+              + 'already named the same.';
   }
   if (info.already_missing) {
     moveWhat += ` (${info.already_missing} record(s) already point at missing files; moving `
-              + `won't change that.)`;
+              + `changes nothing about those.)`;
   }
+  relocEl('[data-relocate-move-what]').textContent = moveWhat;
+  relocEl('[data-relocate-fresh-what]').textContent = freshWhat;
+  relocEl('[data-relocate-options]').classList.remove('d-none');
+}
 
-  // OK = move, Cancel = consider starting fresh. A single confirm can't carry three answers,
-  // and a wrong default here is the expensive mistake — so "start fresh" needs its own,
-  // explicit yes rather than being what you get by dismissing a box.
-  let mode;
-  if (confirm(`${moveWhat}\n\nFrom: ${info.from}\nTo:   ${info.to}\n\n`
-            + `OK to move it. Cancel to see the other option.`)) {
-    mode = 'move';
-  } else if (confirm(`${freshWhat}\n\nTo: ${info.to}\n\nOK to do that instead, or Cancel to `
-                   + `leave everything as it is.`)) {
-    mode = 'fresh';
-  } else {
-    return;
-  }
+async function relocateGo(mode) {
+  if (!relocState.to) { relocateFail('Check the path first.'); return; }
+  // The last confirm, and the only one: by here both options are on screen with their costs,
+  // so this is "yes, that one" rather than a dialog doing the explaining.
+  const what = mode === 'move'
+    ? `Move ${relocState.label.toLowerCase()} to:\n\n${relocState.to}`
+    : `Start fresh at:\n\n${relocState.to}\n\nYour current data stays where it is and this `
+      + `app stops showing it.`;
+  if (!confirm(what)) return;
 
-  btn.disabled = true;
-  btn.textContent = 'Working…';
+  for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = true;
+  relocEl('[data-relocate-status]').textContent = 'Working…';
   try {
-    const [resp, data] = await postJSON('/settings/relocate', {field, to: info.to, mode});
-    alert(data.message || (resp.ok ? 'Done.' : 'Failed.'));
-    if (resp.ok) { leavingDeliberately = true; location.reload(); return; }
+    const [resp, data] = await postJSON('/settings/relocate',
+      {field: relocState.field, to: relocState.to, mode});
+    if (resp.ok) {
+      relocEl('[data-relocate-status]').textContent = data.message || 'Done.';
+      leavingDeliberately = true;
+      setTimeout(() => location.reload(), 1200);
+      return;
+    }
+    relocateFail(data.message || 'Failed.');
   } catch (e) {
-    alert('Could not reach the server — check whether the move happened before retrying.');
+    relocateFail('Could not reach the server — check whether it happened before retrying.');
   }
-  btn.disabled = false;
-  btn.textContent = 'Move…';
+  for (const b of document.querySelectorAll('#relocate-modal button')) b.disabled = false;
+  relocEl('[data-relocate-status]').textContent = '';
 }
 
 // Leaving with unsaved edits is almost always a mis-click on the tab bar or the navbar, and

@@ -198,12 +198,14 @@ FIELDS: tuple[Field, ...] = (
 
     # ── Housekeeping ──────────────────────────────────────────────────────────────────
     Field(("basics", "db_path"), GLOBAL, "Database file",
-          "Where every job, note and attachment record is stored. Use Move below to change it "
-          "— that takes the file with it and needs no restart. Editing the path by hand does.",
+          "Where every job, note and attachment record is stored. The button below changes it "
+          "— bringing the database along, or starting a fresh empty one and leaving yours "
+          "where it is. Either way no restart; editing the path by hand does need one.",
           "path", advanced=True, doc_anchor="top-level-keys-basics"),
     Field(("basics", "uploads_dir"), GLOBAL, "Attachments folder",
-          "Where files you attach to a job are saved. Use Move below to change it — the files "
-          "come too. Back it up alongside the database; the two belong together.",
+          "Where files you attach to a job are saved. The button below changes it — bringing "
+          "the files along, or starting an empty folder and leaving them behind. Back it up "
+          "alongside the database; the two belong together.",
           "path", advanced=True, doc_anchor="top-level-keys-basics"),
     Field(("basics", "auto_ghost"), GLOBAL, "Give up on silent applications",
           "When on, an application with no reply after the number of days below is moved to "
@@ -304,9 +306,10 @@ SECTIONS: tuple[Section, ...] = (
             "These decide when the app gives up on one and marks it ghosted.",
             GLOBAL, ("basics",), only=_GHOSTING),
     Section("housekeeping", "Where your data lives",
-            "The database and attachment paths. Each has a Move button that relocates the "
-            "data and re-points the app in one step — no restart. Hand-editing a path does "
-            "need one, since the running process is holding the old location open.",
+            "The database and attachment paths. Each has a button that changes one — moving "
+            "the data there, or starting fresh and leaving it where it is — and re-points "
+            "the app in one step, no restart. Hand-editing a path does need one, since the "
+            "running process is holding the old location open.",
             GLOBAL, ("basics",), advanced=True, only=_STORAGE),
     # Everything left over: how near-duplicate postings are matched, and what happens to a
     # job whose description changes. Real knobs, but tuning them needs the reasoning in

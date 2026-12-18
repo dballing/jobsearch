@@ -337,10 +337,13 @@ A few things the page does on purpose:
   would change anything you didn't ask for, the save is refused and the file is untouched.
 
 `db_path` and `uploads_dir` work differently, because changing either has to move data rather
-than just a setting. Each has a **Move…** button instead of an editable box, and it asks two
-questions: where to, then **move my data there** or **start fresh there**. There's no default
-for the second — getting it wrong either strands every attachment record or silently serves an
-empty database, and both look fine until you go looking for something.
+than just a setting. Each has a **Change where … lives…** button instead of an editable box.
+It opens a dialog: type the new path, press **Check**, and both options appear together —
+**bring my data with it** and **start fresh there** — each with what it would actually cost on
+this install (how many attachment files would travel, whether the path already exists, how many
+records already point at files that are missing). Neither is the default, and there is no way
+to get one by dismissing the other: getting this wrong either strands every attachment record
+or silently serves an empty database, and both look fine until you go looking for something.
 
 What it does for you:
 
@@ -398,7 +401,7 @@ What it covers:
   reply before the app stops treating it as live. Its own card because it's the one setting
   here that rewrites your data on its own, rather than describing how something is displayed.
 - **Advanced**, collapsed — **Where your data lives** (the database and attachment paths,
-  each with a **Move** button that relocates the data for you), **Tweaks** (near-duplicate
+  each with a button that moves the data for you, or starts fresh), **Tweaks** (near-duplicate
   matching and what happens when a posting you've already seen changes), and the list of
   [aggregator sites](#unmasking-an-aggregator-posting). Each board says whether the real
   employer can be read automatically and, folded away per site, the extraction patterns it
