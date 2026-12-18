@@ -65,6 +65,10 @@ class Field:
     # a test pins the correspondence in both directions.
     advanced: bool = False
     choices: tuple[str, ...] = ()
+    # Inclusive (min, max) for a `number`, either end None for unbounded. Schema, like
+    # `choices` — the editable page validates against it, so an out-of-range threshold is
+    # refused at the form rather than silently producing a dedup pass that matches nothing.
+    bounds: "tuple[float | None, float | None] | None" = None
     doc_anchor: str | None = None
 
     @property
@@ -207,7 +211,7 @@ FIELDS: tuple[Field, ...] = (
           "bool", doc_anchor="global-keys"),
     Field(("basics", "auto_ghost_days"), GLOBAL, "Days before giving up",
           "How long to wait for a reply before marking an application ghosted.",
-          "number", doc_anchor="global-keys"),
+          "number", bounds=(1, None), doc_anchor="global-keys"),
     Field(("basics", "reset_on_change"), GLOBAL, "Re-surface edited postings",
           "When an employer edits a posting you'd already set aside, put it back in the new "
           "pile so you look again.",
@@ -223,15 +227,15 @@ FIELDS: tuple[Field, ...] = (
     Field(("basics", "fuzzy_desc_threshold"), GLOBAL, "Description similarity needed",
           "How alike two descriptions must be (0 to 1) to count as the same job. Higher is "
           "stricter.",
-          "number", advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, bounds=(0, 1), doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_threshold"), GLOBAL, "Title similarity needed",
           "How alike two job titles must be, letter by letter, before their descriptions are "
           "even compared.",
-          "number", advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, bounds=(0, 1), doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_word_threshold"), GLOBAL, "Title word overlap needed",
           "How much of two titles' wording must match. Stops roles that merely end the same "
           "way from being merged.",
-          "number", advanced=True, doc_anchor="global-keys"),
+          "number", advanced=True, bounds=(0, 1), doc_anchor="global-keys"),
     Field(("basics", "fuzzy_title_id_gate"), GLOBAL, "Trust job reference numbers",
           "When two titles carry different requisition numbers, treat them as different jobs "
           "even if the text matches.",

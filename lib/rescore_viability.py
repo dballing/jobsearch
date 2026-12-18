@@ -294,6 +294,15 @@ VALID_STATUSES = (
     "applied", "rejected", "ghosted", "interviewing", "offered",
     "withdrawn", "closed",
 )
+# Statuses a DEFAULT (no-flag) run leaves alone — the three skip statuses plus the five
+# terminal ones. Named rather than inlined in build_selection because the settings page has to
+# quote the same figure back to the user before a prompt edit ("N jobs will be re-scored"), and
+# a dialog that promised a number the batch run disagreed with would be worse than no dialog.
+# One tuple, two readers; `build_selection` interpolates it below.
+DEFAULT_RUN_EXCLUDED_STATUSES = (
+    "skipped", "autoskipped", "bulkskipped", "rejected", "withdrawn", "ghosted", "closed",
+)
+
 # The stored viability tiers (NULL = unscored, which staleness already always selects, so
 # it isn't offered here). Used to validate --current-viability.
 VALID_VIABILITIES = ("high", "medium", "low")
@@ -480,10 +489,10 @@ def build_selection(
         # few hundred postings the user explicitly buried unread. (The NULL/needs_rescored escape
         # still applies to it, exactly as it does to skipped/autoskipped — an unscored row is
         # cheap, and leaving it unscored would make the pile unmineable by viability later.)
+        excluded = ", ".join(f"'{s}'" for s in DEFAULT_RUN_EXCLUDED_STATUSES)
         conditions.append(
-            "(jss.status NOT IN ('skipped', 'autoskipped', 'bulkskipped', 'rejected', "
-            "'withdrawn', 'ghosted', 'closed')"
-            " OR jss.viability IS NULL OR jss.needs_rescored = 1)"
+            f"(jss.status NOT IN ({excluded})"
+            f" OR jss.viability IS NULL OR jss.needs_rescored = 1)"
         )
 
     if current_viability is not None:

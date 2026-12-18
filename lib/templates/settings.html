@@ -1,10 +1,20 @@
-{# Read-only settings page: every configuration file rendered as disabled form fields.
+{# The settings page: every configuration file rendered as editable form fields.
    Built by app.py:settings() from the lib/settings_schema.py catalog — there is deliberately
-   no per-field markup here, so adding a setting is a catalog entry and nothing else.
+   no per-field markup here, so adding a setting is a catalog entry and nothing else, and it
+   becomes editable with it.
 
-   Values render as DISABLED form controls rather than as text for two reasons: it reads as
-   something you could edit (which is the eventual promise), and the editable phase then
-   becomes "drop the disabled attribute" instead of rewriting the page. #}
+   One tab is one FILE and one save. That is the page's organising idea and it is what makes
+   the save contract simple enough to verify: a save is one replacement of one file, so a
+   switch and the setting it governs (auto_ghost + auto_ghost_days) always travel together.
+
+   Two invariants the markup must keep, both of which fail silently rather than loudly:
+
+   * **A secret's box starts EMPTY.** Its current value is shown masked, read-only, beside it.
+     Posting a mask back would write `sk-ant-••••••••abcd` into the file and destroy the key,
+     so empty-means-unchanged is the only shape where saving a form you didn't touch is safe.
+   * **Every control carries `data-original`.** Dirty-tracking is what keeps a save to the
+     fields you actually moved; the server independently drops no-ops (see
+     settings_write.plan_changes), so this is the UX half, not the correctness half. #}
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
 
@@ -13,6 +23,10 @@
    None for secrets by construction (see Resolved). #}
 {% macro field_row(r, lens_id='') %}
 {% set f = r.field %}
+{# Catalogued and shown, but not writable from here yet — the two startup-pinned paths, which
+   bind the open database and the attachments folder. The list comes from the route so the
+   page cannot offer a box the save would refuse. #}
+{% set locked = uneditable is defined and f.dotted in uneditable %}
 <div class="row mb-3 align-items-start">
   <label class="col-lg-4 col-form-label col-form-label-sm">
     <span class="fw-semibold">{{ f.label }}</span>
@@ -52,46 +66,107 @@
     </div>
   </label>
   <div class="col-lg-8">
+    {# `data-setting` marks a control the save collects; `data-original` is what it held on
+       render, which is what "dirty" is measured against. A field the file does not declare
+       still renders its inherited/shipped value — the server knows what that was and drops a
+       submission equal to it, so showing it cannot pin it. #}
     {% if f.kind == 'secret' %}
-      <div class="input-group input-group-sm">
-        <input type="text" class="form-control font-monospace" disabled
+      {# Two controls, not one. The top line is evidence (is this the key I think it is?) and
+         is never editable; the bottom line is the only way in, and it starts empty so that
+         saving without touching it is a guaranteed no-op. #}
+      {% if r.is_set %}
+      <div class="input-group input-group-sm mb-1">
+        <input type="text" class="form-control font-monospace" disabled readonly
                data-secret="{{ f.dotted }}" data-lens="{{ lens_id }}"
-               value="{{ r.display }}" placeholder="not set">
-        {% if r.is_set %}
+               value="{{ r.display }}">
         <button class="btn btn-outline-secondary" type="button"
                 onclick="revealSecret(this)" title="Show the full value">
           <i class="bi bi-eye"></i>
         </button>
-        {% endif %}
+        <button class="btn btn-outline-danger" type="button"
+                onclick="resetSetting(this)" title="Remove this key from the file">
+          Clear
+        </button>
       </div>
+      {% endif %}
+      <input type="password" class="form-control form-control-sm font-monospace"
+             autocomplete="new-password" spellcheck="false"
+             data-setting="{{ f.dotted }}" data-kind="secret" data-original=""{% if locked %} disabled{% endif %}
+             placeholder="{{ 'paste a new key to replace it' if r.is_set else 'not set — paste a key' }}">
     {% elif f.kind == 'bool' %}
       <div class="form-check form-switch">
-        <input class="form-check-input" type="checkbox" disabled {% if r.raw %}checked{% endif %}>
-        <span class="small text-muted">{{ r.display }}</span>
+        <input class="form-check-input" type="checkbox"
+               data-setting="{{ f.dotted }}" data-kind="bool"{% if locked %} disabled{% endif %}
+               data-original="{{ 'true' if r.raw else 'false' }}"
+               {% if r.raw %}checked{% endif %}>
       </div>
     {% elif f.kind == 'longtext' %}
-      <textarea class="form-control form-control-sm font-monospace" disabled
+      {# The leading newline is ours, not the value's: HTML drops a single newline directly
+         after the open tag, so without it a value that began with one would lose it — and for
+         `viability.prompt` a changed value is a changed scoring hash. #}
+      <textarea class="form-control form-control-sm font-monospace"
+                data-setting="{{ f.dotted }}" data-kind="longtext" spellcheck="false"{% if locked %} disabled{% endif %}
                 rows="{{ [ (r.display.splitlines() | length) + 1, 14 ] | min }}"
-                placeholder="not set">{{ r.display }}</textarea>
+                placeholder="not set"
+                data-original="{{ r.display }}">
+{{ r.display }}</textarea>
       {% if r.display %}
       <div class="text-muted" style="font-size:.75em">{{ r.display | length }} characters</div>
       {% endif %}
     {% elif f.kind == 'list' %}
-      {% if r.raw %}
-      <div class="d-flex flex-wrap gap-1">
-        {% for item in r.raw %}<span class="badge text-bg-secondary fw-normal">{{ item }}</span>{% endfor %}
+      {# One entry per line. A tag editor would be prettier and would hide the one thing worth
+         seeing here — these lists are matched as written, so the exact text IS the setting. #}
+      <textarea class="form-control form-control-sm font-monospace"
+                data-setting="{{ f.dotted }}" data-kind="list" spellcheck="false"{% if locked %} disabled{% endif %}
+                rows="{{ [ [ (r.raw | length if r.raw else 0) + 1, 3 ] | max, 12 ] | min }}"
+                placeholder="one per line — none set"
+                data-original="{{ r.display }}">
+{{ r.display }}</textarea>
+      <div class="text-muted" style="font-size:.75em">
+        One per line{% if r.raw %} · {{ r.raw | length }} entries{% endif %}
       </div>
-      <div class="text-muted" style="font-size:.75em">{{ r.raw | length }} entries</div>
-      {% else %}
-      <input type="text" class="form-control form-control-sm" disabled placeholder="none">
-      {% endif %}
     {% elif f.kind == 'choice' %}
-      <select class="form-select form-select-sm" disabled>
-        <option>{{ r.display or '—' }}</option>
+      <select class="form-select form-select-sm"
+              data-setting="{{ f.dotted }}" data-kind="choice"{% if locked %} disabled{% endif %}
+              data-original="{{ r.display }}">
+        {# A blank option only when there is nothing in effect: offering "—" on a field that
+           has a value makes "unset" look like a choice among the others, when it really means
+           "delete the line and inherit". That is what the Reset button says in words. #}
+        {% if not r.display %}<option value="">—</option>{% endif %}
+        {% for c in f.choices %}
+        <option value="{{ c }}" {% if c == r.display %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
       </select>
     {% else %}
-      <input type="text" class="form-control form-control-sm{% if f.kind == 'path' %} font-monospace{% endif %}"
-             disabled value="{{ r.display }}" placeholder="not set">
+      <input type="{{ 'number' if f.kind == 'number' else 'text' }}"
+             {% if f.kind == 'number' and f.bounds %}
+             {% if f.bounds[0] is not none %}min="{{ f.bounds[0] }}"{% endif %}
+             {% if f.bounds[1] is not none %}max="{{ f.bounds[1] }}"{% endif %}
+             {% if f.bounds == (0, 1) %}step="0.01"{% endif %}
+             {% endif %}
+             class="form-control form-control-sm{% if f.kind == 'path' %} font-monospace{% endif %}"
+             data-setting="{{ f.dotted }}" data-kind="{{ f.kind }}" spellcheck="false"{% if locked %} disabled{% endif %}
+             data-original="{{ r.display }}" value="{{ r.display }}" placeholder="not set">
+    {% endif %}
+    {# Reset is offered only for a value the file DECLARES, because that is the only case
+       where there is a line to delete. It does not blank the box: with the shipped defaults
+       in a tracked file, "reset" means remove the key and go back to inheriting, which is a
+       different request from "set this to empty" and has to be sent as one. #}
+    {% if locked %}
+    <div class="small text-muted mt-1">
+      Not editable from this page — changing it has to move your data, not just the setting.
+      Edit <span class="font-monospace">{{ f.dotted }}</span> in the file and restart.
+    </div>
+    {% elif r.is_set and f.kind != 'secret' %}
+    <div class="mt-1">
+      <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size:.75em"
+              type="button" onclick="resetSetting(this)">
+        Reset to {{ 'the shipped default' if r.has_default else 'unset' }}
+      </button>
+      <span class="small text-warning-emphasis d-none" data-reset-note>
+        — will be removed from the file when you save
+      </span>
+    </div>
     {% endif %}
   </div>
 </div>
@@ -175,22 +250,47 @@
 {% endif %}
 {% endmacro %}
 
+{# The save bar for one pane. Sticky rather than fixed, and one PER PANE rather than one per
+   page, because a tab is a file and a save is one file: a single page-wide bar would have to
+   work out which file it was about, and would be able to get that wrong. Hidden until
+   something is dirty, so the page still reads as a window when you are only looking. #}
+{% macro save_bar(fv) %}
+<div class="d-none sticky-bottom bg-body border-top pt-2 pb-2 mt-3" data-save-bar
+     style="z-index:5">
+  <div class="d-flex align-items-center gap-2 flex-wrap">
+    <button class="btn btn-sm btn-primary" type="button" onclick="saveSettings(this)">
+      Save changes
+    </button>
+    <button class="btn btn-sm btn-outline-secondary" type="button"
+            onclick="discardSettings(this)">Discard</button>
+    <span class="small text-muted" data-save-count></span>
+    <span class="small ms-auto" data-save-status></span>
+  </div>
+  <div class="small text-muted mt-1">
+    Writes <span class="font-monospace">{{ fv.name or 'the config file' }}</span>; the
+    previous version is kept as
+    <span class="font-monospace">{{ fv.name or 'config.toml' }}.backup</span>.
+  </div>
+</div>
+{% endmacro %}
+
 
 {% block content %}
 <div class="container-fluid" style="max-width:68rem">
 
   <div class="d-flex align-items-center justify-content-between mb-3">
     <h4 class="mb-0">Settings</h4>
-    <span class="badge text-bg-secondary">Read-only for now</span>
   </div>
 
-  {# The honest framing, stated once and up front: this page is a window, not yet a door.
-     Saying so beats letting someone discover it by clicking a field that won't focus. #}
+  {# What the page is and what saving does, stated once and up front. The backup line is here
+     rather than only in the save bar because it is the answer to the question that stops
+     people editing anything: what happens if I get this wrong. #}
   <div class="alert alert-info py-2 small">
-    This page shows everything the app is currently configured with. <strong>Editing here
-    isn't built yet</strong> — for now, change a setting by editing the file it lives in
-    (each section says which). The app picks up a saved change on its own; no restart, except
-    for the two settings that say otherwise.
+    Everything the app is configured with, and you can change it here. Each tab is one file;
+    <strong>Save changes</strong> writes that file and keeps the previous version alongside it
+    as <span class="font-monospace">.backup</span>. Changes take effect on the next page load
+    — no restart, except for the two settings that say otherwise. You can still edit the files
+    by hand in any text editor; this page and the files are two views of the same thing.
   </div>
 
   {% if drift %}
@@ -233,7 +333,8 @@
 
   {# ── Tab 1: the shared/system file ── #}
   <div class="tab-pane fade show active" id="tab-shared" role="tabpanel"
-       aria-labelledby="tab-btn-shared">
+       aria-labelledby="tab-btn-shared"
+       data-save-scope data-mtime="{{ canonical.mtime_raw or '' }}">
 
     {{ pane_header(canonical, 'Shared settings',
                    subtitle='used by every search' if lenses | length > 1 else '') }}
@@ -426,12 +527,15 @@
       </div>
     </div>
 
+    {{ save_bar(canonical) }}
   </div>{# /tab-shared #}
 
   {# ── One tab per search, each showing only what ITS file declares ── #}
   {% for lens in lenses %}
   <div class="tab-pane fade" id="tab-{{ lens.id }}" role="tabpanel"
-       aria-labelledby="tab-btn-{{ lens.id }}">
+       aria-labelledby="tab-btn-{{ lens.id }}"
+       data-save-scope data-search-id="{{ lens.id }}"
+       data-mtime="{{ lens.file.mtime_raw or '' }}">
 
     {{ pane_header(lens.file, lens.name, lens.color) }}
 
@@ -543,6 +647,7 @@
 
     {{ raw_file(lens.file) }}
 
+    {{ save_bar(lens.file) }}
   </div>{# /tab-<lens> #}
   {% endfor %}
 
@@ -620,5 +725,151 @@ async function revealSecret(btn) {
     btn.innerHTML = '<i class="bi bi-exclamation-triangle"></i>';
   }
 }
+
+// ── Editing ───────────────────────────────────────────────────────────────────────────
+// One save per tab, because one tab is one file. Everything below is bookkeeping around
+// that: which controls moved, send them, and say plainly what came back.
+//
+// The server does not trust any of it. It re-derives what the page displayed, drops
+// submissions equal to it, re-parses the whole candidate file through the real config loader
+// and refuses anything that would change a key nobody submitted. So a bug here produces a
+// refusal, not a mangled config — which is why this can stay this small.
+
+// Set before any deliberate navigation so the unsaved-changes prompt doesn't fire on our
+// OWN reload — which it otherwise would, every single save, since the bar is still showing
+// when the reload is scheduled.
+let leavingDeliberately = false;
+
+const scopeOf = (el) => el.closest('[data-save-scope]');
+const controlsIn = (scope) => Array.from(scope.querySelectorAll('[data-setting]'));
+
+// What a control currently holds, as the string its data-original is comparable to.
+function controlValue(el) {
+  if (el.dataset.kind === 'bool') return el.checked ? 'true' : 'false';
+  return el.value;
+}
+
+const isReset = (el) => el.dataset.reset === '1';
+const isDirty = (el) => isReset(el) || controlValue(el) !== (el.dataset.original || '');
+
+// Mark a field for deletion. Not the same as blanking it: with every shipped default living
+// in a tracked file, "reset" means remove this line and go back to inheriting, and that has
+// to reach the server as an explicit null — an empty box would be read as "set it to empty"
+// for a bool, and for a secret as "leave it alone".
+function resetSetting(btn) {
+  const row = btn.closest('.row');
+  const el = row.querySelector('[data-setting]');
+  if (!el) return;
+  el.dataset.reset = '1';
+  el.disabled = true;
+  el.classList.add('opacity-50');
+  const note = row.querySelector('[data-reset-note]');
+  if (note) note.classList.remove('d-none');
+  refreshBar(scopeOf(el));
+}
+
+function refreshBar(scope) {
+  if (!scope) return;
+  const bar = scope.querySelector('[data-save-bar]');
+  if (!bar) return;
+  const n = controlsIn(scope).filter(isDirty).length;
+  bar.classList.toggle('d-none', n === 0);
+  bar.querySelector('[data-save-count]').textContent =
+    n ? `${n} unsaved change${n === 1 ? '' : 's'}` : '';
+  if (!n) bar.querySelector('[data-save-status]').textContent = '';
+}
+
+document.addEventListener('input', (e) => {
+  if (e.target.dataset && e.target.dataset.setting) refreshBar(scopeOf(e.target));
+});
+document.addEventListener('change', (e) => {
+  if (e.target.dataset && e.target.dataset.setting) refreshBar(scopeOf(e.target));
+});
+
+// Reload rather than reverting in place: a save moves the badges (a field that said
+// "default" now says nothing), and re-rendering from the server is the only way the page
+// keeps telling the truth about which file each value came from.
+function discardSettings(btn) {
+  if (!controlsIn(scopeOf(btn)).some(isDirty)) return;
+  leavingDeliberately = true;
+  location.reload();
+}
+
+async function saveSettings(btn) {
+  const scope = scopeOf(btn);
+  const bar = scope.querySelector('[data-save-bar]');
+  const status = bar.querySelector('[data-save-status]');
+  const dirty = controlsIn(scope).filter(isDirty);
+  if (!dirty.length) return;
+
+  const changes = {};
+  for (const el of dirty) {
+    if (isReset(el)) { changes[el.dataset.setting] = null; continue; }
+    if (el.dataset.kind === 'bool') { changes[el.dataset.setting] = el.checked; continue; }
+    changes[el.dataset.setting] = el.value;
+  }
+  const body = {
+    search_id: scope.dataset.searchId || null,
+    mtime: scope.dataset.mtime ? parseFloat(scope.dataset.mtime) : null,
+    changes,
+    confirm: {},
+  };
+
+  btn.disabled = true;
+  status.className = 'small ms-auto text-muted';
+  status.textContent = 'Saving…';
+  try {
+    let resp = await fetch('/settings/save', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    let data = await resp.json();
+    // The one interactive refusal: this edit changes how a search is scored, so it costs
+    // money on the next scheduled run. The server has counted the jobs and priced them from
+    // this install's own ledger; re-sending with the confirmation is the user agreeing to it.
+    if (resp.status === 409 && data.error === 'rescore') {
+      if (!confirm(data.message + '\n\nSave anyway?')) {
+        btn.disabled = false;
+        status.className = 'small ms-auto text-muted';
+        status.textContent = 'Not saved.';
+        return;
+      }
+      body.confirm.rescore = true;
+      resp = await fetch('/settings/save', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body),
+      });
+      data = await resp.json();
+    }
+    if (!resp.ok) {
+      btn.disabled = false;
+      status.className = 'small ms-auto text-danger';
+      status.textContent = data.message || `Save failed (${resp.status}).`;
+      return;
+    }
+    status.className = 'small ms-auto text-success';
+    status.textContent = data.message || 'Saved.';
+    if (data.changed) {
+      leavingDeliberately = true;
+      setTimeout(() => location.reload(), 600);
+    } else {
+      btn.disabled = false;
+    }
+  } catch (e) {
+    btn.disabled = false;
+    status.className = 'small ms-auto text-danger';
+    status.textContent = 'Could not reach the server — nothing was saved.';
+  }
+}
+
+// Leaving with unsaved edits is almost always a mis-click on the tab bar or the navbar, and
+// a config edit is not cheap to retype — a prompt can be 5,000 characters.
+window.addEventListener('beforeunload', (e) => {
+  if (leavingDeliberately) return;
+  if (document.querySelector('[data-save-bar]:not(.d-none)')) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 </script>
 {% endblock %}

@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Turning a settings-page form submission into a set of TOML key writes.
+
+Pure: no I/O, no Flask, no config loading. The route does the reading, verifying and writing
+(`config.set_keys` / `verify_candidate` / `write_config_atomically`); everything here is
+"what did the user actually ask for, and is it legal" — which is the half worth testing
+exhaustively, because the failure modes are silent rather than loud. Three of them:
+
+* **A masked secret posted back destroys the key.** `sk-ant-••••••••abcd` is a perfectly
+  valid TOML string and the app would happily write it, after which nothing works and the
+  original is gone. Secrets therefore render EMPTY and an empty submission means "unchanged",
+  which is the only shape where the no-op case cannot overwrite anything.
+* **A browser submits a textarea with CRLF line endings.** Saving a prompt you did not touch
+  would then change every line of it — and `viability.prompt` feeds `prompt_hash`, so an
+  untouched save would mark a whole search's scores stale and bill a re-score. Newlines are
+  normalized before anything is compared.
+* **A value equal to what the file already says must not be written.** The page renders
+  inherited and defaulted values in their fields, so a plain save of an untouched form would
+  otherwise PIN every one of them into the file — turning "I changed the ghost window" into a
+  config that has frozen eleven other settings at today's shipped values.
+
+Comparison is always against the DECLARED dict (`AppConfig.raw_canonical` / `Search.own`),
+never the effective config: `_apply_resume` rewrites `[viability].prompt` in the effective
+copy to fold the resume in, so comparing there would see a 13k-character blob where the file
+holds 5k and conclude the user had edited it.
+"""
+from __future__ import annotations
+
+from settings_schema import Field, field_for, mask_secret, value_in
+
+# The character `mask_secret` pads with. Any submitted credential containing it is a mask
+# that came back from the page rather than a key someone typed, and is refused outright —
+# checked as a substring, not against this field's own mask, so pasting the WRONG field's
+# mask is caught too (it would be just as destructive and twice as confusing).
+MASK_CHAR = "•"
+
+
+class _Unchanged:
+    """Sentinel: this field was submitted, but says nothing — leave the file alone.
+
+    Distinct from None, which means *delete the key*. Only an empty secret produces it: for
+    every other kind an empty box legibly means "unset this", but for a credential it means
+    "I did not retype my API key", which is the normal case on every save.
+    """
+    def __repr__(self) -> str:                      # pragma: no cover - debugging aid
+        return "UNCHANGED"
+    def __bool__(self) -> bool:
+        return False
+
+
+UNCHANGED = _Unchanged()
+
+
+def normalize_newlines(s: str) -> str:
+    """CRLF/CR → LF. Browsers normalize textarea content to CRLF on submit (HTML spec), so
+    without this a prompt that came out of the file as LF goes back in as CRLF — a changed
+    value, a changed `prompt_hash`, and a four-figure re-score, from a save that changed
+    nothing a human could see."""
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def coerce_field(f: Field, raw: object, *, current: object = None) -> tuple[object, "str | None"]:
+    """One submitted value as the Python value to write. Returns ``(value, error)``.
+
+    ``value`` is the value, or None to DELETE the key (which is what "reset to default" and
+    "clear this box" both mean — with the shipped defaults in a tracked file, resetting a
+    setting is deleting the line), or ``UNCHANGED``.
+
+    ``current`` is the declared value, needed only to recognize a secret posted back masked.
+    """
+    if raw is None:
+        return None, None                           # explicit reset
+    if f.kind == "bool":
+        if isinstance(raw, bool):
+            return raw, None
+        s = str(raw).strip().lower()
+        if s in ("true", "on", "yes", "1"):
+            return True, None
+        if s in ("false", "off", "no", "0"):
+            return False, None
+        if s == "":
+            return None, None
+        return None, f"{f.label}: expected a yes/no value, got {raw!r}."
+    if isinstance(raw, bool):
+        return None, f"{f.label}: expected a value, got a checkbox."
+
+    if f.kind == "secret":
+        s = str(raw)                                # NOT stripped until after the empty test:
+        if not s.strip():                           # a key is never whitespace, but a key with
+            return UNCHANGED, None                  # a stray space is a key someone pasted.
+        s = s.strip()
+        if MASK_CHAR in s:
+            return None, (f"{f.label}: that is the masked display value, not the key itself. "
+                          f"Leave the box empty to keep the current one, or paste the real "
+                          f"key. Nothing was written.")
+        if current is not None and s == mask_secret(current):
+            return None, (f"{f.label}: that is this key's own masked value. Nothing was "
+                          f"written.")
+        return s, None
+
+    if f.kind in ("longtext",):
+        # Whitespace is CONTENT here: a prompt ends with a newline and `encode_toml_value`
+        # reproduces that exactly. Only the line endings are normalized.
+        s = normalize_newlines(str(raw))
+        return (None, None) if not s.strip() else (s, None)
+
+    s = normalize_newlines(str(raw)).strip()
+    if f.kind == "list":
+        items = [ln.strip() for ln in s.split("\n")]
+        items = [it for it in items if it]
+        return (items or None), None
+    if s == "":
+        return None, None
+    if f.kind == "number":
+        try:
+            # int-if-it-looks-like-one, so `180` does not come back as `180.0` and churn the
+            # file. A threshold typed as `0.82` stays a float; TOML and every consumer accept
+            # either, and matching what the user typed keeps the diff to the line they meant.
+            value: float | int = int(s)
+        except ValueError:
+            try:
+                value = float(s)
+            except ValueError:
+                return None, f"{f.label}: {s!r} is not a number."
+        if f.bounds:
+            lo, hi = f.bounds
+            if lo is not None and value < lo:
+                return None, f"{f.label}: must be at least {lo} (got {value})."
+            if hi is not None and value > hi:
+                return None, f"{f.label}: must be at most {hi} (got {value})."
+        return value, None
+    if f.kind == "choice":
+        if f.choices and s not in f.choices:
+            return None, (f"{f.label}: {s!r} is not one of {', '.join(f.choices)}.")
+        return s, None
+    return s, None                                  # text / path
+
+
+def plan_changes(submitted: dict, declared: dict, scope: str,
+                 rendered: "dict | None" = None
+                 ) -> tuple[dict[tuple[str, str], object], list[str]]:
+    """What to write, given ``{dotted: raw}`` and the declared file dict. Returns (plan, errors).
+
+    The plan maps ``(stanza, key)`` to a Python value, or None to delete.
+
+    Two no-op filters, and the second is the one that matters. A submitted value equal to what
+    the FILE says is obviously nothing to write. But the page renders inherited and shipped
+    values in their boxes — that is the point of the badges — so an untouched form posts them
+    back, and against the declared dict (where they are absent) each would read as a new
+    setting. One save of a tab nobody edited would then freeze a dozen values into the file,
+    quietly opting the install out of every future change to a shipped default.
+
+    ``rendered`` is ``{dotted: the value the page showed}``; a submission matching it on a key
+    the file does not declare is dropped. The page's JS also sends only dirty fields, but that
+    is a claim a client makes and this is a fact the server can check — and "pin this
+    inherited value into my file" is not an action the UI offers, so there is nothing to lose
+    by refusing to infer it.
+    """
+    rendered = rendered or {}
+    plan: dict[tuple[str, str], object] = {}
+    errors: list[str] = []
+    for dotted, raw in submitted.items():
+        f = field_for(dotted)
+        if f is None:
+            errors.append(f"{dotted} is not a known setting.")
+            continue
+        if f.scope != scope:
+            errors.append(f"{f.dotted} belongs in the {f.scope} config, not this file.")
+            continue
+        if len(f.path) != 2:                        # every catalogued key is stanza.key today
+            errors.append(f"{f.dotted} is not a writable shape.")
+            continue
+        current = value_in(declared, f.path)
+        # The deprecated bare-top-level shape: the value is really at the file's top level, so
+        # writing it under [basics] would create a SECOND copy of the same setting, and the
+        # loader's fallback would keep reading the old one. Refuse and point at the migrator
+        # rather than producing a file that disagrees with itself.
+        if (current is not None and f.path[0] == "basics"
+                and f.path[1] not in (declared.get("basics") or {})):
+            errors.append(f"{f.dotted} is written as a bare top-level key. Run "
+                          f"`./ingest.sh --fixbasics` first, then edit it here.")
+            continue
+        value, err = coerce_field(f, raw, current=current)
+        if err:
+            errors.append(err)
+            continue
+        if value is UNCHANGED:
+            continue
+        if value is None and current is None:
+            continue                                # already absent; deleting is a no-op
+        if value is not None and _same(value, current):
+            continue                                # the file already says this
+        if (value is not None and current is None
+                and _same(value, rendered.get(dotted))):
+            continue                                # unchanged from what the page displayed
+        plan[(f.path[0], f.path[1])] = value
+    return plan, errors
+
+
+def _same(value: object, current: object) -> bool:
+    """Equality as TOML sees it, which is not quite Python's.
+
+    A list submitted as a list and stored as a list compares fine, but an int and a float of
+    the same magnitude are the same TOML number for every consumer here while `180 == 180.0`
+    already agrees — the case worth spelling out is bool, where Python's `True == 1` would
+    call a checkbox equal to a count.
+    """
+    if isinstance(value, bool) != isinstance(current, bool):
+        return False
+    if isinstance(value, (list, tuple)) and isinstance(current, (list, tuple)):
+        return list(value) == list(current)
+    return bool(value == current)
+
+
+def encoded_changes(plan: dict[tuple[str, str], object]) -> dict[tuple[str, str], "str | None"]:
+    """The plan as `config.set_keys` wants it: encoded TOML text, or None to delete."""
+    from config import encode_toml_value
+    return {k: (None if v is None else encode_toml_value(v)) for k, v in plan.items()}
+
+
+def expected_snapshot_keys(plan: dict[tuple[str, str], object], scope: str,
+                           search_id: "str | None") -> set[str]:
+    """The `config.effective_snapshot` keys this plan is allowed to move.
+
+    Feeding these to `verify_candidate` as ``expect_changed`` is what makes the write
+    verify-before-write in the strong sense: not merely "the result parses", but "the result
+    differs from today in exactly the settings I submitted and in nothing else".
+
+    The two tiers flatten differently, which is the whole reason this is a function rather
+    than a comprehension at the call site. A lens's keys survive stanza-wise
+    (``<id>.viability.effort``); the canonical's do not — ``_flatten_basics`` lifts
+    ``[basics]`` to the top level, so a `[basics]` key is ``shared.<key>`` while every other
+    global stanza is one opaque dict under ``shared.<stanza>``.
+    """
+    keys: set[str] = set()
+    for stanza, key in plan:
+        if scope == "lens":
+            keys.add(f"{search_id}.{stanza}.{key}")
+        elif stanza == "basics":
+            keys.add(f"shared.{key}")
+        else:
+            keys.add(f"shared.{stanza}")
+    return keys
+
+
+def rescore_message(lens_name: str, search_id: str, count: int, autoskipped: int,
+                    rate: "float | None") -> str:
+    """The sentence the confirm dialog shows before a hash-affecting save. Pure.
+
+    Three things it must say, each learned the expensive way:
+
+    * **The count**, because "this will re-score your jobs" is not a number anyone can act on.
+    * **The money**, from the user's OWN `spend_ledger` average — and OMITTED rather than
+      guessed when the ledger has nothing to average. A made-up rate on a confirmation dialog
+      is worse than no rate, because it reads exactly like a measured one.
+    * **The pile it excludes.** A scheduled run skips the skip statuses, so the honest figure
+      is small — but the autoskipped backlog is four orders of magnitude larger and re-scoring
+      it is one flag away. Saying only the small number would be true and misleading.
+    """
+    if not count:
+        head = f"No jobs in {lens_name} need re-scoring as a result."
+    else:
+        job_s = "job" if count == 1 else "jobs"
+        head = (f"This changes how {lens_name} is scored, so {count:,} {job_s} will be "
+                f"re-scored on the next scheduled run")
+        head += (f" — about ${count * rate:,.2f} at your recent average of "
+                 f"${rate:,.4f}/job." if rate else
+                 ". There is no recent scoring spend to estimate a cost from.")
+    if autoskipped:
+        head += (f" {autoskipped:,} auto-skipped jobs are NOT included; re-check those with "
+                 f"`./rescore_viability.sh --autoskipped --search {search_id}`.")
+    return head

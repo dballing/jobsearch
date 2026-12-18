@@ -308,10 +308,37 @@ than in a separate index. The chosen tab is remembered in the address bar (`#len
 a reload during a save-and-refresh loop lands you back where you were, and a tab is a link you
 can send someone.
 
-It is **read-only for now.** To change a setting, edit the file the tab names. The app picks
-up a saved edit by itself — refresh and the new value is there, no restart. The two
-exceptions are `db_path` and `uploads_dir`, which bind the running process; editing either
-raises the same restart banner the rest of the app shows.
+**Editing.** Change what you like and a save bar appears at the foot of the tab, counting
+your unsaved changes. **Save changes** writes that one file and keeps the version it replaced
+alongside it as `<name>.backup`. The app picks the save up by itself — no restart. You can
+still edit the files by hand in any editor; the page and the files are two views of one thing.
+
+A few things the page does on purpose:
+
+- **A value you didn't set still shows.** A field marked `default` or `inherited` renders the
+  value actually in effect, so you can see what you'd be changing. Saving without touching it
+  writes nothing — those values stay unset, and keep tracking the shipped defaults.
+- **"Reset to the shipped default"** appears under any setting your file declares. It deletes
+  the line rather than blanking it, which is what resetting means once the defaults live in
+  their own file.
+- **A credential's box starts empty.** Its current value is shown masked beside it, read-only,
+  with the reveal button. Leaving the box alone keeps the key; type a new one to replace it, or
+  **Clear** to remove it. The masked form is never accepted as a value — pasting it back would
+  write `sk-ant-••••••••abcd` into your config and destroy the key.
+- **An edit that changes how a search is scored asks first**, with a count and a price:
+  "this changes how Mid-Atlantic TPM is scored, so 110 jobs will be re-scored on the next
+  scheduled run — about $1.03 at your recent average of $0.0094/job". The count comes from your
+  database and the rate from your own spend ledger; if there's nothing to average, it says so
+  rather than guessing. It also names the auto-skipped pile it *isn't* including.
+- **If the file changed underneath you** — a cron run, a hand edit, another tab — the save is
+  refused and asks you to reload, rather than overwriting what the other edit did.
+- **Nothing is written unless the whole file still loads.** The candidate file is re-parsed by
+  the same loader the app starts with, and compared against the live config key for key: if it
+  would change anything you didn't ask for, the save is refused and the file is untouched.
+
+`db_path` and `uploads_dir` are the exceptions: they're shown but not editable here, because
+changing either has to move your data, not just the setting. Edit those in the file and
+restart — the app raises its restart banner if you do.
 
 What it covers:
 

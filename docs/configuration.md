@@ -76,16 +76,28 @@ spot by eye, and the settings page marks each value `default` or `inherited` any
 
 ## Seeing your current configuration
 
-The web app's **gear icon** opens a read-only settings page showing everything below as
-labelled fields with plain-English help, plus each file's full text with credentials blanked
-out. It's the quickest way to check what the app actually believes without opening an editor.
-Editing there isn't built yet — the files remain the source of truth. See
-[Features → Settings page](features.md#settings-page).
+The web app's **gear icon** opens a settings page showing everything below as labelled fields
+with plain-English help, plus each file's full text with credentials blanked out. It's the
+quickest way to check what the app actually believes without opening an editor — **and to
+change it**: each tab is one file, and saving writes that file, keeping the version it
+replaced as `<name>.backup`. Nothing is written unless the result still loads and differs from
+the live config in exactly the settings you submitted. The files remain the source of truth;
+the page and an editor are two views of the same thing. See
+[Features → Settings page](features.md#settings-page) for what saving does and what it asks
+before doing it.
+
+Two keys are shown there but not editable: `db_path` and `uploads_dir` bind the open database
+and the attachments folder, so pointing one somewhere else has to move your data rather than
+just the setting. Edit those by hand and restart.
 
 > **Adding a config key?** Add it to `lib/settings_schema.py`'s catalog in the same commit,
-> alongside the `config.toml.example` entry. `tests/test_settings.py` drift-locks the two
-> against each other: a setting that's in the example but not the catalog is invisible on the
-> settings page, and invisibly so.
+> alongside the `config.toml.example` entry, and put its shipped default in
+> `config.toml.DEFAULT` (or `search.toml.DEFAULT` for a per-search key).
+> `tests/test_settings.py` drift-locks all of it: a setting that's in the example but not the
+> catalog is invisible on the settings page, and invisibly so. A catalogued key is editable
+> from the page for free — the form renders and validates from the catalog entry, so the only
+> thing a new key needs beyond the entry itself is a `kind` (and `bounds`/`choices` if the
+> value has a legal range).
 
 ## Top-level keys (`[basics]`)
 

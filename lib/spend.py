@@ -363,6 +363,31 @@ def lens_cost_summary(conn: sqlite3.Connection, *, applied_statuses, window_days
     return out
 
 
+def viability_cost_per_job(conn: sqlite3.Connection, search_id: str,
+                           days: int = 60) -> "float | None":
+    """What one viability score has recently cost in this lens, or None if nothing to average.
+
+    None is a real answer, not a failure: the settings page uses this to price a re-score
+    before the user confirms it, and a fabricated rate on that dialog would be worse than a
+    missing one — it reads exactly like a measured figure. A fresh install, a lens that has
+    never scored, and a ledger whose rows predate the window all legitimately have no rate.
+
+    Averaged per CALL rather than per job because that is what the ledger stores, and a
+    scored job is one billed call (the optional location sub-call is a second row under the
+    same feature, which is correct to include: a re-score pays for it too).
+    """
+    try:
+        row = conn.execute(
+            "SELECT AVG(cost_usd) FROM spend_ledger "
+            "WHERE feature = 'viability' AND search_id = ? AND cost_usd > 0 "
+            "AND ts >= datetime('now', ?)", (search_id, f"-{int(days)} days")).fetchone()
+    except sqlite3.OperationalError as e:
+        if _is_missing_table(e):
+            return None
+        raise
+    return float(row[0]) if row and row[0] else None
+
+
 def rolling_ratio(spend: list[float], apps: list[int], window: int,
                   first_index: int = 0) -> list[float | None]:
     """Trailing-`window` spend ÷ applications, one point per full window. Pure/testable.

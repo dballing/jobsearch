@@ -29,11 +29,19 @@ from werkzeug.utils import secure_filename
 import ai_config
 import inert
 import settings_schema
+import settings_write
 import spend
 import fx_rates
 import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
-                    ConfigError, load_config, toml_basic_string)
+                    ConfigError, load_config, toml_basic_string, verify_candidate,
+                    write_config_atomically)
+# Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
+# rewrites the user's config file; the import site should say where it comes from.
+from config import set_keys as config_set_keys
+# One tuple, not a second copy: the settings page must quote the same "N jobs will be
+# re-scored" figure a default `./rescore_viability.sh` run would actually act on.
+from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -2450,11 +2458,18 @@ def stats_cost():
     }
 
 
-# ── Settings (read-only) ──────────────────────────────────────────────────────────────────
-# A GUI onto the config files for someone who will not hand-edit TOML. READ-ONLY by design in
-# this phase: the page writes nothing, so it is safe to point anyone at. The files remain the
-# source of truth — everything here is rendered from current_config(), so a hand edit shows up
-# on the next page load with no restart, and the two ways of configuring the app can't diverge.
+# ── Settings ──────────────────────────────────────────────────────────────────────────────
+# A GUI onto the config files for someone who will not hand-edit TOML. The files remain the
+# source of truth, and editing here is a file edit: everything is rendered from
+# current_config() and written back as one verified replacement of one file, so a hand edit
+# and a form save are the same operation and cannot diverge. A save is picked up by the next
+# request's mtime check — no restart, except for the two pinned paths (see config_drift).
+#
+# The save path is deliberately paranoid in three places, each guarding a silent failure
+# rather than a loud one: the mtime round-trip (cron and a hand edit both move the file under
+# an open page), `verify_candidate` (the result must load AND differ in exactly the submitted
+# keys), and the scoring-hash comparison (an edit to a prompt bills a re-score, so the number
+# is shown before the click, not after).
 
 
 def _config_file_view(path: "Path | None", secrets: "frozenset[str]") -> dict:
@@ -2465,10 +2480,15 @@ def _config_file_view(path: "Path | None", secrets: "frozenset[str]") -> dict:
     is reported, not raised — a settings page that 500s is useless precisely when something is
     wrong with the config."""
     view = {"path": str(path) if path else None, "name": path.name if path else None,
-            "mtime": None, "text": None, "error": None}
+            "mtime": None, "mtime_raw": None, "text": None, "error": None}
     if path is None:
         return view
     try:
+        # Two forms deliberately: `mtime` is for a human to read, `mtime_raw` is the
+        # lost-update token the save round-trip compares. The displayed form is rounded to the
+        # minute, so using it as the token would let a cron ingest's config rewrite and a
+        # hand edit in the same minute pass as "unchanged".
+        view["mtime_raw"] = path.stat().st_mtime
         view["mtime"] = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
         view["text"] = settings_schema.redact_toml(path.read_text(encoding="utf-8"), secrets)
     except OSError as e:
@@ -2514,6 +2534,39 @@ def _lens_advice(effective: dict) -> dict:
     return {"viability.model": advice} if advice else {}
 
 
+def _global_resolved(cfg) -> list:
+    """[(Section, [Resolved])] for the shared tab — the page's own resolution of every global.
+
+    Extracted so `/settings/save` can ask the same question the renderer answered: "what value
+    was in this box?". A field showing an inherited or shipped value posts that value back
+    when the form is saved, and comparing it only against the DECLARED file would read that as
+    a deliberate edit — so one save of an untouched tab would freeze every inherited and
+    defaulted global into config.toml at today's values. Reconstructing the render server-side
+    is what makes dropping those submissions a fact rather than a promise the page's JS makes.
+    """
+    return [(sec, settings_schema.resolve_section(
+                sec, cfg.raw_canonical, cfg.shipped_defaults,
+                _inherited_labels(cfg.shared, cfg.raw_canonical, cfg.shipped_defaults),
+                inert.shared_settings(cfg.shared, cfg.raw_canonical)))
+            for sec in settings_schema.SECTIONS if sec.scope == settings_schema.GLOBAL]
+
+
+def _lens_resolved(search, canonical_raw: dict, shipped: dict, lens_defaults: dict) -> list:
+    """[(Section, [Resolved])] for one lens. See `_global_resolved` for why it is separate."""
+    own = search.own or {}
+    inherited = _inherited_labels(search.config or {}, canonical_raw or {}, shipped or {}, own)
+    return [(sec, settings_schema.resolve_section(
+                sec, own, lens_defaults, inherited,
+                inert.search_settings(search.config or {}, own),
+                _lens_advice(search.config or {})))
+            for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS]
+
+
+def _rendered_values(pairs: list) -> dict:
+    """{dotted: the value the page put in that field} from either resolver's output."""
+    return {r.field.dotted: r.raw for _sec, resolved in pairs for r in resolved}
+
+
 def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
                         canonical_raw: dict | None = None,
                         shipped: dict | None = None,
@@ -2528,9 +2581,6 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
     what they wrote."""
     own = search.own or {}
     vcfg = (search.config or {}).get("viability") or {}
-    # A lens's per-feature override falls back to [ai] in the CANONICAL file, so naming the
-    # parent's own origin needs both halves — the lens file alone cannot answer it.
-    inherited = _inherited_labels(search.config or {}, canonical_raw or {}, shipped or {}, own)
     labels = labels or {}
     resume_text = vcfg.get("resume_text")
     return {
@@ -2548,11 +2598,8 @@ def _lens_settings_view(search, secrets: "frozenset[str]", color: str = "",
         # Advice is keyed by dotted path like the inert rules, so a second one needs no new
         # plumbing. It reads the EFFECTIVE config (the model may be inherited), while the
         # fields themselves render from `own` — the same split everything else here observes.
-        "sections": [(sec, settings_schema.resolve_section(
-                          sec, own, lens_defaults, inherited,
-                          inert.search_settings(search.config or {}, own),
-                          _lens_advice(search.config or {})))
-                     for sec in settings_schema.SECTIONS if sec.scope == settings_schema.LENS],
+        "sections": _lens_resolved(search, canonical_raw or {}, shipped or {},
+                                   lens_defaults or {}),
         # Each feed paired with its inert keys, so the table marks them in place instead of
         # carrying a hand-written special case per rule — which is how the careersite version
         # of this started, and it would have grown a branch per rule from here.
@@ -2582,13 +2629,7 @@ def settings():
     return render_template(
         "settings.html",
         canonical=_config_file_view(cfg.aliases_path, secrets),
-        global_sections=[(sec, settings_schema.resolve_section(
-                             sec, cfg.raw_canonical, cfg.shipped_defaults,
-                             _inherited_labels(cfg.shared, cfg.raw_canonical,
-                                               cfg.shipped_defaults),
-                             inert.shared_settings(cfg.shared, cfg.raw_canonical)))
-                         for sec in settings_schema.SECTIONS
-                         if sec.scope == settings_schema.GLOBAL],
+        global_sections=_global_resolved(cfg),
         lenses=[_lens_settings_view(s, secrets, colors.get(s.id, ""),
                                     cfg.raw_canonical, cfg.shipped_defaults, all_labels,
                                     cfg.lens_defaults)
@@ -2602,6 +2643,9 @@ def settings():
         # rather than making someone deduce it from a filename.
         aggregators_file=(cfg.aggregators_path.name if cfg.aggregators_path else None),
         defaults_file=DEFAULTS_SHIPPED,
+        # Passed in rather than mirrored in the template: a hand-written copy of this list
+        # would let the page offer a box the route then refuses, which is the worst of both.
+        uneditable=UNEDITABLE_FIELDS,
         aggregators_forked=(cfg.aggregators_path is not None
                             and cfg.aggregators_path.name == AGGREGATORS_LOCAL),
         drift=config_drift(),
@@ -2634,6 +2678,174 @@ def reveal_secret(dotted: str):
     value = settings_schema.value_in(raw, dotted)
     return {"value": value if isinstance(value, str) else None,
             "set": isinstance(value, str) and bool(value)}
+
+
+# Settings the save route refuses even though they are catalogued and writable in principle.
+# Both BIND resources captured at startup (_PINNED_CONFIG_FIELDS): the open DB handle, its WAL
+# files and the writer lock's identity; the attachments directory. Repointing one at a path
+# that does not exist yet is not a config edit, it is a question — "move my data there" or
+# "start fresh there" — and answering it wrongly either strands 46 attachment records or
+# silently runs the app against an empty database. Until that flow exists, saying no here is
+# the honest answer; the restart banner alone would not prevent the damage.
+UNEDITABLE_FIELDS = {
+    "basics.db_path": "the database file",
+    "basics.uploads_dir": "the attachments folder",
+}
+
+
+def _save_target(cfg, search_id: "str | None") -> tuple:
+    """(path, declared_dict, scope, label) for the file a save is aimed at, or (None, ...)."""
+    if search_id:
+        search = cfg.get_search(search_id)
+        if search is None or search.path is None:
+            return None, None, None, None
+        return search.path, (search.own or {}), settings_schema.LENS, search.name
+    return cfg.aliases_path, cfg.raw_canonical, settings_schema.GLOBAL, "shared settings"
+
+
+def _scoring_hash_drift(before, after) -> dict[str, str]:
+    """{search_id: new_hash} for every search whose scoring hash the edit would move.
+
+    Computed by loading the CANDIDATE config and comparing real hashes, rather than from a
+    list of hash-affecting keys. The list would be wrong: `viability.model` is not hashed, but
+    it selects the model, and `effective_effort` folds effort in only when the model reasons —
+    so whether an effort change moves the hash depends on another key's value. Asking the
+    hash function is exact and stays correct when the inputs change.
+    """
+    old = {s.id: scoring_hash_for_config(s.config or {}) for s in before.searches}
+    drift = {}
+    for s in after.searches:
+        new = scoring_hash_for_config(s.config or {})
+        if new is not None and old.get(s.id) != new:
+            drift[s.id] = new
+    return drift
+
+
+def _rescore_blast_radius(search_id: str, old_hash: "str | None") -> tuple[int, int]:
+    """(jobs a scheduled run would re-score, auto-skipped jobs it would skip) for one lens.
+
+    The first number uses `rescore_viability.DEFAULT_RUN_EXCLUDED_STATUSES` — the same tuple
+    `build_selection` excludes — so the dialog cannot promise a figure the batch run then
+    disagrees with. It counts rows holding the OLD hash, because a row that is already stale
+    was going to be re-scored anyway and is not a cost of this edit.
+    """
+    db = get_db()
+    marks = ",".join("?" * len(DEFAULT_RUN_EXCLUDED_STATUSES))
+    due = db.execute(
+        f"SELECT COUNT(*) FROM job_search_state WHERE search_id = ? "
+        f"AND viability_prompt_hash IS ? AND status NOT IN ({marks})",
+        (search_id, old_hash, *DEFAULT_RUN_EXCLUDED_STATUSES)).fetchone()[0]
+    skipped = db.execute(
+        "SELECT COUNT(*) FROM job_search_state WHERE search_id = ? AND status = 'autoskipped'",
+        (search_id,)).fetchone()[0]
+    return due, skipped
+
+
+@app.post("/settings/save")
+def save_settings():
+    """Write the submitted settings into ONE config file, or refuse and write nothing.
+
+    JSON in, JSON out, like the app's other 19 POST routes (there is no Flask `flash` here and
+    no `secret_key` to support one). Body: `{search_id, mtime, changes: {dotted: value|null},
+    confirm: {rescore: bool}}` — `null` means *delete the key*, which with the shipped
+    defaults in a tracked file is exactly what "reset to default" means.
+
+    The order of the guards is the point. Nothing is written until the candidate text has
+    been built, re-parsed by the REAL loader, and compared key-for-key against the config
+    that is live right now. A refusal at any step leaves the file byte-identical.
+    """
+    payload = request.get_json(silent=True) or {}
+    submitted = payload.get("changes") or {}
+    confirm = payload.get("confirm") or {}
+    search_id = payload.get("search_id") or None
+    if not isinstance(submitted, dict):
+        return jsonify(error="bad request", message="changes must be an object"), 400
+
+    cfg = current_config()
+    path, declared, scope, label = _save_target(cfg, search_id)
+    if path is None:
+        return jsonify(error="unknown", message=f"No such search: {search_id}"), 404
+
+    # Lost-update guard, same round-trip as /jobs/catchup's `expect`: the page rendered a
+    # snapshot of this file, and cron, a migrator or a text editor can all have moved it
+    # since. Overwriting blind would silently discard the other edit.
+    try:
+        live_mtime = path.stat().st_mtime
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {path.name}: {e}"), 500
+    sent = payload.get("mtime")
+    if sent is not None and abs(float(sent) - live_mtime) > 1e-6:
+        return jsonify(error="stale", message=(
+            f"{path.name} changed on disk since this page was loaded. Reload the page to see "
+            f"the current values — nothing was written."), mtime=live_mtime), 409
+
+    if scope == settings_schema.LENS:
+        rendered = _rendered_values(_lens_resolved(
+            cfg.get_search(search_id), cfg.raw_canonical, cfg.shipped_defaults,
+            cfg.lens_defaults))
+    else:
+        rendered = _rendered_values(_global_resolved(cfg))
+    plan, errors = settings_write.plan_changes(submitted, declared, scope, rendered)
+    # Keyed on the PLAN, not on what was submitted: an untouched form posts every field it
+    # rendered, these two included, so refusing on presence would make a no-op save of the
+    # shared tab impossible. Only an actual change is refused.
+    if refused := sorted(UNEDITABLE_FIELDS[f"{s}.{k}"] for s, k in plan
+                         if f"{s}.{k}" in UNEDITABLE_FIELDS):
+        return jsonify(error="uneditable", message=(
+            f"Changing {' and '.join(refused)} from here isn't supported yet — moving data to "
+            f"a new location needs to be done deliberately. Edit {path.name} by hand and "
+            f"restart. Nothing was written.")), 400
+    if errors:
+        return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
+    if not plan:
+        return jsonify(ok=True, changed=0, mtime=live_mtime,
+                       message="Nothing to save — those values are already what the file says.")
+
+    try:
+        original = path.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {path.name}: {e}"), 500
+    nl = "\r\n" if "\r\n" in original else "\n"
+    try:
+        candidate = config_set_keys(original, settings_write.encoded_changes(plan), nl)
+    except ConfigError as e:
+        return jsonify(error="invalid", message=f"{e} Nothing was written."), 400
+
+    candidates = {path: candidate}
+    expect = settings_write.expected_snapshot_keys(plan, scope, search_id)
+    ok, why = verify_candidate(cfg.aliases_path, candidates, expect)
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+
+    # The re-score gate goes AFTER verification (an edit that won't load has no blast radius
+    # to report) and BEFORE the write. The count comes from the live DB and the rate from the
+    # user's own ledger, so the dialog states a measured figure or no figure at all.
+    after = load_config(cfg.aliases_path, candidates)
+    if drift := _scoring_hash_drift(cfg, after):
+        if not confirm.get("rescore"):
+            notes = []
+            for sid in sorted(drift):
+                search = cfg.get_search(sid)
+                old_hash = scoring_hash_for_config((search.config or {})) if search else None
+                due, skipped = _rescore_blast_radius(sid, old_hash)
+                notes.append(settings_write.rescore_message(
+                    (search.name if search else sid), sid, due, skipped,
+                    spend.viability_cost_per_job(get_db(), sid)))
+            return jsonify(error="rescore", message=" ".join(notes),
+                           searches=sorted(drift)), 409
+
+    if err := write_config_atomically(path, candidate):
+        return jsonify(error="write", message=err), 500
+    return jsonify(ok=True, changed=len(plan), mtime=path.stat().st_mtime,
+                   rescored=sorted(drift),
+                   message=_saved_message(len(plan), label, path.name))
+
+
+def _saved_message(n: int, label: str, filename: str) -> str:
+    """What the save bar says afterwards. Names the FILE, because that is what changed and the
+    page's whole organising idea is one tab per file."""
+    return (f"Saved {n} setting{'' if n == 1 else 's'} to {filename}"
+            f"{'' if label == 'shared settings' else f' ({label})'}.")
 
 
 @app.route("/job/<job_id>")

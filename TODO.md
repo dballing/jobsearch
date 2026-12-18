@@ -107,6 +107,40 @@ Open questions:
 
 Discussed: 2026-12-17.
 
+## Settings page: the two pinned paths, feeds, labels, and creating a search
+
+The settings page became editable on 2026-12-18 for every **catalogued scalar** — one save per
+tab, verified against the real loader, with a counted-and-priced confirmation for anything that
+moves a scoring hash. Four things it still sends you to a text editor for:
+
+- **`db_path` and `uploads_dir`** render but are refused by `app.UNEDITABLE_FIELDS`. They bind
+  the open DB handle, its WAL files, the writer lock's identity (`lock_path_for` hashes the
+  db_path's realpath) and the attachments directory, so repointing one is a question — *move
+  my data there* or *start fresh there* — not a config edit. The start-fresh branch also needs
+  `conn.executescript(SCHEMA)` lifted out of `ingest.open_db` into an `ensure_schema(conn)` the
+  app can call, which is the same three lines the first-run item below wants. Measured against
+  the live DB when this was scoped: 46 attachment rows, 36 distinct `stored_name`, 37 files in
+  `uploads/` — so "start fresh" has to state the orphan count out loud.
+- **`[[tasks]]` (feeds)** are read-only. The array-of-tables writer exists (`config.set_keys`
+  takes `within=`), but the editor needs Apify account lookups to be worth anything: a
+  mistyped task name ingests nothing, forever, with no symptom. `GET /v2/actor-tasks` and the
+  schedules endpoint are free; a 24h disk cache modelled on `fx_rates.py` would make the fields
+  dropdowns and fail soft to free text. It would also surface a real finding from when this was
+  scoped — two of the author's lenses scope both feeds to a schedule that is **disabled** in
+  Apify, and two tasks are referenced by no lens. That cross-check belongs to a new producer,
+  **not** `inert.py`, which must stay pure and I/O-free.
+- **`[labels]`** are read-only; an open-ended key→value map wants the same writer
+  `app.add_company_alias` already has, generalised rather than copied.
+- **Creating a search** is the one that makes the rest matter for a new user: two files
+  (lens before manifest, per the `split_lenses` ordering rule), `SEARCH_ID_RE` validation, both
+  candidates through one `verify_candidate`, and an offer to `ingest.seed_search` so a new
+  schedule-scoped feed doesn't probe the whole run backlog one run at a time.
+
+**Deleting** a search stays out of scope on purpose: it owns `job_search_state` rows, so
+"remove the lens" and "remove the jobs" are two questions.
+
+Discussed: 2026-12-18.
+
 ## First run: the app cannot bootstrap an empty database
 
 `ingest.SCHEMA` is the only thing that CREATEs the tables, and only `ingest.open_db` runs it.
