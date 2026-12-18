@@ -24,7 +24,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
-                   render_template, request, send_file, url_for)
+                   redirect, render_template, render_template_string, request, send_file,
+                   url_for)
 from werkzeug.utils import secure_filename
 import ai_config
 import apify_catalog
@@ -45,7 +46,8 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     manifest_entry_text, new_lens_text, resolve_pinned_path,
                     search_snapshot_keys,
                     set_table_entry, strip_empty_stanza, table_entry_spans,
-                    toml_basic_string, undeclared_pinned_paths, validate_new_search_id,
+                    toml_basic_string, UnconfiguredError, undeclared_pinned_paths,
+                    validate_new_search_id,
                     verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
@@ -94,14 +96,44 @@ _config_path = Path(os.environ.get("JOBSEARCH_CONFIG", "config.toml"))
 # per request so one request never sees a torn read. The deliberate exceptions that do NOT
 # hot-reload are _PINNED_CONFIG_FIELDS (below); config_drift() surfaces when one was edited.
 try:
-    _active_config: AppConfig = load_config(_config_path)
+    _active_config: "AppConfig | None" = load_config(_config_path)
+    _setup_reason: "str | None" = None
+except UnconfiguredError as _e:
+    # SETUP MODE. This used to `sys.exit(f"Cannot start: {_e}")` for every ConfigError, which is
+    # why a fresh clone got a dead terminal instead of a page — and left nothing for a first-run
+    # wizard to be reachable *from*. With nothing configured yet the app now comes up anyway and
+    # redirects everything to `/initial-setup` (see `_require_setup`), which walks you through
+    # writing a config.
+    #
+    # NOTE the exception type. `UnconfiguredError` means "nothing is configured yet" (no file, or
+    # no `[[searches]]`) and nothing else; every other ConfigError still exits below, because a
+    # config someone already WROTE is not a first run. The case that forced the split is a
+    # pre-split single-file install: it points at a real database full of jobs and its error
+    # already names `--splitlenses`, so serving it a page headed "there is no usable
+    # configuration yet" would replace a correct instruction with a wrong one.
+    #
+    # `_setup_reason` is both the flag and the message the wizard shows, deliberately: a
+    # separate boolean could disagree with the explanation, and "the app is in setup mode but
+    # won't say what's missing" is the one state that helps nobody.
+    _active_config, _setup_reason = None, str(_e)
 except ConfigError as _e:
-    # There is no last-good config to fall back on at import, so the app genuinely cannot
-    # start. Report the one line that says what to fix, not a traceback through the loader:
-    # every install upgrading from the single-file layout lands here exactly once, and the
-    # message already names the migrator.
     sys.exit(f"Cannot start: {_e}")
-_active_mtime: float = max((p.stat().st_mtime for p in _active_config.source_files), default=0.0)
+_active_mtime: float = max((p.stat().st_mtime for p in _active_config.source_files),
+                           default=0.0) if _active_config is not None else 0.0
+
+
+def in_setup_mode() -> bool:
+    """Whether there is no loadable config yet, so only the first-run wizard may serve.
+
+    Not a stored boolean — derived from whether a config is loaded — so it cannot drift from
+    `setup_reason()`. It flips to False mid-process exactly once, when the wizard's final step
+    writes a config that loads (see `complete_setup`)."""
+    return _active_config is None
+
+
+def setup_reason() -> "str | None":
+    """The loader's own words for why there is no usable config, or None. Shown by the wizard."""
+    return _setup_reason
 
 
 def current_config() -> AppConfig:
@@ -111,12 +143,20 @@ def current_config() -> AppConfig:
     request, so an editor mid-save never 500s the app. PER-REQUEST SNAPSHOT: the result is cached
     in flask.g, so a single request always renders against one consistent config even if the file
     changes mid-request. Use this — never a frozen module global — for any config read that should
-    reflect live edits; the startup-pinned fields (_PINNED_CONFIG_FIELDS) are the exception."""
+    reflect live edits; the startup-pinned fields (_PINNED_CONFIG_FIELDS) are the exception.
+
+    RAISES in setup mode, rather than returning None. Every one of the ~80 callers assumes a
+    config, so a None would surface as an `AttributeError` deep inside a template render —
+    which is the worst possible place to discover there is no config, and exactly the sort of
+    failure the `_require_setup` guard exists to make impossible. Raising means a route that
+    somehow escapes the guard says so in one line instead of half-rendering."""
     if has_request_context():
         cached = g.get("_cfg_snapshot")
         if cached is not None:
             return cached
     _reload_if_stale()
+    if _active_config is None:
+        raise ConfigError(f"No usable config yet ({_setup_reason}). Visit /initial-setup.")
     if has_request_context():
         g._cfg_snapshot = _active_config
     return _active_config
@@ -128,7 +168,22 @@ def _reload_if_stale() -> None:
     advancing _active_mtime, so the next request re-attempts and the fix goes live the moment the
     file parses again (no extra edit needed). An un-stat-able source file is SKIPPED, not
     treated as "nothing to see" — see below."""
-    global _active_config, _active_mtime
+    global _active_config, _active_mtime, _setup_reason
+    # SETUP MODE: there are no source files to stat yet, so there is no mtime to compare — just
+    # retry the load. Cheap (it only happens while there is no config, i.e. during the wizard)
+    # and it is what makes the transition out of setup mode automatic: the moment the wizard's
+    # final step writes a `[[searches]]` entry, the next request loads it and the app is live.
+    # `complete_setup` calls this explicitly rather than waiting for that next request, because
+    # the database still has to be created before anything may serve.
+    if _active_config is None:
+        try:
+            _active_config = load_config(_config_path)
+        except (ConfigError, tomllib.TOMLDecodeError, OSError) as e:
+            _setup_reason = str(e)
+            return
+        _setup_reason = None
+        _active_mtime = max((p.stat().st_mtime for p in _active_config.source_files), default=0.0)
+        return
     # A source file that has GONE must not stop the scan, and the difference is not academic:
     # removing a search moves its lens file aside, so every later request would stat a file
     # that will never exist again. Bailing out here (which is what a bare `except OSError:
@@ -171,10 +226,38 @@ def _reload_if_stale() -> None:
 # safe direction to be wrong in (a forgotten field reloads harmlessly rather than silently pinning).
 _PINNED_CONFIG_FIELDS = ("db_path", "uploads_dir")
 
-DB_PATH: str = os.environ.get("JOBSEARCH_DB") or _active_config.db_path
+
+def _pinned_from_shipped(field: str) -> str:
+    """One pinned path from `config.toml.DEFAULT` alone — setup mode's only source for them.
+
+    There is no user config to read, and these two still have to point somewhere before the app
+    can serve a single page. The shipped file already carries both (`jobs.db` / `uploads`), so
+    this reads the same values `load_config` would have, through the same resolver — rather than
+    hard-coding a second copy of them here, which is exactly what `config.toml.DEFAULT` exists
+    to prevent.
+
+    Anchored to the CONFIG's directory, never the process cwd: `run_app.sh` cds to the repo
+    root, so a cwd-relative answer would put a brand-new install's database on top of the
+    developer's own. A MISSING shipped file still raises — that is a broken checkout, not a
+    first run, and `defaults_path_for`'s contract is that its absence is loud.
+    """
+    shipped = (load_shipped_defaults(_config_path.parent).get("basics") or {})
+    return resolve_pinned_path(shipped[field], _config_path.parent)
+
+
+# In setup mode the two come from the shipped defaults (above). `_active_config` is None there,
+# and these must be resolved either way — every request handler joins paths against them.
+DB_PATH: str = (os.environ.get("JOBSEARCH_DB")
+                or (_active_config.db_path if _active_config is not None
+                    else _pinned_from_shipped("db_path")))
 
 # Where uploaded attachments live on disk (UUID filenames; real names in the DB).
-UPLOADS_DIR: str = _active_config.uploads_dir
+# Created even in setup mode, deliberately — unlike `_init_db()`, which is deferred until the
+# wizard finishes. The directory is only ever a `os.path.join` prefix, so making it early costs
+# nothing, while deferring it alongside the database would leave an attachments folder that
+# silently never appears.
+UPLOADS_DIR: str = (_active_config.uploads_dir if _active_config is not None
+                    else _pinned_from_shipped("uploads_dir"))
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB per upload
 
@@ -221,7 +304,13 @@ def _unpinned_paths() -> list[str]:
 def config_drift() -> list[str]:
     """Pinned config fields (_PINNED_CONFIG_FIELDS) that have been edited in config.toml since
     startup and therefore need an app restart to take effect. Drives the sticky, app-wide
-    stale-config banner; self-clears the moment the file matches the running value again."""
+    stale-config banner; self-clears the moment the file matches the running value again.
+
+    Empty in setup mode: there is no config to have drifted FROM, and `current_config()` raises
+    there. This is reached on every page render through `inject_nav_timestamps`, so the guard
+    belongs here rather than at each call site."""
+    if in_setup_mode():
+        return []
     return _compute_drift(current_config(), _PINNED_STARTUP)
 
 
@@ -918,7 +1007,14 @@ def get_db() -> sqlite3.Connection:
     return g.db
 
 
-_init_db()  # run migrations once at import, before serving any request
+# Run migrations once at import, before serving any request — EXCEPT in setup mode, where
+# DB_PATH points beside a config that does not exist yet. Creating it there would leave a
+# database next to no config at all, which the relocation flow already identifies as the
+# dangerous state: an app that opens happily, serves every page and shows no jobs, with nothing
+# saying why. `complete_setup` runs it the moment the wizard writes a loadable config — the same
+# deferral `relocate_pinned` performs when a pinned path genuinely moves.
+if not in_setup_mode():
+    _init_db()
 
 
 @app.errorhandler(sqlite3.OperationalError)
@@ -950,10 +1046,126 @@ def close_db(e=None) -> None:
         db.close()
 
 
+# ── Setup mode's guard ────────────────────────────────────────────────────────────────────
+# One prefix, checked once per request, rather than a guard in each of ~80 route handlers. The
+# asymmetry of the two failure modes is why: forgetting to EXEMPT a wizard route is a visible
+# redirect loop you hit immediately, while forgetting to GUARD an ordinary one is a 500 against
+# a config that isn't there — and the next route someone adds would inherit that silently. A
+# test walks `url_map` and asserts the guard covers everything outside this prefix, so a new
+# route is protected without anyone having to know this exists.
+SETUP_PREFIX = "/initial-setup"
+
+
+@app.before_request
+def _require_setup():
+    """In setup mode, bring a config live if one has arrived; otherwise send the request to the
+    wizard. Inert on a working install (one `is None` test per request).
+
+    `complete_setup()` is called HERE, rather than only from the wizard's final step, and that
+    placement is the whole of a bug found by running the thing: setup mode is derived state, so
+    something has to re-ask the question, and nothing did. A config written while the server was
+    up — hand-edited, `--splitlenses` run in another terminal, the wizard's own last write — left
+    the guard still redirecting, until some later request reached `current_config()`, whose
+    `_reload_if_stale()` cleared setup mode deep inside a handler with `_init_db()` never having
+    run. The result was a 500 and a brand-new `jobs.db` with no schema in it — the exact state
+    `ensure_schema`-without-`_migrate` is called out for producing, only worse.
+
+    So the transition happens at the earliest point of any request, before a handler can observe
+    a config whose database does not exist yet. It is deliberately not inside `_reload_if_stale`:
+    that is config machinery, reached from `current_config()` mid-render, and creating a database
+    from there would be a surprise in a function whose job is to parse files.
+    """
+    if not in_setup_mode():
+        return None
+    if complete_setup():
+        return None             # a config arrived; this request proceeds normally
+    path = request.path
+    if path.startswith(SETUP_PREFIX) or path.startswith("/static"):
+        return None
+    return redirect(url_for("initial_setup"))
+
+
+def complete_setup() -> bool:
+    """Bring a just-written config live, without a restart. Returns whether it worked.
+
+    Called by the wizard's final step, once `config.toml` names a search. Two things have to
+    happen in order and neither can wait for the next request: the config has to load (which
+    clears setup mode and therefore the guard above), and the database has to be created —
+    `_init_db` was deferred at import precisely so it would land here, on a path that now
+    exists.
+
+    This is `relocate_pinned`'s manoeuvre with the same justification (see `_repoint_pinned`):
+    the web process holds nothing long-lived — connections are per-request on `flask.g`,
+    `UPLOADS_DIR` is a join prefix, and the writer lock is taken by ingest and rescore, which
+    are separate short-lived processes.
+
+    The pinned paths are re-pointed for the same reason a relocation re-points them: until now
+    they were a GUESS (the shipped defaults, since there was no config to read them from), and
+    the config has now spoken. Via the wizard that is a no-op by construction — it never writes
+    either key, so the loaded value is the shipped default resolved against this same directory,
+    exactly what was guessed. It is not a no-op for a config that arrived some other way, which
+    is the case that needs it: without this the process would keep serving the guessed database
+    while `config_drift()` raised a restart banner about a path nobody edited.
+
+    An ENV-sourced path is skipped, for the same reason the relocation route refuses one
+    outright: `JOBSEARCH_DB` makes the file value permanently inert, so re-pointing to it would
+    silently move the process off the database it was told to use — and `_compute_drift` already
+    skips env-sourced fields, so there is no banner to keep honest either.
+
+    `_init_db` must run BEFORE anything serves: `ensure_schema` + `_migrate` is what makes a
+    complete database, and the alternative discovered here was an empty file that the app opens
+    happily and then 500s on.
+    """
+    _reload_if_stale()
+    if in_setup_mode():
+        return False
+    for field in _PINNED_CONFIG_FIELDS:
+        if _PINNED_STARTUP[field][1]:
+            continue
+        _repoint_pinned(field, getattr(_active_config, field))
+    _init_db()
+    return True
+
+
+# A placeholder, replaced by the real steps in the commit that adds them. It exists now so the
+# `before_request` guard has somewhere to send people — a redirect to a route that isn't
+# registered is a 500, which would make setup mode untestable on its own.
+#
+# It renders a TEMPLATE (rather than returning a bare string) on purpose: the two context
+# processors run on every render whichever base a template extends, so the wizard's own pages
+# are the thing that proves they survive having no config. A string would route around the
+# exact claim this commit is making.
+_SETUP_STUB = """<!doctype html>
+<html><head><title>Set up jobsearch</title></head><body>
+<h1>Set up jobsearch</h1>
+<p>There is no usable configuration yet: {{ reason }}</p>
+</body></html>"""
+
+
+@app.route(SETUP_PREFIX)
+def initial_setup():
+    """First-run setup. On a config that loads, this is simply not the right page.
+
+    The redirect is the whole state machine: the config file IS the wizard's progress record,
+    and the write order (credentials first, the search last) makes "the config loads" mean
+    "the wizard finished" — so there is nothing to store and nothing that can disagree with
+    reality. An install that is merely THIN is a different problem with a different answer
+    (an app-wide notice), not a second trip through here.
+    """
+    if not in_setup_mode():
+        return redirect(url_for("settings"))
+    return render_template_string(_SETUP_STUB, reason=setup_reason())
+
+
 @app.context_processor
 def inject_nav_timestamps() -> dict:
     """Expose the latest ingest data/sync timestamps to every template (the navbar
     shows when the data was last fetched vs. last reconciled with Apify)."""
+    if in_setup_mode():
+        # Reached on EVERY render, whichever base a template extends — so the wizard's own
+        # pages come through here too, with no database and no config to describe.
+        return {"last_data_at": None, "last_data_iso": None, "last_synced_at": None,
+                "last_synced_iso": None, "config_drift": [], "unpinned_paths": []}
     try:
         row = get_db().execute(
             "SELECT MAX(last_run_at) AS data_at, MAX(last_synced_at) AS synced_at FROM ingest_state"

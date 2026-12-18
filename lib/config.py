@@ -132,6 +132,24 @@ class ConfigError(Exception):
     print the message and exit."""
 
 
+class UnconfiguredError(ConfigError):
+    """Nothing is configured YET — a first run, not a broken config.
+
+    The distinction exists for exactly one caller: ``app.py`` enters setup mode (and serves
+    the first-run wizard) on this, and keeps exiting with one line on every other
+    :class:`ConfigError`. Collapsing the two sends a pre-split install — a real config
+    pointing at a real database full of jobs — to a page headed "there is no usable
+    configuration yet", instead of to the ``--splitlenses`` migrator its error message names.
+
+    So it is raised in exactly two places, and the narrowness is the decision: the file is
+    absent, or it declares no ``[[searches]]``. Those are the *only* two states the wizard can
+    resolve by writing what it already asks for, and the second is precisely the state the
+    wizard itself leaves between its own steps — which is what makes "come back later and
+    resume" one code path rather than two. Everything else (a misplaced stanza, an inline
+    ``[[aggregators]]`` block, unparseable TOML, a duplicate ``search_id``) is a config
+    someone already wrote, broken in a way the wizard cannot fix and must not paper over."""
+
+
 @dataclass
 class Search:
     """One job search: a stable id (stored in every per-lens DB row), a display name,
@@ -685,7 +703,7 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
     replaced, which is directed at the ``--splitlenses`` migrator."""
     path = Path(path)
     if not path.exists() and not (candidates and Path(path) in candidates):
-        raise ConfigError(f"Config file not found: {path}")
+        raise UnconfiguredError(f"Config file not found: {path}")
     canonical = _parse_toml_file(path, candidates)
 
     # The shipped defaults, with the user's file laid over them. Done here, once, rather than
@@ -732,7 +750,7 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
             f"or delete the block to pick up the shipped {AGGREGATORS_SHIPPED} (which is "
             f"how a newly-added board reaches you).")
     if not manifest:
-        raise ConfigError(
+        raise UnconfiguredError(
             f"{path}: no [[searches]] — every job search now lives in its own file under "
             f"searches/. Run `./ingest.sh --splitlenses <search_id>` to migrate, or copy "
             f"search.toml.example to searches/<id>.toml and add a [[searches]] entry.")
