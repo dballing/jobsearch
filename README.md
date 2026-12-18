@@ -175,6 +175,7 @@ jobsearch/
 │   ├── config.py            # config loader (every entry point goes through it)
 │   ├── spend.py             # spend ledger: one row per billed AI call / Apify run
 │   ├── resume.py            # resume extraction (.md/.txt/.pdf/.docx) for the scorer
+│   ├── resume_store.py      # the resume library: store, index, adopt-a-path migration
 │   ├── pricing_check.py     # pricing-page drift check (drives the live pricing test)
 │   ├── fx_rates.py          # FX rates for the display-only USD-equivalent salary hover
 │   ├── runlock.py           # single shared writer lock (serializes ingest vs. rescore)
@@ -186,6 +187,7 @@ jobsearch/
 │   ├── compare_scoring.py/.sh  # before/after scoring-stability check (run before a prompt edit)
 │   ├── reprice.py/.sh          # recompute historical ledger costs from the pricing timeline
 │   ├── preview_resume.sh       # print a resume exactly as the scorer will see it
+│   ├── resumes.sh              # the resume library from the command line
 │   └── make_screenshot.sh      # regenerate docs/screenshot.png from the mock golden (headless Chrome)
 ├── config.toml              # your local system config — only what you changed (gitignored)
 ├── config.toml.DEFAULT      # every shipped default, read by the app; yours is laid over it

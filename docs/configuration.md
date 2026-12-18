@@ -609,7 +609,7 @@ reject_companies = [
 | `model` | *(from `[ai]`)* | Optional per-feature override of the model. |
 | `effort` | *(from `[ai]`)* | Thinking effort for the scorer, applied only on a reasoning `model` (see `[ai].effort`). Its effective value is in the staleness hash, so changing it re-scores. |
 | `prompt` | *(required)* | Your candidate description. Be specific: background, target roles, deal-breakers. |
-| `resume_file` | *(none)* | Path to a resume file, folded into `prompt` as **authoritative, ground-truth** evidence of your **actual** experience — so `role_requirements_fit` is judged against your real background, not just the self-description. It also **mandates** an extra `application_competitiveness` factor: the **employer's-eye** view of how likely you are to get a positive response (a screen/callback) rather than be filtered out — a distinct question from whether the role fits *you*, with its own signed −2…+2 contribution shown in the breakdown. Resolved **relative to the search file that declares `[viability]`** — so `searches/resume.pdf`, or `../resume.pdf` for one in the repo root, and each lens can point at a resume tailored to that kind of role; an absolute path works too. Formats: **`.md`/`.txt`** (read directly), **`.pdf`** (needs `pypdf`), **`.docx`** (needs `python-docx`) — those two libraries are only required if you actually use those formats. The resume's **text** is folded into the staleness hash (via `prompt`), so **editing the resume re-scores** the jobs that see it, while a rename or a byte-identical copy churns nothing. A configured-but-unreadable resume (missing file, empty/image-only PDF, unsupported format, or a missing extractor library) is a **loud config error** — not silently ignored, since a silent skip would leave scores looking resume-informed when they never saw it. **Tip:** PDF/DOCX text extraction can garble multi-column layouts, tables, or headers. Common **letter-spaced** headers (a title stored with wide tracking that extracts as `P R O F E S S I O N A L  S U M M A R Y`) are **auto-repaired** back to real words; other garble may survive, so run **`./tools/preview_resume.sh <file>`** to print the exact text the scorer will see and sanity-check it before relying on a run. |
+| `resume_file` | *(none)* | Path to a resume file — normally **picked from the resume library** on the settings page rather than typed (see [The resume library](#the-resume-library) below), which writes `resumes/<name>` here. Folded into `prompt` as **authoritative, ground-truth** evidence of your **actual** experience — so `role_requirements_fit` is judged against your real background, not just the self-description. It also **mandates** an extra `application_competitiveness` factor: the **employer's-eye** view of how likely you are to get a positive response (a screen/callback) rather than be filtered out — a distinct question from whether the role fits *you*, with its own signed −2…+2 contribution shown in the breakdown. Resolved **relative to the search file that declares `[viability]`** — so `searches/resume.pdf`, or `../resume.pdf` for one in the repo root, and each lens can point at a resume tailored to that kind of role; an absolute path works too. Formats: **`.md`/`.txt`** (read directly), **`.pdf`** (needs `pypdf`), **`.docx`** (needs `python-docx`) — those two libraries are only required if you actually use those formats. The resume's **text** is folded into the staleness hash (via `prompt`), so **editing the resume re-scores** the jobs that see it, while a rename or a byte-identical copy churns nothing. A configured-but-unreadable resume (missing file, empty/image-only PDF, unsupported format, or a missing extractor library) is a **loud config error** — not silently ignored, since a silent skip would leave scores looking resume-informed when they never saw it. **Tip:** PDF/DOCX text extraction can garble multi-column layouts, tables, or headers. Common **letter-spaced** headers (a title stored with wide tracking that extracts as `P R O F E S S I O N A L  S U M M A R Y`) are **auto-repaired** back to real words; other garble may survive, so run **`./tools/preview_resume.sh <file>`** to print the exact text the scorer will see and sanity-check it before relying on a run. |
 | `location_prompt` | *(none)* | Your geographic/remote preferences. When set, a focused single-purpose AI call matches each job's location(s) against this and feeds only the verdict — one of four ordinal tiers `PREFERRED` > `GOOD` > `ACCEPTABLE` > `POOR` — to the main scorer, which reads geography far more reliably than parsing a multi-city list inline. The tier names are generic; **your** prompt decides which locations earn which tier. Put **all** location/remote judgments here and keep geography out of `prompt` so it isn't double-judged. Editing it re-scores every job (it's folded into the staleness hash). The sub-call also reads each job's **description**, so it honors eligibility conditions in the prose (e.g. a "remote" role that only accepts residents of certain states) — **include where you live** so it can tell whether such conditions include you. A **`POOR`** verdict — the bottom tier, meaning no listed location or remote option the candidate can actually work — **deterministically forces the overall viability to `low`** (geography is a hard disqualifier); the main scorer would otherwise discount it and still return `medium`. The other three tiers flow to the scorer as advisory context. When this override fires, the score's reason keeps the model's own explanation with a bracketed `[Forced to LOW: …]` note appended. *Tip:* if your ingest tasks already restrict searches by geography, you can tell the prompt to assume a bare-country location (`"United States"`) is in-area — the feed wouldn't have surfaced it otherwise. |
 | `location_effort` | *(auto)* | Thinking effort for the location sub-call (reasoning models only). Mirrors `location_model`'s source when unset: the viability effort when the sub-call reads descriptions, else `[ai].effort`. On a reasoning model the sub-call now runs adaptive thinking at this effort (it used to always run thinking-disabled). Folded into the staleness hash. |
 | `location_model` | *(auto)* | Optional model for the location sub-call. When set, it always wins. When unset, the default **depends on `location_use_description`**: with the description off, the sub-call is a trivial location match, so it uses the cheap `[ai]` model even when `model` above is pricier; with the description on, reading the prose to tell a real eligibility restriction from incidental office/regional wording is a comprehension task the cheap model gets wrong (it false-`POOR`s fully-remote roles), so it **escalates to the model viability scoring uses** — i.e. `[viability].model` if set, else `[ai].model` (so the escalation only buys a better sub-call when your scoring model is more capable than `[ai].model`; if your whole setup is on one cheap model, set `location_model` here). Set this explicitly to override either default. |
@@ -620,6 +620,77 @@ reject_companies = [
 | `reject_domains` | *(none)* | A list of posting **domains** (ATS / job-board hosts) you no longer trust. Mechanically identical to `reject_companies` — jobs are forced to `viability = low` + `status = autoskipped` **without an AI call**, only for **pre-decision** statuses (`new`/`reviewing`/`deferred`) plus already-`autoskipped` ones, and it is **not** folded into the staleness hash — but it answers a different question. `reject_companies` can't blocklist an employer you've never heard of, and a **fabricated posting's "employer" is exactly that**: a scam listing borrows a real company's name and blurb, so the only stable thing about it is the host it arrived through. Use this for a self-serve ATS with weak identity verification. Matching is **host-suffix at a label boundary**, against **both** the posting URL and the apply URL: `"join.com"` catches `join.com` and `www.join.com` but **never** `notjoin.com`, and an entry appearing only in a URL's *path* is not a match. Write a bare host — a pasted URL (`https://join.com/companies/x`) or a leading dot (`.join.com`) normalizes to the same entry, as do case, a port, and a trailing root dot. List both a parent and a child (`join.com` **and** `apply.join.com`) and the more specific one is named in the reason. The stored reason reads `Autoskipped: postings from <host> are on your domain reject-list.` Because `[viability]` is **per-search**, a domain that's pure noise in one lens can stay live in another. Adding a host denies its existing pre-decision jobs on the **next** rescore; removing one takes effect on the next `rescore_viability.sh --autoskipped`. *Caveat:* this is a **channel** judgment, not a scam detector — it only ever catches the hosts you've already been burned by, so it won't generalize to the next one. |
 
 See [Features → Viability scoring](features.md#viability-scoring) for usage details.
+
+<a id="the-resume-library"></a>
+## The resume library
+
+`resume_file` is a path, and it always will be: `config.py` has no database dependency and must
+not acquire one, since `db_path` comes *from* the config — a loader that resolved a resume *id*
+through the database would have to resolve a path, open a database, and only then finish
+loading. So a hand-written path anywhere on disk keeps working exactly as it always has, and
+`./tools/preview_resume.sh` still reads whatever you point it at.
+
+What the library adds is a **name** for a file, so the setting can be a pull-down instead of a
+path you work out yourself, and so one resume can serve several searches.
+
+- **The files live in `searches/resumes/`**, under names like `platform-engineering-8f3a2c.pdf`
+  — readable in a hand-edited lens file, collision-proof, and stable when you rename the entry
+  (a rename changes only the name shown, never the file). `searches/` is already gitignored, so
+  a resume stays out of git for the same reason a lens file does.
+- **The index is a `resumes` table in `jobs.db`** — display name, original filename, size,
+  extracted character count, upload date. It is read by the settings page and
+  `./tools/resumes.sh`, and by nothing in the scoring or ingest path.
+- **An upload is validated before it is stored.** The file is read by the same extractor the
+  scorer uses, so an image-only PDF, an encrypted one, a `.doc`, or a scan wearing a `.pdf` is
+  refused *at upload* — in `resume.py`'s own words — rather than becoming a config error that
+  stops the overnight run the first time a search points at it.
+- **A new upload is a new entry, never an overwrite.** Overwriting would change the resume text
+  with no config edit at all, so the re-score prompt would never appear and every search using
+  it would silently restamp on the next cron run.
+- **Deleting one is refused while any search points at it**, naming them — a search naming a
+  resume that is not there is a config that will not load, which stops ingest and re-scoring at
+  the next cron run while the web app carries on serving its last-good config. Otherwise the
+  file is really deleted, with a Download link beside the button.
+- **The index and the files can be parted** (a database relocation that starts fresh keeps every
+  file and loses every name). Both directions are stated rather than hidden: a file with no row
+  lists as *not named yet*, a row with no file as *missing*, and the latter cannot be selected.
+
+### From the command line
+
+```bash
+./tools/resumes.sh list                                   # names, and which searches use each
+./tools/resumes.sh import FILE --name "Platform eng (2026)"
+./tools/resumes.sh rename STORED_NAME "Platform eng (Jan 2027)"
+./tools/resumes.sh remove STORED_NAME                     # same refusals as the page
+```
+
+A relative `FILE` is resolved from **where you typed it**, not from the repo root the wrapper
+`cd`s to.
+
+### Importing a resume you already use — and why it costs nothing
+
+```bash
+./tools/resumes.sh import --adopt --name "Platform engineering (2026)"
+```
+
+With `--adopt` and no file at all, this takes the resume your searches **already name** (their
+paths are relative to each lens file, which is why retyping one is the easy way to get it
+wrong), copies it into the library, and re-points every search using it — matching by real path
+first and then by content hash, so a second search holding its own copy of identical bytes is
+caught too.
+
+**It re-scores nothing, and it proves that rather than claiming it.** `prompt_hash` is computed
+over the *folded prompt*, which contains the resume's extracted **text**; the path appears
+nowhere in it. So the import loads the candidate configs, compares `scoring_hash_for_config` for
+every search, and **refuses the whole thing, writing nothing**, if any hash moved — which would
+mean the stored copy does not extract to what the original did (a changed extension is the usual
+cause). Where that happens you are sent to the picker instead, where the re-score dialog quotes
+the real job count and dollar cost before you accept it.
+
+Add `--remove-original` to delete the file that was imported, once nothing points at it. It is
+off by default on purpose: the library holds a **snapshot**, not a link, and that file is very
+often the copy you actually edit and export from — so keep editing it and re-import when it
+changes.
 
 ## AI description reformatting (`[descriptions]`)
 

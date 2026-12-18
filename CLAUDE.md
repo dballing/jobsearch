@@ -141,6 +141,8 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
 ./tools/compare_scoring.sh         # read-only before/after check: HEAD prompt vs working-tree prompt (--n, --previous-days, --since). Run before committing a prompt edit.
 ./tools/compare_scoring.sh --model M   # the other axis: configured model vs M on the same jobs, working-tree prompt both sides — reports rating drift AND measured cost per side
 ./tools/preview_resume.sh <file>   # print a resume (.md/.txt/.pdf/.docx) EXACTLY as the scorer will see it — text to stdout, a format/size/truncation summary to stderr. Use to catch PDF/DOCX extraction garble before configuring resume_file.
+./tools/resumes.sh list            # the resume library: names, and which searches use each
+./tools/resumes.sh import --adopt --name "…" [--remove-original]   # move the resume your searches ALREADY name into the library and re-point them; refuses if it would move any scoring hash
 ./tools/reprice.sh                 # recompute historical spend_ledger costs from the pricing timeline (--dry-run, --model, --search)
 ./run_tests.sh               # pytest suite (hermetic except one cached live-pricing check; run before committing). Passes args through, e.g. -k config
 UPDATE_SNAPSHOTS=1 ./run_tests.sh  # regenerate HTML goldens incl. tests/snapshots/mock_screenshot.html
@@ -173,6 +175,8 @@ Typical cron line chains ingest then rescore:
 | `lib/settings_write.py` | Turns a settings-form submission into a set of TOML key writes: `coerce_field` (per `kind`, with `bounds`/`choices`), `plan_changes` (drops no-ops, refuses the illegal), `encoded_changes`, `expected_snapshot_keys`, `rescore_message`, `coerce_feed`/`feed_order` (one `[[tasks]]` entry, tri-states and all) and `new_lens_keys`/`DRAFT_LENS_OWN`/`missing_required` (what a brand-new lens file should declare, and what it may not be created without). Pure — the route does the reading, verifying and writing. Three guards earn the module: a masked secret posted back **destroys the key**, a browser posts a textarea as **CRLF** (which would restamp every score via `prompt_hash`), and a submitted value equal to what the page *displayed* must not be written (or one save pins every inherited and shipped value into the file). |
 | `lib/templates/settings.html` | The settings page: **one tab per config file** (shared first, then one per lens in its `_lens_colors()` hue). Fields render from the catalog, no per-field markup; collapsed Advanced; each tab ends with its own raw TOML (redacted). The `[[aggregators]]` block renders its real extraction regexes, but sits **with the advanced cards and folded away**, and its blurb points upstream: that list ships in `config.toml.example` so a board nobody covers is reported, not hand-regexed into one person's config — don't promote it back up as if it were a setting someone tunes. Tab state lives in a `#lens-<id>` hash — deliberately NOT the pane's element id, or the browser jumps to it and scrolls the tab bar away. Its JS is in `{% block scripts %}`, not inline: base.html renders `content` before loading Bootstrap, so anything touching `bootstrap.Tab` from there dies silently. |
 | `lib/resume.py` | Extracts a `[viability].resume_file` (`.md`/`.txt`/`.pdf`/`.docx`) to plain text for the scorer; `pypdf`/`python-docx` are lazy imports. `config.load_config` folds the text into the viability prompt (so it's covered by the staleness hash) and registers the file for mtime reload; failures are loud (`ConfigError`), not fail-soft. Letter-spaced PDF headers (`P R O F E S S I O N A L`) are auto-repaired (`_collapse_letterspaced`, conservative/line-wise). Also a CLI (`tools/preview_resume.sh`) that prints the extracted text so remaining PDF/DOCX garble is caught before use. |
+| `lib/resume_store.py` | The resume LIBRARY: the `resumes` table (an index, never a resolver), the store under `searches/resumes/`, validate-then-store upload, rename, the in-use delete refusal, and `adopt_path` — the import-a-path-you-already-use migration with its scoring-hash assertion. Read by the settings page and `tools/resumes.py`; **nothing in the scoring or ingest path reads it**. |
+| `tools/resumes.py` | The library from the command line (`list` / `import [--adopt] [--remove-original]` / `rename` / `remove`). Writers take the shared writer lock. |
 | `lib/rescore_viability.py` | Batch AI viability scoring driver (selection logic, auto-skip, progress output). |
 | `tools/compare_scoring.py` | Read-only validation harness: scores a recent sample along ONE axis — committed (`git HEAD`) prompt vs working-tree prompt, or (`--model`) the configured model vs a candidate — and reports rating drift (confusion matrix + nondeterminism baseline) plus per-side measured cost. Writes nothing. Covers the **default search only**, and samples via `job_search_state` (`build_sample_query` takes a required `search_id`) — it used to read the dormant `jobs.viability`, which silently made it a no-op after the lens migration. |
 | `lib/reformat.py` | AI description→Markdown reformatting + `content_preserved` integrity check. |
@@ -193,6 +197,13 @@ Typical cron line chains ingest then rescore:
 - `uploads/` — attachment files stored under UUID names; real filenames live in the DB. Back up separately from `jobs.db`.
 - Schema changes happen in `app.py:_migrate()` (idempotent `ALTER TABLE` guards), run on app start. There are no migration files. **`ingest.ensure_schema(conn)` is the only thing that CREATEs tables** — called from `ingest.open_db`, from `app._init_db` *before* `_migrate`, and from the relocation flow's start-fresh. A complete database needs BOTH: `_migrate` adds a dozen later columns and whole tables, so `ensure_schema` alone yields a database the app opens and then 500s on. A **shared helper `ingest.ensure_job_search_state()`** creates the `job_search_state` table + one-time backfill; it's called from all three migration paths (`ingest.open_db`, `app._migrate`, `rescore_viability.open_db`).
 - **Per-lens state lives in `job_search_state(job_id, search_id, …)`** — status, viability (+reason/factors/hash/needs_rescored), the `salary_min_actual`/`salary_max_actual`/`salary_currency_actual`/`geo_fit_actual` overrides, `applied_at`, and per-lens `history`. A row's existence IS the job's membership in that search. Most override columns have a **dormant** twin on `jobs` (kept for rollback, migrated once to `__default__`); nothing reads them (a poison test guards this). `salary_currency_actual` is the exception — it's a newer field with **no** `jobs` counterpart (a plain nullable column, NULL ⇒ use the feed's shared `jobs.salary_currency`), so don't look for a dormant `jobs.salary_currency_actual`. Shared, objective posting facts stay on `jobs`: notes, attachments, `salary_currency` (the feed currency), `description_actual`, `company_actual`, `title_actual`, `work_arrangement_actual`.
+- **The `resumes` table is a library INDEX, not a resolver.** It maps a stored filename under
+  `searches/resumes/` to the name the user gave it (plus size, extracted chars, upload date).
+  A lens file names the file by PATH; nothing in the loader, the scoring path or the ingest path
+  reads this table. Parting the two is a real state, not corruption — the index is in `jobs.db`
+  and the files sit beside the config, so a relocation that starts fresh keeps every file and
+  loses every name — so a file with no row reads as *not named yet* and a row with no file as
+  *missing*, and only the second is unselectable.
 - **Spend ledger — every billed AI call must go through `spend.record_usage`** (feature, model, usage, `search_id`, `job_id`), and every ingested Apify run through `spend.record_apify_run`. They're what the stats "All lenses" tab and the cost-per-application figures read; spend that skips them is silently uncounted. Record AI usage even when the reply is unusable (`score_job`/`assess_location_fit`/`reformat_description` return it on those paths because the call was billed); don't record cache hits. Neither commits — the caller's existing commit covers it. The table is created by `ensure_spend_ledger` in all three migration paths (it also migrates the pre-Apify `ai_usage` table by copy-then-drop, since a live app may already have made the new one) and is part of `ingest.SCHEMA`. `compare_scoring.py` is deliberately not recorded. **Never backfill historical Apify runs**: those jobs have no AI cost recorded, so loading them with scraping cost would skew every cost-per-job figure.
 - `config.toml` and `searches/*.toml` are gitignored and hold **only what you overrode**; `config.toml.DEFAULT` / `search.toml.DEFAULT` (tracked) hold the shipped values for their tier, and `config.toml.example` is the starter for the keys nobody can default for you (credentials, the `[[searches]]` manifest). `docs/configuration.md` documents every key.
 - **Two tracked templates, because there are two config TIERS, and each documents the keys it
@@ -853,6 +864,46 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   `promote_to_canonical`'s one-hop invariant, which is how the re-rooting work above surfaced
   it. Those rows were repaired in place (self-loops → NULL, chains → their terminal root);
   the guard stops new ones.
+- **The resume library indexes a PATH; it never resolves one.** `[viability].resume_file` stays
+  a path and `config.py` stays database-free — `db_path` comes FROM the config, so a loader that
+  resolved a resume id through the database would have to resolve a path, open a database and
+  then finish loading, and `verify_candidate` on a candidate that moves `db_path` would become
+  unanswerable. That decision is what leaves `load_config`, `_apply_resume`, the mtime-reload
+  registration and `tools/preview_resume.sh` untouched by the whole feature, and a hand-written
+  path anywhere on disk legal for ever. Five consequences:
+  * **Freshness needed nothing new, and that is the load-bearing finding.** `_apply_resume` folds
+    the extracted TEXT into `[viability].prompt` and `scoring_hash_for_config` hashes that folded
+    prompt, so the resume's content is already in the staleness hash and its path is in no hash
+    at all. Hence `adopt_path` (import a path you already use, re-point every search) is provably
+    free — and **asserts** it: it loads the candidate configs and refuses the whole thing, writing
+    nothing, if any search's hash moved. `verify_candidate` answers "did the config change more
+    than I asked?"; the hash comparison answers the different, sharper "did the scoring INPUT
+    change at all?", and being wrong about the second bills a full re-score of ~46k rows with
+    nothing visibly wrong.
+  * **A new upload is a new entry, never an overwrite.** An overwrite changes the resume text
+    with no config edit, so the re-score gate never fires and every search using it silently
+    restamps on the next cron run. Which is also why deletion needs a real refusal rather than
+    reference counting.
+  * **Upload validates BEFORE the row exists**, by running the real extractor over the stored
+    file — an image-only PDF or a `.doc` is refused at upload in `resume.py`'s own words instead
+    of becoming a `ConfigError` that stops the 1am cron. The file is written under its FINAL
+    name, the opposite of `write_config_atomically`: extraction dispatches on the extension, so
+    a `.tmp` suffix would route every upload through the UTF-8 text reader. The random token
+    makes that safe, and the file is unlinked on every path that does not end in a committed row.
+  * **The DDL rides in `ingest.SCHEMA` with NO `ensure_resumes` call site in the migration
+    paths.** `ensure_schema` runs on every open of both entry points, so `CREATE TABLE IF NOT
+    EXISTS` reaches a live database and not just a fresh one; `ensure_spend_ledger` exists on
+    top of that only because it also renames the pre-Apify `ai_usage` table. A call that cannot
+    fail is a call no test can defend — the mutant survived, which is how this was found. The
+    test drives the real startup paths and pins the OUTCOME instead.
+  * **The picker's option values are served as `paths`, not `values`.** Jinja resolves an
+    attribute before a key, so `e.values[lens]` on a plain dict hands back the bound
+    `dict.values` method and then an Undefined — every picker shipped with `value=""` once, a
+    pull-down of correct-looking labels that selected nothing. And a declared path the library
+    does NOT hold must still render, selected: dropping a value the file names would silently
+    re-point the search on the next save (the read-only feeds table's bug). `--remove-original`
+    is opt-in for the complementary reason — the library holds a SNAPSHOT, and the file left
+    behind is very often the copy the user actually edits.
 - **Reformat integrity check.** `reformat.py:content_preserved` compares the alphanumeric *character* stream (whitespace-insensitive) so feed whitespace-mangling that the model repairs isn't counted as a content change; genuine add/drop/reword still fails. Threshold 0.97.
 - **Fuzzy dedup** (`ingest.py:find_canonical`) is `SequenceMatcher`-based with a title pre-filter. It matches against *all* postings (roots and already-linked members), then resolves each hit to its canonical root — so an aggregator repost that rewrites the prose (near-0 overlap with the original ATS posting) still links via an identical sibling already in the group. Returning roots keeps the no-chain invariant; merging two matched roots also re-points the loser's members. Before the O(n·m) description compare it runs cheap pre-gates so it scales as the DB grows (~44× faster at 7.7k rows): a length-ratio bound, a word-shingle Jaccard floor (`_JACCARD_GATE`), and `quick_ratio` — all upper bounds or empirically well below the true-match floor, so they only prune non-matches. The autojunk-asymmetry reverse check runs only within `_REVERSE_MARGIN` of the threshold. These are tuned to be behavior-preserving (verified equal to the pre-gate version on real data); if you retune, re-validate rather than trusting the thresholds blindly.
 - **Shared-across-group fields.** Notes, attachments, and salary overrides fan out to every current member of a fuzzy-match group, each keeping its own copy if the group later splits.

@@ -69,7 +69,8 @@ location_use_description = true
 # prompt = """…"""
 #
 # Your resume (.md/.txt/.pdf/.docx), read as the factual record of your experience.
-# Unset = the rating is judged against your self-description above alone. The path is
+# Unset = the rating is judged against your self-description above alone. Easiest from the
+# settings page, which uploads it once and writes `resumes/<name>` here; by hand, the path is
 # relative to this search's own file. Check it with ./tools/preview_resume.sh first.
 # resume_file = "…"
 #

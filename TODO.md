@@ -150,12 +150,16 @@ moved next to each other, the resume path after them, and both textareas given a
 an empty one reads as a paragraph rather than a line. `location_prompt`'s label became
 "Locations where you'll work" — the short form read as a question about employers.
 
-Still pinned: **getting a resume in without touching the filesystem.** `resume_file` is a path
-relative to the lens file, so today configuring one means putting a file somewhere by hand —
-which is exactly the barrier this whole phase exists to remove, and is why the field is
-deliberately NOT `required`. An upload affordance is its own piece of work (where the file
-lives, what happens on a relocation, how it interacts with `prompt_hash` and the mtime reload)
-and has not been designed.
+A sixth pass closed the last of these: **getting a resume in without touching the
+filesystem.** `resume_file` stays a PATH — `config.py` must not grow a database dependency,
+since `db_path` comes from the config — and a `resumes` table in `jobs.db` indexes the files
+under `searches/resumes/`, giving the field a pull-down of names instead of a path to work out.
+The expected hard part turned out not to exist: `_apply_resume` folds the resume TEXT into
+`[viability].prompt` and `scoring_hash_for_config` hashes that folded prompt, so freshness
+already worked and the path appears in no hash. That is also what makes `import --adopt` free,
+and why it ASSERTS the hashes are unchanged rather than trusting the argument. The field is
+still deliberately not `required` — a search with no resume is a supported state, it just rates
+against a self-description alone.
 
 "Only jobs posted from now on" belongs to a FEED, never to a search: seeding a search created
 this second would seed nothing, since it has no tasks. On the create tab it rides the optional

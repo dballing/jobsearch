@@ -82,6 +82,13 @@ requires a clearance I do not hold.
 # or `../resume.pdf` for one in the repo root), not the repo root. An absolute path works too.
 # Each lens can point at a resume tailored to that kind of role.
 #
+# You usually won't type it. The settings page keeps a RESUME LIBRARY: upload a file once, give
+# it a name, and pick it by that name on any search — it writes `resumes/<stored-name>` here.
+# From a shell, `./tools/resumes.sh import --adopt --name "…"` takes the resume your searches
+# already name, moves it into the library and re-points them, and proves it re-scored nothing
+# (see docs/configuration.md#the-resume-library). A path outside the library stays legal for
+# ever; the pull-down is an affordance, not a constraint.
+#
 # Formats: .md/.txt (read directly), .pdf (needs `pypdf`), .docx (needs `python-docx`) — the
 # last two are only required if you use them. The resume's TEXT is part of the staleness hash,
 # so editing it re-scores; a missing or unreadable file is a loud config error, not silently
