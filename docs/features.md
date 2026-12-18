@@ -437,6 +437,21 @@ What it covers:
   Removing a feed removes the *source*, not its results: jobs it already brought in keep their
   status, label and scores, and the ingest bookmark survives too, so adding it back resumes
   where it left off instead of re-importing the backlog.
+  Adding one offers **"only jobs posted from now on"**, ticked by default — it marks that
+  Apify task's existing runs as already seen, so the first ingest doesn't import its whole
+  history. It's offered here rather than when you create a search because a search you just
+  created has no feeds yet, so there'd be no backlog to skip. If it can't be done (an ingest
+  is running, or Apify is unreachable) the feed is still added and the page gives you the
+  `./ingest.sh --seed <search>` command to run later.
+- **Adding a search**, on the `config.toml` tab — a short id (permanent: it names the file
+  and tags every job the search tracks) and a display name. It's created empty on purpose:
+  no criteria, no feeds, scoring off. Fill those in on its own tab, which appears
+  immediately. Two files are written — the search's own, then the entry in `config.toml`
+  that points at it — and neither is written unless both would load, so a half-created
+  search isn't a state you can end up in. An existing file of that name is never overwritten;
+  that's someone's prompt.
+  Removing a search is deliberately not offered here: it owns every job it has tracked, so
+  "remove the lens" and "remove the jobs" are two different questions.
 - **Label names**, in each lens tab — the short code a feed stamps on its jobs, and what the
   filter bar shows instead. Editable the same way: change a name and **Save**, **Remove** one,
   or add a new code and name. Removing a name changes no job — those jobs just show the raw

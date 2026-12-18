@@ -295,6 +295,18 @@
     </div>
   </div>
 </details>
+{% if index == '' %}
+{# Offered when ADDING and nowhere else. On an edit there is no question to ask: the feed has
+   been running, and "skip the backlog" would mean skipping jobs it already brought in. #}
+<div class="form-check mt-2">
+  <input class="form-check-input" type="checkbox" data-feed-seed
+         id="seed-{{ lens_id }}" checked>
+  <label class="form-check-label small" for="seed-{{ lens_id }}">
+    Only jobs posted from now on — mark this task's existing Apify runs as already seen, so
+    the first ingest doesn't import its whole history.
+  </label>
+</div>
+{% endif %}
 <div class="mt-2">
   <button type="button" class="btn btn-sm btn-primary" data-search-id="{{ lens_id }}"
           data-feed-index="{{ index }}" data-feed-expect="{{ t.get('name', '') }}"
@@ -730,6 +742,45 @@
       </div>
     </div>
     {% endif %}
+
+    {# Creating a search belongs on THIS tab because `[[searches]]` is a config.toml stanza —
+       the manifest is shared, even though everything a search says about itself is not. #}
+    <div class="card mb-4">
+      <div class="card-header fw-semibold">Add another search</div>
+      <div class="card-body">
+        <p class="small text-muted">
+          A second search is a separate set of criteria over the same database — a different
+          kind of role, or a different region — scored on its own and switched between with
+          the picker in the toolbar. It gets its own file and its own tab here.
+        </p>
+        <div class="row g-2 align-items-end">
+          <div class="col-auto">
+            <label class="form-label small mb-0">Short id</label>
+            <input class="form-control form-control-sm font-monospace" data-newsearch-id
+                   placeholder="e.g. eu-tpm">
+            <div class="form-text small">
+              Letters, digits, <code>_</code> and <code>-</code>. Permanent — it names the
+              file and tags every job this search tracks.
+            </div>
+          </div>
+          <div class="col-auto">
+            <label class="form-label small mb-0">Name</label>
+            <input class="form-control form-control-sm" data-newsearch-name
+                   placeholder="e.g. Europe TPM">
+            <div class="form-text small">What the picker and the tabs call it.</div>
+          </div>
+          <div class="col-auto">
+            <button type="button" class="btn btn-sm btn-outline-primary"
+                    onclick="createSearch(this)">Create</button>
+          </div>
+        </div>
+        <p class="small text-muted mt-2 mb-0">
+          It starts empty: no criteria, no feeds, scoring off. Fill those in on its own tab
+          afterwards — nothing is fetched or scored until it has both.
+        </p>
+        <div data-newsearch-status></div>
+      </div>
+    </div>
 
     {# The raw text closes the tab: by here the reader has seen everything in the file laid
        out as fields, so this is the "show me the actual file" escape hatch rather than the
@@ -1373,6 +1424,8 @@ function feedPayload(btn) {
     exclude_ats_duplicates: tri('exclude_ats_duplicates'),
     reset_on_change: tri('reset_on_change'),
     fuzzy_dedup: tri('fuzzy_dedup'),
+    // Only present on the add form; absent reads as false server-side, which is right.
+    seed: !!box.querySelector('[data-feed-seed]')?.checked,
   };
 }
 
@@ -1437,6 +1490,32 @@ async function removeFeed(btn) {
   await sendFeed(btn, {action: 'remove', search_id: btn.dataset.searchId,
                        index: parseInt(btn.dataset.feedIndex, 10),
                        expect_name: name});
+}
+
+// ── Creating a search ─────────────────────────────────────────────────────────────────
+async function createSearch(btn) {
+  if (blockedByUnsaved(btn, '[data-newsearch-status]')) return;
+  const card = btn.closest('.card-body');
+  const id = (card.querySelector('[data-newsearch-id]').value || '').trim();
+  const name = (card.querySelector('[data-newsearch-name]').value || '').trim();
+  if (!id) {
+    showNote('[data-newsearch-status]', card, 'A short id is needed.', false);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/search', {search_id: id, name});
+    showNote('[data-newsearch-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) {
+      // Land ON the new tab rather than back on this one: the next thing to do is write its
+      // prompt, and that is over there.
+      leavingDeliberately = true;
+      setTimeout(() => { location.hash = '#lens-' + data.search_id; location.reload(); }, 700);
+    } else { btn.disabled = false; }
+  } catch (e) {
+    showNote('[data-newsearch-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
 }
 
 // ── Labels ────────────────────────────────────────────────────────────────────────────

@@ -90,6 +90,13 @@ the page and an editor are two views of the same thing. See
 [Features → Settings page](features.md#settings-page) for what saving does and what it asks
 before doing it.
 
+**A new search can be created from the page too** — the `config.toml` tab writes the lens
+file and the `[[searches]]` entry together, verifying both before either is written. It
+starts empty (no prompt, no feeds, scoring off), which is the correct starting state: a
+search file only ever holds what that search actually says, and everything else comes from
+`search.toml.DEFAULT`. *Removing* a search is still a hand edit, deliberately — it owns rows
+in the database, so dropping the lens and dropping its jobs are separate decisions.
+
 The open-ended lists are edited a **row at a time** rather than through the tab's save,
 because their contents are your own data and there is no fixed field to render: employer name
 corrections (`[company_aliases]`, on the shared tab), the job-board list once forked

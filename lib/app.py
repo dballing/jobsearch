@@ -39,10 +39,11 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
                     aggregator_sources, encode_toml_value, fork_aggregators, load_config,
                     load_shipped_defaults, materialize_pinned_paths, remove_aggregator_name,
-                    append_table_entry, delete_table_entry, resolve_pinned_path,
+                    append_table_entry, delete_table_entry, expected_new_search_keys,
+                    manifest_entry_text, new_lens_text, resolve_pinned_path,
                     set_table_entry, strip_empty_stanza, table_entry_spans,
-                    toml_basic_string,
-                    undeclared_pinned_paths, verify_candidate, write_config_atomically)
+                    toml_basic_string, undeclared_pinned_paths, validate_new_search_id,
+                    verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
 # rewrites the user's config file; the import site should say where it comes from.
 from config import set_keys as config_set_keys
@@ -50,7 +51,7 @@ from config import set_keys as config_set_keys
 # re-scored" figure a default `./rescore_viability.sh` run would actually act on.
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from runlock import try_acquire_run_lock
-from ingest import (adopt_legacy, append_history, backfill_description_truncated,
+from ingest import (adopt_legacy, append_history, backfill_description_truncated, seed_task,
                     ensure_schema, promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
 from viability import (
@@ -3395,10 +3396,129 @@ def settings_feeds():
         return jsonify(error="refused", message=why), 400
     if werr := write_config_atomically(path, candidate):
         return jsonify(error="write", message=werr), 500
+    if action != "add":
+        return jsonify(ok=True, changed=1, message=f"Saved the {name!r} feed.")
+    seeded = _seed_new_feed(cfg, search.id, name) if payload.get("seed") else None
     return jsonify(ok=True, changed=1, message=(
-        f"{search.name} now pulls from {name!r}. Nothing is fetched until the next ingest "
-        f"run; it starts from that task's current backlog unless you seed it."
-        if action == "add" else f"Saved the {name!r} feed."))
+        f"{search.name} now pulls from {name!r}. " + (seeded or (
+            f"Nothing is fetched until the next ingest run, and it starts from whatever that "
+            f"task already has — run ./ingest.sh --seed {search.id} first if you'd rather "
+            f"skip the backlog."))))
+
+
+def _seed_new_feed(cfg, search_id: str, task_name: str) -> "str | None":
+    """Mark a just-added feed's existing runs as seen, or None to fall back to the hint.
+
+    Fail-soft on every path, and that is the design rather than laziness: the config write has
+    already succeeded, so the feed EXISTS. Turning a seeding problem into an error would
+    report failure for an operation that half-happened, and the half that matters is the half
+    that is done. Every failure therefore degrades to the same sentence the unseeded path
+    prints — the command to run by hand.
+
+    The writer lock is HELD, not probed, for the duration: `mark_run_seen` writes the same
+    ingest bookmarks a cron ingest is writing, and `try_acquire_run_lock` is the non-exiting
+    variant that exists because `acquire_run_lock` calls `exit(0)` by design — right for cron,
+    impossible in a request handler.
+    """
+    if not (cfg.username and cfg.api_token):
+        return None
+    # DB_PATH, not cfg.db_path: `db_path` is a PINNED field, so a config edit since startup
+    # has not taken effect here — `get_db()` is still connected to the old file, and a lock
+    # keyed on the new name would serialise against nothing.
+    lock = try_acquire_run_lock(DB_PATH)
+    if lock is None:
+        return ("An ingest or re-score is running, so its backlog wasn't skipped — run "
+                f"./ingest.sh --seed {search_id} once that finishes if you want to.")
+    try:
+        conn = get_db()
+        count = seed_task(conn, search_id, task_name, cfg.username, cfg.api_token)
+        conn.commit()
+    except Exception:
+        # Deliberately broad: Apify being down, a token that no longer works, a task renamed
+        # since the catalog was cached. None of them is a reason to report the feed as not
+        # added, and all of them have the same remedy.
+        return None
+    finally:
+        lock.close()
+    return (f"Its {count} existing run(s) are marked as already seen, so you'll only get jobs "
+            f"posted from now on."
+            if count else "It had no previous runs, so there was no backlog to skip.")
+
+
+@app.post("/settings/search")
+def settings_create_search():
+    """Create a new search: a lens file plus a `[[searches]]` entry. JSON `{search_id, name}`.
+
+    The last thing on this page that still needed a text editor, and the one that matters most
+    to someone setting the app up — every other part of a search is now editable, but only
+    once the search exists.
+
+    Three things are load-bearing, all inherited from `split_lenses`:
+
+    * **Both candidate texts go through ONE `verify_candidate`** before either is written, so
+      a half-created search is not a state that exists. The expected-keys set is ENUMERATED
+      rather than skipped: we generated the lens file, so we know what it declares, and
+      keeping the guard means a create that somehow perturbed an existing search is refused.
+    * **The lens file is written FIRST.** An orphan lens file is harmless — nothing reads a
+      file no manifest points at — while a manifest naming a file that isn't there is a
+      config that will not load, which on a cron box stops ingest until someone looks.
+    * **The starter file declares nothing.** Writing `enabled = false` into it would restate a
+      shipped default, and then the search would be frozen against every later improvement to
+      it while the page truthfully reported `set`.
+
+    Not offered here: "only jobs from now on". That belongs on the feed editor and is offered
+    there, because a search created this second has no tasks — seeding it would seed nothing,
+    and the checkbox would be a promise about a backlog that doesn't exist yet.
+    """
+    payload = request.get_json(silent=True) or {}
+    search_id = str(payload.get("search_id") or "").strip()
+    cfg = current_config()
+    if why := validate_new_search_id(search_id, {s.id for s in cfg.searches}):
+        return jsonify(error="invalid", message=why), 400
+    name = str(payload.get("name") or "").strip() or search_id
+
+    canonical = cfg.aliases_path
+    rel = f"searches/{search_id}.toml"
+    lens_path = canonical.parent / rel
+    if lens_path.exists():
+        # Not an overwrite, ever: a file already there is a search someone removed from the
+        # manifest but kept, and its prompt is work.
+        return jsonify(error="refused", message=(
+            f"{rel} already exists. If that's an old search you want back, add it to "
+            f"[[searches]] by hand rather than letting this overwrite it.")), 409
+    try:
+        original = canonical.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
+    nl = "\r\n" if "\r\n" in original else "\n"
+
+    lens_text = new_lens_text(name, nl)
+    pad = "" if not original or original.endswith(("\n", "\r")) else nl
+    candidate = original + pad + manifest_entry_text(search_id, name, rel, nl)
+    ok, why = verify_candidate(canonical, {canonical: candidate, lens_path: lens_text},
+                               expected_new_search_keys(search_id, lens_text))
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+
+    try:
+        lens_path.parent.mkdir(parents=True, exist_ok=True)
+        lens_path.write_text(lens_text, encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="write", message=(
+            f"Could not create {rel} ({e}); nothing was changed.")), 500
+    if err := write_config_atomically(canonical, candidate):
+        # Take the orphan back out. Writing it first is what guarantees no reader ever sees a
+        # manifest pointing at a missing file; keeping it afterwards would guarantee nothing
+        # and would make a retry hit the already-exists refusal above with no way to tell a
+        # leftover from a real search. Nothing of the user's is in it — it is a generated
+        # skeleton — which is exactly why removing it here is safe and keeping it isn't kind.
+        with contextlib.suppress(OSError):
+            lens_path.unlink()
+        return jsonify(error="write", message=err), 500
+    return jsonify(ok=True, changed=1, search_id=search_id, message=(
+        f"Created {name!r}. It has its own tab now — give it a candidate prompt, add the "
+        f"Apify feeds it should pull from, then switch scoring on. It stays empty until "
+        f"it has at least one feed."))
 
 
 @app.post("/settings/labels")

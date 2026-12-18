@@ -766,7 +766,12 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
         if not rel:
             raise ConfigError(f"{path}: search {sid!r} is missing search_config_file.")
         sfile = path.parent / rel
-        if not sfile.exists():
+        # A candidate text stands in for the file, existence included. Without this, a
+        # verify-before-write that CREATES a search can never pass: the manifest names a file
+        # the writer has deliberately not written yet, and refusing it here would force the
+        # create to either skip verification or write first and check afterwards — the window
+        # the whole verify-before-write stance exists to close.
+        if not (candidates and sfile in candidates) and not sfile.exists():
             raise ConfigError(f"{path}: search {sid!r} config file not found: {sfile}")
         sdict = _parse_toml_file(sfile, candidates)
         # A lens file holds ONLY search stanzas. Checked against the static tier list rather
@@ -1725,6 +1730,110 @@ def write_config_atomically(path, text: str) -> "str | None":
             tmp.unlink()
         return f"could not write {path.name} ({e}); nothing was changed."
     return None
+
+
+# ── Creating a search ─────────────────────────────────────────────────────────────────────
+# Two files, and the ORDER they are written in is the same rule `split_lenses` follows: the
+# lens file first, the manifest entry second. An orphan lens file is harmless — nothing reads
+# a file no `[[searches]]` entry points at — while a manifest naming a file that isn't there
+# is a config that will not load, which on a cron box means ingest stops until someone looks.
+# Both candidate texts go through ONE `verify_candidate` before either is written, so a
+# half-created search is not a state that exists.
+
+
+def validate_new_search_id(search_id: str, existing: "set[str] | frozenset[str]") -> "str | None":
+    """Why this id can't be used, or None. Pure, so every refusal is testable as a sentence.
+
+    The charset is the loader's own `SEARCH_ID_RE`, not a looser one: a search_id is not just
+    a database key — it names a file on disk, rides in a URL query string, and becomes an HTML
+    element id for the settings tab. The reserved value is checked here too, because
+    `__default__` is the tag `ensure_job_search_state` stamps on pre-split rows and a live
+    search wearing it would silently adopt them.
+    """
+    search_id = (search_id or "").strip()
+    if not search_id:
+        return "A short id is required — it names this search's file and tags all its jobs."
+    if not SEARCH_ID_RE.fullmatch(search_id):
+        return (f"{search_id!r} won't do: letters, digits, underscore and hyphen only. It "
+                f"becomes a filename, a web address and a database key.")
+    if search_id == DEFAULT_SEARCH_ID:
+        return f"{DEFAULT_SEARCH_ID!r} is reserved for jobs that predate per-search tracking."
+    if search_id in existing:
+        return f"You already have a search called {search_id!r}."
+    return None
+
+
+def new_lens_text(search_name: str, nl: str = "\n") -> str:
+    """The starter file for a brand-new search.
+
+    Deliberately declares NO settings — only the commented skeleton. Writing `enabled = false`
+    into it would restate a shipped default, which is the one thing every other part of this
+    system works to avoid: the settings page would report it `set` rather than `default`,
+    `--trimdefaults` would offer to remove it, and the search would be frozen against a later
+    improvement to that default. A new file holding nothing is the correct starting state —
+    the whole point of `search.toml.DEFAULT` is that an empty search still works.
+
+    The comments are the deliverable here. Someone who opens this file months later needs to
+    know what belongs in it and what does not, and the one thing a fresh search genuinely
+    lacks (a prompt) has to be findable.
+    """
+    stamp = date.today().isoformat()
+    return nl.join([
+        "# ─────────────────────────────────────────────────────────────────────────────",
+        f"# {search_name} — created {stamp} from the settings page.",
+        "#",
+        "# Everything specific to THIS search lives here: who you are and what you want",
+        "# ([viability]), which Apify feeds bring jobs in ([[tasks]]), and what the filter",
+        "# bar calls each feed's label ([labels]). Shared settings ([basics], [ai], …) are",
+        "# INHERITED from config.toml and are never restated here — a file that holds one",
+        "# is a hard error, in both directions.",
+        "#",
+        "# Anything you leave out comes from search.toml.DEFAULT, which ships with the app,",
+        "# so this file only ever needs what this search actually says. That is why it",
+        "# starts empty rather than pre-filled: a value copied in here on day one stops",
+        "# following later improvements to it.",
+        "#",
+        "# This search now has its own tab on the settings page, and everything below can",
+        "# be filled in from there. For how to WRITE a candidate prompt — the wording",
+        "# changes the ratings — see search.toml.example. Full reference:",
+        "# docs/configuration.md.",
+        "# ─────────────────────────────────────────────────────────────────────────────",
+        "",
+        "[viability]",
+        "",
+        "# About you, and what you want: background, seniority, the kinds of role you're",
+        "# after, and your deal-breakers. UNTIL THIS IS SET THE SEARCH SCORES NOTHING,",
+        "# whatever `enabled` says — there is no basis to judge a job against. Keep",
+        "# geography out of it; that is location_prompt's job, and describing it twice",
+        "# gets it judged twice.",
+        '# prompt = """…"""',
+        "",
+    ])
+
+
+def manifest_entry_text(search_id: str, search_name: str, rel: str, nl: str = "\n") -> str:
+    """One `[[searches]]` block, column-aligned the way `split_lenses` writes it."""
+    return (f"{nl}[[searches]]{nl}"
+            f"search_id          = {toml_basic_string(search_id)}{nl}"
+            f"search_name        = {toml_basic_string(search_name)}{nl}"
+            f"search_config_file = {toml_basic_string(rel)}{nl}")
+
+
+def expected_new_search_keys(search_id: str, lens_text: str) -> set[str]:
+    """The `effective_snapshot` keys creating this search is allowed to move.
+
+    Enumerated rather than passing `expect_changed=None`, which is what a caller adding a
+    whole search would otherwise have to do. We GENERATED the lens file, so we know exactly
+    what it declares — and keeping the guard means a create that somehow perturbed an existing
+    search is still refused. `"searches"` is the manifest list itself.
+    """
+    keys = {"searches"}
+    for stanza, body in (tomllib.loads(lens_text) or {}).items():
+        if isinstance(body, dict):
+            keys.update(f"{search_id}.{stanza}.{key}" for key in body)
+        else:
+            keys.add(f"{search_id}.{stanza}")
+    return keys
 
 
 # ── Arrays of tables: one entry at a time ──────────────────────────────────────────────────

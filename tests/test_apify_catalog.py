@@ -252,3 +252,31 @@ def test_an_unknown_or_unmatched_task_gets_no_guess():
     assert apify_catalog.actor_kind_for("europe-tpm", _catalog(), {}) is None
     assert apify_catalog.actor_kind_for("nope", _catalog(), {"a": "linkedin"}) is None
     assert apify_catalog.actor_kind_for("europe-tpm", None, {"a": "linkedin"}) is None
+
+
+def test_a_dead_schedule_beside_a_live_one_says_the_feed_is_still_fed():
+    """The live case, and the reason every listed schedule is judged rather than the first
+    bad one. The list form exists so a feed can span sibling schedules — reporting the dead
+    one and stopping reads as "this feed is broken" when a sibling is quietly keeping it fed,
+    and an over-alarming true note is one that gets learned-around and then ignored."""
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": ["tpm-usa-old", "tpm-usa"]}, _catalog())
+    why = notes["schedule_name"].why
+    assert "'tpm-usa-old' is switched off" in why
+    assert "still gets its runs from 'tpm-usa'" in why
+    assert "leftover to tidy up" in why
+
+
+def test_the_last_working_schedule_going_dark_says_so_plainly():
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": ["tpm-usa-old"]}, _catalog())
+    assert "never receives a run at all" in notes["schedule_name"].why
+
+
+def test_two_dead_schedules_are_both_named():
+    """Reporting one and stopping would mean fixing it only to be told about the next."""
+    notes = apify_catalog.feed_notes(
+        {"name": "tpm-linkedin", "schedule_name": ["tpm-usa-old", "ghost"]}, _catalog())
+    why = notes["schedule_name"].why
+    assert "'tpm-usa-old' is switched off" in why and "no schedule called 'ghost'" in why
+    assert "never receives a run at all" in why

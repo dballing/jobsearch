@@ -516,6 +516,44 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     alternatives, so gating it too would put a dialog in front of a mistake that already
     announces itself. It is a confirm rather than a refusal because the listing is up to 24h
     old and the task may have been created five minutes ago.
+- **Creating a search writes the LENS FILE first and verifies BOTH candidates together.**
+  `POST /settings/search` + `config.new_lens_text` / `manifest_entry_text` /
+  `validate_new_search_id` / `expected_new_search_keys`. The ordering is `split_lenses`'s
+  rule, for its reason: an orphan lens file is harmless (nothing reads a file no
+  `[[searches]]` points at) while a manifest naming a file that isn't there is a config that
+  will not load — on a cron box that stops ingest until someone notices. One
+  `verify_candidate` over both texts, so a half-created search is not a state that exists.
+  - **`load_config` lets a CANDIDATE satisfy the lens file's existence check.** Without that
+    exemption a create can never be verified — the manifest names a file the writer has
+    deliberately not written yet — and the route would have to either skip verification or
+    write first and check after, which is the window the whole stance exists to close. The
+    check still bites when the file is genuinely absent rather than pending.
+  - **The expected-keys set is ENUMERATED, not waived.** `expect_changed=None` is available
+    and is the easy answer for "adding a whole search"; we generated the lens file, so we
+    know what it declares, and keeping the guard means a create that also moved a setting on
+    a search already running is refused. Pinned at both levels — the helper's behaviour and
+    that the route passes it.
+  - **The starter lens file declares NOTHING** — comments and a bare `[viability]`. Writing
+    `enabled = false` into it would restate a shipped default, and then the page reports it
+    `set`, `--trimdefaults` offers to remove it, and the search is frozen against every later
+    improvement to that default. An empty search already works; that is what
+    `search.toml.DEFAULT` is for.
+  - **On a failed manifest write the orphan is removed**, which is not a contradiction of the
+    ordering rule: writing it first is what guarantees no reader sees a dangling manifest,
+    and keeping it afterwards would guarantee nothing while making a retry hit the
+    already-exists refusal with no way to tell a leftover from a real search. Safe only
+    because the file is a generated skeleton with nothing of the user's in it — an existing
+    file is never overwritten, since that is someone's prompt.
+- **"Only jobs posted from now on" lives on the FEED editor, not on create.** The plan put it
+  at search creation; a search created this second has no tasks, so `seed_search` would seed
+  nothing and the checkbox would promise something about a backlog that doesn't exist yet.
+  `ingest.seed_task` is the one-task split of `seed_search` for this. Two properties:
+  the writer lock is **held** (not probed) across the seeding, because `mark_run_seen` writes
+  the same ingest bookmarks a cron run writes — and it is keyed on **`DB_PATH`, not
+  `cfg.db_path`**, since `db_path` is pinned and `get_db()` is still on the old file after an
+  unapplied edit. And every failure is **fail-soft to the same sentence** (the `--seed`
+  command): the config write has already succeeded, so the feed exists, and reporting an
+  error for the half that did not happen would be wrong about the half that did.
 - **The Apify cross-check is reported in `inert.py`'s vocabulary but produced OUTSIDE it.**
   `inert.py` is pure by contract and this needs the network, so `apify_catalog.feed_notes`
   constructs the same `Inert` dataclass and the template's existing `inert_note` macro renders

@@ -425,3 +425,79 @@ def test_every_click_handler_on_a_page_with_feeds_survives_attribute_parsing(
     for handler in found:
         assert handler.count("(") == handler.count(")"), handler
         assert handler.endswith(")"), handler
+
+
+# ── "Only jobs posted from now on" ────────────────────────────────────────────────────
+# Offered on the feed editor rather than at search-creation time, which is where the plan
+# first put it: a search created this second has no tasks, so seeding it would seed nothing
+# and the checkbox would be a promise about a backlog that does not exist yet. The question
+# only becomes real when a feed is pointed at a task that already has runs.
+
+@pytest.fixture
+def seeded(monkeypatch):
+    """Record what `seed_task` was asked to do, without Apify or a real lock."""
+    calls = []
+
+    def _fake(conn, search_id, task_name, username, api_token):
+        calls.append((search_id, task_name, username, api_token))
+        return 42
+
+    monkeypatch.setattr(app, "seed_task", _fake)
+    return calls
+
+
+def test_seeding_marks_the_tasks_existing_runs_as_seen(lens, client, seeded):
+    status, data = _post(client, "/settings/feeds", action="add",
+                         search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
+    assert status == 200
+    assert seeded == [(TEST_SEARCH_ID, "europe-tpm", "someone",
+                       "apify_api_NOT-A-REAL-TOKEN")]
+    assert "42 existing run(s)" in data["message"]
+    assert "from now on" in data["message"]
+
+
+def test_not_seeding_names_the_command_instead(lens, client, seeded):
+    status, data = _post(client, "/settings/feeds", action="add",
+                         search_id=TEST_SEARCH_ID, name="europe-tpm")
+    assert status == 200 and seeded == []
+    assert f"--seed {TEST_SEARCH_ID}" in data["message"]
+
+
+def test_an_edit_never_seeds(lens, client, seeded):
+    """There is no question to ask on an edit: the feed has been running, and "skip the
+    backlog" would mean skipping jobs it already brought in."""
+    _post(client, "/settings/feeds", action="update", search_id=TEST_SEARCH_ID, index=0,
+          expect_name="tpm-linkedin", name="tpm-linkedin", label="md", seed=True)
+    assert seeded == []
+
+
+def test_a_seeding_failure_still_leaves_the_feed_added(lens, client, monkeypatch):
+    """Fail-soft by design, not by omission. The config write has already succeeded, so the
+    feed EXISTS — reporting an error for an operation that half-happened would be wrong about
+    the half that matters. Every failure degrades to the same sentence: the command to run."""
+    def _boom(*_a, **_k):
+        raise RuntimeError("Apify is down")
+
+    monkeypatch.setattr(app, "seed_task", _boom)
+    status, data = _post(client, "/settings/feeds", action="add",
+                         search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
+    assert status == 200 and _feeds(lens)[-1]["name"] == "europe-tpm"
+    assert f"--seed {TEST_SEARCH_ID}" in data["message"]
+
+
+def test_a_busy_writer_lock_says_so_and_still_adds_the_feed(lens, client, monkeypatch):
+    """The lock is HELD for the seeding, not probed: `mark_run_seen` writes the same ingest
+    bookmarks a cron ingest is writing."""
+    monkeypatch.setattr(app, "try_acquire_run_lock", lambda _p: None)
+    status, data = _post(client, "/settings/feeds", action="add",
+                         search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
+    assert status == 200 and _feeds(lens)[-1]["name"] == "europe-tpm"
+    assert "ingest or re-score is running" in data["message"]
+    assert f"--seed {TEST_SEARCH_ID}" in data["message"]
+
+
+def test_a_task_with_no_runs_says_there_was_no_backlog(lens, client, monkeypatch):
+    monkeypatch.setattr(app, "seed_task", lambda *a, **k: 0)
+    _status, data = _post(client, "/settings/feeds", action="add",
+                          search_id=TEST_SEARCH_ID, name="europe-tpm", seed=True)
+    assert "no backlog to skip" in data["message"]

@@ -271,23 +271,30 @@ def feed_notes(task: dict, catalog: "Catalog | None") -> dict[str, Inert]:
 
     raw = task.get("schedule_name")
     wanted = [raw] if isinstance(raw, str) else list(raw or [])
+    # EVERY listed schedule is judged, not just up to the first bad one, because the list form
+    # exists precisely so that one of them can fail without the feed going dark — which is the
+    # live case this check first caught. Reporting the dead one and stopping reads as "this
+    # feed is broken" when a sibling schedule is quietly keeping it fed, and that over-alarm
+    # is how a true note gets learned-around and then ignored.
+    problems: list[str] = []
+    healthy: list[str] = []
     for value in [str(v) for v in wanted if str(v or "").strip()]:
         sched = catalog.schedule(value)
         if sched is None:
-            notes["schedule_name"] = Inert(
-                f"your Apify account has no schedule called {value!r}{hedge}, so no run will "
-                f"ever match and this feed stays empty")
-            break
-        if not sched.enabled:
-            notes["schedule_name"] = Inert(
-                f"the Apify schedule {value!r} is switched off{hedge}, so it never triggers a "
-                f"run for this feed to pick up")
-            break
-        if found and sched.runs_tasks_only and found.id and found.id not in sched.task_ids:
-            notes["schedule_name"] = Inert(
-                f"the Apify schedule {value!r} doesn't run {name!r}{hedge}, so none of its "
-                f"runs will ever belong to this feed")
-            break
+            problems.append(f"your Apify account has no schedule called {value!r}")
+        elif not sched.enabled:
+            problems.append(f"the Apify schedule {value!r} is switched off")
+        elif found and sched.runs_tasks_only and found.id and found.id not in sched.task_ids:
+            problems.append(f"the Apify schedule {value!r} doesn't run {name!r}")
+        else:
+            healthy.append(value)
+    if problems:
+        survivors = ", ".join(repr(h) for h in healthy)
+        notes["schedule_name"] = Inert(
+            "; ".join(problems) + hedge
+            + (f" — this feed still gets its runs from {survivors}, so it is a leftover to "
+               f"tidy up rather than a feed that has stopped" if healthy
+               else ", so this feed never receives a run at all"))
     return notes
 
 

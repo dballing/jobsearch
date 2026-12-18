@@ -107,19 +107,18 @@ Open questions:
 
 Discussed: 2026-12-17.
 
-## Settings page: creating a search
+## Done: the settings page is fully editable (2026-12-18)
 
-The settings page became editable on 2026-12-18 for every **catalogued scalar** — one save per
-tab, verified against the real loader, with a counted-and-priced confirmation for anything that
-moves a scoring hash — for the collections that are plain data the user owns
-(`[company_aliases]` and, once forked, the `[[aggregators]]` board list, both by name;
-`[[tasks]]` and `[labels]` per search, a row at a time), and for the two startup-pinned paths,
-which the app moves for you. One thing it still sends you to a text editor for:
+Creating a search was the last thing that needed a text editor. `POST /settings/search`
+writes the lens file and the `[[searches]]` entry, verified together through one
+`verify_candidate` (`load_config` now lets a candidate text satisfy the lens file's existence
+check, which is what makes verify-before-write possible for a create at all). The starter
+file declares nothing — comments and a bare `[viability]` — so the new search inherits every
+shipped default rather than freezing today's copy of them.
 
-- **Creating a search** is the one that makes the rest matter for a new user: two files
-  (lens before manifest, per the `split_lenses` ordering rule), `SEARCH_ID_RE` validation, both
-  candidates through one `verify_candidate`, and an offer to `ingest.seed_search` so a new
-  schedule-scoped feed doesn't probe the whole run backlog one run at a time.
+"Only jobs posted from now on" ended up on the FEED editor rather than here: a search created
+this second has no tasks, so seeding it would seed nothing. `ingest.seed_task` is the
+one-task split of `seed_search` that the feed-add path uses.
 
 **Deleting** a search stays out of scope on purpose: it owns `job_search_state` rows, so
 "remove the lens" and "remove the jobs" are two questions.

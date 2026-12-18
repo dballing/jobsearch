@@ -2144,14 +2144,29 @@ def seed_search(conn: sqlite3.Connection, search, username: str, api_token: str)
     size. It's per-search (state_key), so seeding one lens never touches a sibling's state."""
     total = 0
     for task in search.tasks:
-        task_name = task["name"]
-        skey = state_key(search.id, task_name)
-        runs = fetch_task_runs(username, task_name, api_token)
-        for run in runs:
-            mark_run_seen(conn, skey, run)
-        print(f"  {task_name}: seeded {len(runs)} run(s).")
-        total += len(runs)
+        count = seed_task(conn, search.id, task["name"], username, api_token)
+        print(f"  {task['name']}: seeded {count} run(s).")
+        total += count
     return total
+
+
+def seed_task(conn: sqlite3.Connection, search_id: str, task_name: str,
+              username: str, api_token: str) -> int:
+    """Mark one task's current runs as already-seen for one search. Returns how many.
+
+    Split out of `seed_search` for the settings page, where the question is asked about the
+    feed being added rather than about a whole search — and a whole search is the wrong unit
+    there twice over: a brand-new search has no tasks to seed, and seeding an existing one
+    would silently re-seed the feeds it already had.
+
+    Per (search, task) via `state_key`, so seeding one lens never touches a sibling's state —
+    which is exactly what makes it safe to offer from a web request.
+    """
+    skey = state_key(search_id, task_name)
+    runs = fetch_task_runs(username, task_name, api_token)
+    for run in runs:
+        mark_run_seen(conn, skey, run)
+    return len(runs)
 
 
 def main() -> None:

@@ -660,3 +660,35 @@ label = "nyc"
     first, second = tomllib.loads(out)["tasks"]
     assert first == {"name": "alpha", "fuzzy_dedup": False}
     assert second == {"name": "beta", "label": "nyc"}
+
+
+def test_a_candidate_stands_in_for_a_file_that_does_not_exist_yet(tmp_path, monkeypatch):
+    """What makes verify-before-write possible for a CREATE.
+
+    The loader checks a lens file exists before parsing it. Without the candidate exemption,
+    a create could never be verified — the manifest names a file the writer has deliberately
+    not written yet — forcing it to either skip verification or write first and check
+    afterwards, which is exactly the window the stance exists to close.
+    """
+    import pathlib, shutil
+    repo = pathlib.Path(config.__file__).resolve().parent.parent
+    for name in ("config.toml.DEFAULT", "search.toml.DEFAULT", "aggregators.toml.DEFAULT"):
+        shutil.copy(repo / name, tmp_path / name)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "a.toml").write_text('[viability]\nenabled = false\n')
+    canonical = tmp_path / "config.toml"
+    base = ('[basics]\n[[searches]]\nsearch_id = "a"\nsearch_name = "a"\n'
+            'search_config_file = "searches/a.toml"\n')
+    canonical.write_text(base)
+    new_lens = tmp_path / "searches" / "b.toml"
+    candidate = base + config.manifest_entry_text("b", "b", "searches/b.toml")
+
+    ok, why = config.verify_candidate(canonical, {canonical: candidate,
+                                                  new_lens: config.new_lens_text("b")},
+                                      {"searches"})
+    assert ok, why
+    assert not new_lens.exists()            # verification wrote nothing
+
+    # And the check still bites when the file is genuinely absent rather than pending.
+    ok, why = config.verify_candidate(canonical, {canonical: candidate}, {"searches"})
+    assert not ok and "config file not found" in why
