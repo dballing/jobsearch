@@ -39,7 +39,13 @@ LENS = "lens"       # a per-search file (the canonical config itself, in Path A)
 # Rendering/validation kinds. `secret` is the one with behavior attached (see mask_secret and
 # SECRET_PATHS); the rest select a form control today and will select a validator in the
 # editable phase.
-KINDS = frozenset({"text", "longtext", "bool", "number", "list", "secret", "path", "choice"})
+# `resume` is a `path` whose options come from the resume library (lib/resume_store.py)
+# rather than from the catalog: a pull-down of names you uploaded, where `choice` would need a
+# fixed vocabulary. The VALUE is still a path all the way down — `coerce_field` treats it as
+# one, and a hand-written path outside the library stays legal for ever — which is the reason
+# this is a kind rather than a widget bolted onto `path`.
+KINDS = frozenset({"text", "longtext", "bool", "number", "list", "secret", "path", "choice",
+                   "resume"})
 
 EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
 
@@ -148,10 +154,11 @@ FIELDS: tuple[Field, ...] = (
           "they aren't weighed twice.",
           "longtext", doc_anchor="viability-scoring-viability"),
     Field(("viability", "resume_file"), LENS, "Your resume",
-          "A resume file (.md, .txt, .pdf or .docx) read as the factual record of your "
-          "actual experience, so the rating is judged against your real background rather "
-          "than only your self-description. The path is relative to this search's own file.",
-          "path", doc_anchor="viability-scoring-viability"),
+          "A resume (.md, .txt, .pdf or .docx) read as the factual record of your actual "
+          "experience, so the rating is judged against your real background rather than only "
+          "your self-description. Upload it once and pick it here; the same resume can be used "
+          "by every search.",
+          "resume", doc_anchor="viability-scoring-viability"),
     Field(("viability", "model"), LENS, "Model used for scoring",
           "Overrides the default model, for this search's ratings only. Worth setting to a "
           "capable model: the rating is a judgement call, not a simple classification.",

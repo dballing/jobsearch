@@ -54,6 +54,7 @@ from config import set_keys as config_set_keys
 # re-scored" figure a default `./rescore_viability.sh` run would actually act on.
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from runlock import try_acquire_run_lock
+import resume_store
 from ingest import (adopt_legacy, append_history, backfill_description_truncated, seed_task,
                     ensure_schema, promote_to_canonical, search_inventory,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -2771,6 +2772,11 @@ def settings():
         actor_kinds=apify_catalog.ACTOR_KINDS,
         unreferenced_tasks=apify_catalog.unreferenced_tasks(configured_tasks, catalog),
         aliases=dict(cfg.raw_canonical.get("company_aliases") or {}),
+        # The resume library, which is cross-search state — hence the shared tab, and hence
+        # one list serving every lens's pull-down. Each entry carries the path to write per
+        # lens file, because `_apply_resume` resolves it against the declaring file's own
+        # directory (see `_resume_entries`).
+        resumes=_resume_entries(cfg, get_db()),
         aggregators=cfg.aggregators,
         extract_labels=settings_schema.EXTRACT_FIELD_LABELS,
         # Which file the board list came from, and whether it's the user's own copy.
@@ -3329,6 +3335,130 @@ def settings_alias():
         f"Feed postings for {variant!r} will be stored as {canonical!r} from the next ingest. "
         f"Jobs already stored keep the name they have."
         if added else f"{variant!r} is already stored as {canonical!r}."))
+
+
+# ── The resume library ─────────────────────────────────────────────────────────────────────
+# `[viability].resume_file` is a PATH, and it stays one (see resume_store's docstring for why
+# the loader must not grow a database dependency). These routes manage the store that path
+# usually points into, so picking a resume is a pull-down rather than a path you work out
+# yourself — which was the last thing on this page you could not do without a text editor and
+# a file manager.
+#
+# Unlike the config-collection editors (`/settings/alias`, `/settings/aggregators`), these do
+# NOT reload the page and do NOT refuse while a tab has unsaved edits. They write to the
+# DATABASE, not to a config file, so there is nothing of the user's to discard — and uploading
+# a resume *while* writing a search's criteria is the normal case, not an edge one. Choosing
+# the new entry dirties the field like any other, so the tab's own save writes it, through the
+# existing re-score gate.
+
+
+def _resume_entries(cfg, conn) -> list[dict]:
+    """The library as the page needs it: every entry, the searches using it, and the value to
+    write into each lens file to point at it.
+
+    The per-lens value is computed rather than assumed to be `resumes/<name>`, because
+    `_apply_resume` resolves `resume_file` against the directory of the file that DECLARED it.
+    The `""` key is the draft tab's: a search that does not exist yet has no file, so the
+    conventional `searches/<id>.toml` is the only honest anchor for it.
+    """
+    config_dir = cfg.aliases_path.parent
+    draft_anchor = config_dir / "searches" / "new.toml"
+    out = []
+    for e in resume_store.library(conn, config_dir):
+        # NOT named `values`: the template indexes this per lens, and Jinja resolves an
+        # attribute before a key — so `e.values[lens_id]` on a plain dict hands back the bound
+        # `dict.values` method and then an Undefined, which renders as an empty option value.
+        # Every picker shipped with `value=""` once already.
+        paths = {s.id: resume_store.relative_to_lens(e.stored_name, config_dir, s.path)
+                 for s in cfg.searches if s.path is not None}
+        paths[""] = resume_store.relative_to_lens(e.stored_name, config_dir, draft_anchor)
+        out.append({
+            "stored_name": e.stored_name, "display_name": e.display_name,
+            "original_name": e.original_name, "size": e.size, "chars": e.chars,
+            "uploaded_at": e.uploaded_at, "exists": e.exists, "named": e.named,
+            "usable": e.usable, "paths": paths,
+            "used_by": [{"id": s.id, "name": s.name}
+                        for s in resume_store.searches_using(e.stored_name, config_dir,
+                                                             cfg.searches)],
+        })
+    return out
+
+
+@app.get("/settings/resume/<stored_name>")
+def download_resume(stored_name: str):
+    """Serve a stored resume back, so "is this the one I think it is?" has an answer.
+
+    Also what makes deletion honest: the file is really deleted (no `.backup` hoarding — a
+    resume came from somewhere, unlike a lens file's hand-written prompt), and a download link
+    next to the button is a better answer than a directory quietly filling with `.removed`
+    files. `basename` guards the path the same way `download_attachment` does.
+    """
+    cfg = current_config()
+    path = resume_store.store_dir(cfg.aliases_path.parent) / os.path.basename(stored_name)
+    if not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True,
+                     download_name=os.path.basename(stored_name))
+
+
+@app.post("/settings/resume")
+def upload_resume():
+    """Store an uploaded resume under a name (multipart: `file`, `display_name`).
+
+    The whole validation story is in `resume_store.add_resume`: the bytes are read by the real
+    extractor BEFORE the row exists, so an image-only PDF or a mislabelled `.doc` is refused
+    here, in `resume.py`'s own words, instead of becoming a `ConfigError` that stops the 1am
+    cron the first time a search points at it.
+    """
+    file = request.files.get("file")
+    if not file or not file.filename:
+        return jsonify(error="invalid", message="Choose a file first."), 400
+    cfg = current_config()
+    db = get_db()
+    entry, note = resume_store.add_resume(
+        db, cfg.aliases_path.parent, (request.form.get("display_name") or "").strip(),
+        file.filename[:255], file.read())
+    if entry is None:
+        return jsonify(error="refused", message=note), 400
+    db.commit()
+    return jsonify(ok=True, stored_name=entry.stored_name,
+                   message=note or (f"Stored {entry.display_name!r} "
+                                    f"({entry.chars:,} characters of text). Pick it on any "
+                                    f"search's tab, then save that tab."),
+                   resumes=_resume_entries(cfg, db)), 201
+
+
+@app.post("/settings/resume/rename")
+def rename_resume():
+    """Rename one resume. Touches no file, no path and no hash — which is the point: a library
+    that grows an entry per revision stays legible only if "Platform engineering (Jan 2027)" is
+    something you can write after the fact."""
+    payload = request.get_json(silent=True) or {}
+    cfg, db = current_config(), get_db()
+    if err := resume_store.rename_resume(db, (payload.get("stored_name") or ""),
+                                         (payload.get("display_name") or "")):
+        return jsonify(error="refused", message=err), 400
+    db.commit()
+    return jsonify(ok=True, message="Renamed.", resumes=_resume_entries(cfg, db))
+
+
+@app.post("/settings/resume/delete")
+def delete_resume():
+    """Delete a resume — refused, by name, while any search points at it.
+
+    A hard guard rather than a courtesy: `resume.py` raises on a configured-but-unreadable
+    resume and `config.py` turns that into a `ConfigError`, so deleting one in use stops ingest
+    and re-scoring at the next cron run while the web app carries on serving
+    `current_config()`'s last-good copy — nothing visible changes while ingestion quietly stops.
+    """
+    payload = request.get_json(silent=True) or {}
+    cfg, db = current_config(), get_db()
+    ok, message = resume_store.delete_resume(db, cfg.aliases_path.parent,
+                                             (payload.get("stored_name") or ""), cfg.searches)
+    if not ok:
+        return jsonify(error="refused", message=message), 409
+    db.commit()
+    return jsonify(ok=True, message=message, resumes=_resume_entries(cfg, db))
 
 
 def _lens_target(cfg, search_id: str):

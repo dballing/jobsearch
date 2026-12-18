@@ -138,6 +138,68 @@
       <div class="text-muted" style="font-size:.75em">
         One per line{% if r.raw %} · {{ r.raw | length }} entries{% endif %}
       </div>
+    {% elif f.kind == 'resume' %}
+      {# A pull-down over the resume library, NOT a path box — the barrier this page existed to
+         remove was "work out a relative path and type it in". The value is still a path, so a
+         hand-written one outside the library stays legal for ever; the pull-down is an
+         affordance, not a constraint.
+
+         The option VALUES come from the server (`entry.paths[lens_id]`) rather than being
+         built as `resumes/<name>` here, because `_apply_resume` resolves `resume_file` against
+         the directory of the file that DECLARED it — a lens file somewhere unconventional needs
+         a different string for the same resume. #}
+      {% set declared = r.display %}
+      {% set known = resumes | selectattr('usable') | map(attribute='paths')
+                              | map(attribute=lens_id) | list %}
+      <select class="form-select form-select-sm"
+              data-setting="{{ f.dotted }}" data-kind="resume" data-lens="{{ lens_id }}"
+              data-resume-picker{% if locked %} disabled{% endif %}
+              data-original="{{ declared }}">
+        <option value="" {% if not declared %}selected{% endif %}>— none —</option>
+        {% for e in resumes if e.usable %}
+        <option value="{{ e.paths[lens_id] }}"
+                {% if e.paths[lens_id] == declared %}selected{% endif %}>
+          {{ e.display_name }}{% if not e.named %} (not named yet){% endif %}
+        </option>
+        {% endfor %}
+        {# A value the FILE declares that the library doesn't hold — a hand-written path, or
+           one pointing outside the store. It renders as its own selected option rather than
+           being dropped: a key that is in the file and absent from the page is the bug the
+           read-only feeds table was fixed not to have. #}
+        {% if declared and declared not in known %}
+        <option value="{{ declared }}" selected>{{ declared }}</option>
+        {% endif %}
+      </select>
+      <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
+        <button class="btn btn-sm btn-outline-primary py-0" type="button"
+                onclick="resumeUploadFrom(this)">
+          <i class="bi bi-upload me-1"></i>Upload a resume…
+        </button>
+        {% if declared %}
+        {% for e in resumes if e.usable and e.paths[lens_id] == declared %}
+        <a class="btn btn-sm btn-outline-secondary py-0"
+           href="{{ url_for('download_resume', stored_name=e.stored_name) }}">View</a>
+        <span class="text-muted" style="font-size:.75em">
+          {{ '{:,}'.format(e.chars) if e.chars else '?' }} characters as the scorer reads it
+        </span>
+        {% endfor %}
+        {% endif %}
+      </div>
+      {# A declared path the library doesn't hold is the live install's normal state before
+         anything is imported, so the offer to adopt it is made HERE rather than left to the
+         command line — and what it costs (nothing) is the part worth stating, because the
+         obvious fear is that changing the path re-scores everything. #}
+      {% if declared and declared not in known %}
+      <div class="text-muted mt-1" style="font-size:.75em">
+        This path isn't in the library, which is fine — it still works. To get it into the
+        pull-down for other searches too, run
+        <span class="font-monospace">./tools/resumes.sh import --adopt --name "…"</span>.
+        That copies the file in and re-points every search using it without invalidating a
+        single score (and refuses rather than guessing if it ever would). It leaves your
+        original where it is — add <span class="font-monospace">--remove-original</span> to
+        delete it too, once nothing points at it.
+      </div>
+      {% endif %}
     {% elif f.kind == 'choice' %}
       <select class="form-select form-select-sm"
               data-setting="{{ f.dotted }}" data-kind="choice"{% if locked %} disabled{% endif %}
@@ -589,6 +651,112 @@
       </div>
     </div>
 
+
+    {# ── The resume library ── #}
+    {# On the shared tab because it IS cross-search state: one upload, usable by every lens's
+       picker. Not part of the tab's save and not a catalogued field — a resume is a file, and
+       its name is the user's own data, so each row acts on its own like an employer
+       correction. Unlike those, it does NOT refuse while the tab has unsaved edits and does
+       NOT reload: this writes to the database, so there is nothing of the user's to discard,
+       and uploading a resume while writing a search's criteria is the normal case. #}
+    <div class="card mb-4" data-resume-card>
+      <div class="card-header fw-semibold">Resumes</div>
+      <div class="card-body">
+        <p class="small text-muted">
+          A resume is read as the factual record of what you have actually done, so a rating can
+          say "they would plausibly call you back" rather than only "this role fits what you
+          want". Upload it once here and pick it on each search's own tab — the same file can
+          serve every search.
+        </p>
+        <table class="table table-sm align-middle mb-2">
+          <thead><tr>
+            <th>Name</th><th>File</th><th>Text</th><th>Used by</th><th></th>
+          </tr></thead>
+          <tbody data-resume-rows>
+            {% for e in resumes %}
+            <tr>
+              <td style="min-width:14rem">
+                <input type="text" class="form-control form-control-sm" data-resume-name
+                       data-stored-name="{{ e.stored_name }}" value="{{ e.display_name }}"
+                       onchange="renameResume(this)"
+                       {% if not e.named %}placeholder="give it a name"{% endif %}>
+                {% if not e.named %}
+                <div class="text-muted" style="font-size:.75em">
+                  A file in the store that no entry names — typing a name here won't adopt it;
+                  re-upload it, or leave it, nothing reads it.
+                </div>
+                {% endif %}
+              </td>
+              <td class="small font-monospace text-break">
+                {{ e.stored_name }}
+                {% if e.original_name and e.original_name != e.stored_name %}
+                <div class="text-muted" style="font-size:.9em">from {{ e.original_name }}</div>
+                {% endif %}
+                {% if not e.exists %}
+                <div class="text-warning">missing — the file is gone, so no search can use it</div>
+                {% endif %}
+              </td>
+              <td class="small text-nowrap">
+                {% if e.chars %}{{ '{:,}'.format(e.chars) }} chars{% else %}—{% endif %}
+                {% if e.size %}<div class="text-muted" style="font-size:.9em">
+                  {{ (e.size / 1024) | round | int }} KB</div>{% endif %}
+              </td>
+              <td class="small">
+                {% if e.used_by %}
+                  {% for u in e.used_by %}<div>{{ u.name }}</div>{% endfor %}
+                {% else %}
+                  <span class="text-muted">no search</span>
+                {% endif %}
+              </td>
+              <td class="text-end text-nowrap" style="width:1%">
+                {% if e.exists %}
+                <a class="btn btn-sm btn-outline-secondary py-0"
+                   href="{{ url_for('download_resume', stored_name=e.stored_name) }}">Download</a>
+                {% endif %}
+                <button class="btn btn-sm btn-outline-danger py-0" type="button"
+                        data-stored-name="{{ e.stored_name }}"
+                        data-display-name="{{ e.display_name }}"
+                        data-users="{{ e.used_by | map(attribute='name') | join(', ') }}"
+                        onclick="deleteResume(this)">Remove</button>
+              </td>
+            </tr>
+            {% endfor %}
+            {% if not resumes %}
+            <tr><td colspan="5" class="small text-muted">
+              Nothing here yet. Add one below, then pick it on a search's tab.
+            </td></tr>
+            {% endif %}
+          </tbody>
+        </table>
+        <div class="row g-2 align-items-end">
+          <div class="col-md-5">
+            <label class="form-label small mb-0">Resume file</label>
+            <input type="file" class="form-control form-control-sm" data-resume-file
+                   accept=".md,.txt,.pdf,.docx">
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small mb-0">Call it</label>
+            <input type="text" class="form-control form-control-sm" data-resume-display
+                   placeholder="e.g. Platform engineering (2026)">
+          </div>
+          <div class="col-md-2 text-end">
+            <button class="btn btn-sm btn-primary" type="button"
+                    onclick="uploadResume(this)">Upload</button>
+          </div>
+        </div>
+        {# Said next to the button, because it is the one thing about this that is not
+           guessable: the file is read by the real extractor before anything is stored, so a
+           scan or an image-only PDF is refused here instead of becoming a config error that
+           stops the overnight ingest. #}
+        <p class="small text-muted mt-2 mb-0">
+          The file is read as the scorer will read it before it is stored, so a PDF with no text
+          layer is refused now rather than at 1am. Removing a resume is refused while a search
+          still points at it, and deletes the file for real otherwise — download it first if you
+          want to keep a copy.
+        </p>
+        <div class="small mt-2 d-none" data-resume-status></div>
+      </div>
+    </div>
 
     {# Second pass: the all-advanced sections, plus the aggregator list. Still above the raw
        file text, which stays the last thing in every tab. #}
@@ -1630,6 +1798,142 @@ async function removeAlias(btn) {
     if (resp.ok) reloadSoon(); else btn.disabled = false;
   } catch (e) {
     showNote('[data-alias-status]', card, 'Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+
+// ── The resume library ────────────────────────────────────────────────────────────────
+// Deliberately NOT guarded by `blockedByUnsaved`, and deliberately not followed by a reload.
+// These write to the DATABASE, not to a config file, so there is nothing of the user's to
+// discard — and uploading a resume *while* writing a search's criteria is the normal case,
+// not an edge one. The pickers are updated in place instead, from the library the route
+// returns, so the new entry is choosable at once; choosing it dirties the field like any
+// other control, and the tab's own save writes it through the existing re-score gate.
+
+// Re-render every picker's options from the server's library. Each option's VALUE comes from
+// `entry.paths[lens]`, because the path that reaches the store differs per lens file — the
+// server computes it, the page never guesses at `resumes/<name>`.
+function refreshResumePickers(resumes) {
+  document.querySelectorAll('select[data-resume-picker]').forEach(sel => {
+    const lens = sel.dataset.lens || '';
+    const chosen = sel.value;
+    const known = resumes.filter(e => e.usable).map(e => e.paths[lens]);
+    const options = ['<option value="">— none —</option>'];
+    resumes.filter(e => e.usable).forEach(e => {
+      const v = e.paths[lens];
+      options.push(`<option value="${esc(v)}">${esc(e.display_name)}</option>`);
+    });
+    // The declared value survives even when the library doesn't hold it: dropping an option
+    // the FILE names would silently re-point the search on the next save.
+    const declared = sel.dataset.original;
+    if (declared && !known.includes(declared)) {
+      options.push(`<option value="${esc(declared)}">${esc(declared)}</option>`);
+    }
+    sel.innerHTML = options.join('');
+    sel.value = known.includes(chosen) || chosen === '' || chosen === declared ? chosen : '';
+    refreshBar(scopeOf(sel));
+  });
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s === null || s === undefined ? '' : String(s);
+  return d.innerHTML.replace(/"/g, '&quot;');
+}
+
+// The Upload button beside a picker is the same upload as the card's — it just sends you to
+// the one place the files are managed, rather than growing a second form per search.
+function resumeUploadFrom(btn) {
+  const card = document.querySelector('[data-resume-card]');
+  if (!card) return;
+  const tab = document.querySelector('#tab-btn-shared');
+  if (tab && window.bootstrap) bootstrap.Tab.getOrCreateInstance(tab).show();
+  card.scrollIntoView({behavior: 'smooth', block: 'center'});
+  card.querySelector('[data-resume-file]')?.focus();
+}
+
+async function uploadResume(btn) {
+  const card = btn.closest('.card-body');
+  const file = card.querySelector('[data-resume-file]').files[0];
+  const name = card.querySelector('[data-resume-display]').value.trim();
+  if (!file) { showNote('[data-resume-status]', card, 'Choose a file first.', false); return; }
+  if (!name) {
+    showNote('[data-resume-status]', card,
+             'Give it a name — that is what you pick on a search\'s tab.', false);
+    return;
+  }
+  const body = new FormData();
+  body.append('file', file);
+  body.append('display_name', name);
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/settings/resume', {method: 'POST', body});
+    const data = await resp.json();
+    showNote('[data-resume-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) {
+      refreshResumePickers(data.resumes);
+      // The table is server-rendered, so a reload is the honest way to show the new row —
+      // but only AFTER the pickers are live, and only if no field edit is pending anywhere.
+      if (!anyUnsavedAnywhere()) reloadSoon();
+      card.querySelector('[data-resume-file]').value = '';
+      card.querySelector('[data-resume-display]').value = '';
+    }
+  } catch (e) {
+    showNote('[data-resume-status]', card, 'Could not reach the server.', false);
+  }
+  btn.disabled = false;
+}
+
+// A reload would discard a half-written prompt without a word (it sets `leavingDeliberately`,
+// which is what suppresses the unsaved-changes prompt). The collection editors answer that by
+// REFUSING; this one answers by skipping the reload, because there is nothing here that
+// conflicts with a pending field edit — only the table's own row is a page behind.
+function anyUnsavedAnywhere() {
+  return Array.from(document.querySelectorAll('[data-save-scope]'))
+              .some(scope => controlsIn(scope).some(isDirty));
+}
+
+async function renameResume(input) {
+  const card = input.closest('.card-body');
+  const name = input.value.trim();
+  if (!name) {
+    showNote('[data-resume-status]', card, 'A name is needed.', false);
+    return;
+  }
+  try {
+    const [resp, data] = await postJSON('/settings/resume/rename',
+      {stored_name: input.dataset.storedName, display_name: name});
+    showNote('[data-resume-status]', card, data.message || 'Failed.', resp.ok);
+    if (resp.ok) refreshResumePickers(data.resumes);
+  } catch (e) {
+    showNote('[data-resume-status]', card, 'Could not reach the server.', false);
+  }
+}
+
+async function deleteResume(btn) {
+  const {storedName, displayName, users} = btn.dataset;
+  // The in-use case is refused by the server anyway; saying so here saves a round trip and,
+  // more to the point, names the searches before the click rather than after it.
+  if (users) {
+    showNote('[data-resume-status]', btn.closest('.card-body'),
+             `${users} still point at ${displayName} — point those searches at another resume `
+             + `first.`, false);
+    return;
+  }
+  if (!confirm(`Delete "${displayName}"?\n\nThe file is really deleted. Download it first if `
+             + `you want to keep a copy.`)) return;
+  btn.disabled = true;
+  try {
+    const [resp, data] = await postJSON('/settings/resume/delete', {stored_name: storedName});
+    showNote('[data-resume-status]', btn.closest('.card-body'), data.message || 'Failed.',
+             resp.ok);
+    if (resp.ok) {
+      refreshResumePickers(data.resumes);
+      if (!anyUnsavedAnywhere()) reloadSoon();
+    } else { btn.disabled = false; }
+  } catch (e) {
+    showNote('[data-resume-status]', btn.closest('.card-body'),
+             'Could not reach the server.', false);
     btn.disabled = false;
   }
 }
