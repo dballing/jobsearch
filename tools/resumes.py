@@ -30,11 +30,20 @@ from config import ConfigError, load_config
 from runlock import try_acquire_run_lock
 
 
-def _open(cfg) -> sqlite3.Connection:
+def _open(cfg, *, writing: bool) -> sqlite3.Connection:
+    """A connection to the library. Creates the table only for a WRITER.
+
+    `CREATE TABLE IF NOT EXISTS` is a write, and it would be taken outside the writer lock on a
+    read command — on a database an hourly cron ingest may be holding. `library()` tolerates a
+    missing table by design (it has to, for a database that predates the feature), so `list` has
+    nothing to gain from it and an empty library is the honest answer there anyway.
+    """
     conn = sqlite3.connect(cfg.db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
-    resume_store.ensure_resumes(conn)
+    if writing:
+        conn.execute("PRAGMA journal_mode=WAL")
+        resume_store.ensure_resumes(conn)
     return conn
 
 
@@ -231,7 +240,7 @@ def main(argv=None) -> int:
             print("An ingest or re-score is running; try again when it finishes.",
                   file=sys.stderr)
             return 1
-    conn = _open(cfg)
+    conn = _open(cfg, writing=lock is not None)
     try:
         return {"list": cmd_list, "import": cmd_import, "rename": cmd_rename,
                 "remove": cmd_remove}[args.command](cfg, conn, args)

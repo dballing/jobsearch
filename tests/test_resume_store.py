@@ -575,3 +575,24 @@ def test_remove_original_without_adopt_is_refused(tmp_path, capsys):
     args = argparse.Namespace(file="cv.md", adopt=False, name="x", remove_original=True)
     assert resumes.cmd_import(cfg, None, args) == 1
     assert "only makes sense with --adopt" in capsys.readouterr().err
+
+
+def test_listing_does_not_create_the_table(tmp_path):
+    """`CREATE TABLE IF NOT EXISTS` is a WRITE, and `list` takes no writer lock — so on a
+    database an hourly cron ingest is holding, a read command would contend for one. `library`
+    tolerates a missing table by design (it has to, for a database that predates the feature),
+    so there is nothing to gain by creating it here."""
+    import types
+
+    import resumes
+    db_file = tmp_path / "jobs.db"
+    sqlite3.connect(db_file).close()
+    cfg = types.SimpleNamespace(db_path=str(db_file))
+    for writing, expected in ((False, None), (True, (1,))):
+        conn = resumes._open(cfg, writing=writing)
+        try:
+            found = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='resumes'").fetchone()
+            assert (tuple(found) if found else None) == expected
+        finally:
+            conn.close()
