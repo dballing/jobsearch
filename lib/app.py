@@ -47,6 +47,7 @@ from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConf
                     search_snapshot_keys,
                     set_table_entry, strip_empty_stanza, table_entry_spans,
                     toml_basic_string, UnconfiguredError, undeclared_pinned_paths,
+                    bootstrap_config, new_canonical_text, verify_bootstrap,
                     validate_new_search_id,
                     verify_candidate, write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
@@ -57,6 +58,8 @@ from config import set_keys as config_set_keys
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from runlock import try_acquire_run_lock
 import resume_store
+import requests
+import ingest
 from ingest import (adopt_legacy, append_history, backfill_description_truncated, seed_task,
                     ensure_schema, promote_to_canonical, search_inventory,
                     bootstrap_history, ensure_job_search_state, history_scope)
@@ -1127,34 +1130,314 @@ def complete_setup() -> bool:
     return True
 
 
-# A placeholder, replaced by the real steps in the commit that adds them. It exists now so the
-# `before_request` guard has somewhere to send people — a redirect to a route that isn't
-# registered is a 500, which would make setup mode untestable on its own.
+# ── The first-run wizard ──────────────────────────────────────────────────────────────────
+# Four steps, real URLs, real writes — not client-side panes, because the WRITE is the
+# progress. There is no session, no marker key and no progress record: each step verifies and
+# writes `config.toml`, and the step you land on is derived from what the file already says.
+# That is what makes "come back later and resume, pre-populated" fall out for free, and it is
+# the answer to the hard part — telling "the wizard never finished" from "this config is just
+# thin" — because there is no second source of truth that could disagree with the file.
 #
-# It renders a TEMPLATE (rather than returning a bare string) on purpose: the two context
-# processors run on every render whichever base a template extends, so the wizard's own pages
-# are the thing that proves they survive having no config. A string would route around the
-# exact claim this commit is making.
-_SETUP_STUB = """<!doctype html>
-<html><head><title>Set up jobsearch</title></head><body>
-<h1>Set up jobsearch</h1>
-<p>There is no usable configuration yet: {{ reason }}</p>
-</body></html>"""
+# It works because of an ordering fact, checked against the real loader rather than assumed
+# (`tests/test_first_run.py`): an otherwise-empty config beside the shipped `.DEFAULT` files
+# fails on EXACTLY ONE thing, no `[[searches]]`. So with credentials written first and the
+# search last, the config loads if and only if the wizard finished.
+#
+# A `[setup] completed = true` marker was considered and rejected: every existing install
+# lacks it (so it cannot be the gate), it is state that can disagree with reality, and the
+# loader already answers the only question that matters.
+
+_APIFY_ME = f"{apify_catalog.APIFY_BASE}/users/me"
 
 
-@app.route(SETUP_PREFIX)
+def _canonical_text() -> str:
+    """What `config.toml` says, or the skeleton it is about to be — never a missing file.
+
+    Step one may legitimately write nothing (no Apify account yet), so a later step cannot
+    assume a file exists. The skeleton is what would have been written anyway, which is also
+    why its bare `[basics]` header matters here: see `config.new_canonical_text`.
+    """
+    try:
+        return _config_path.read_text(encoding="utf-8")
+    except OSError:
+        return new_canonical_text()
+
+
+def _write_setup_keys(changes: "dict[tuple[str, str], str | None]") -> "str | None":
+    """Set these keys in `config.toml`, verifying what can be verified. Error message or None.
+
+    Steps one and two deliberately leave a config that still does not load — that is the whole
+    point of the write order — so neither `verify_candidate` (which needs a working baseline)
+    nor `verify_bootstrap` (which asks "would this load?") can be used. What is checkable is
+    checked: the candidate must re-parse as TOML, and every key must round-trip to the value
+    we meant. That catches the writer bugs this file is capable of (a quoted key the assignment
+    regex misses, a value encoded wrong) while not pretending to catch more.
+    """
+    original = _canonical_text()
+    nl = "\r\n" if "\r\n" in original else "\n"
+    try:
+        candidate = config_set_keys(original, changes, nl)
+    except ConfigError as e:
+        return f"{e} Nothing was written."
+    try:
+        parsed = tomllib.loads(candidate)
+    except tomllib.TOMLDecodeError as e:
+        return f"that would not have parsed ({e}); nothing was written."
+    for (stanza, key), encoded in changes.items():
+        got = (parsed.get(stanza) or {}).get(key, _MISSING)
+        if encoded is None:
+            if got is not _MISSING:
+                return f"{stanza}.{key} should have been removed and was not; nothing written."
+        elif got is _MISSING or encode_toml_value(got) != encoded:
+            return f"{stanza}.{key} did not round-trip; nothing was written."
+    return write_config_atomically(_config_path, candidate)
+
+
+_MISSING = object()
+
+
+def _apify_username(token: str) -> tuple["str | None", "str | None"]:
+    """`(username, error)` for a pasted Apify token. One read; creates nothing on the account.
+
+    `ingest.fetch_task_runs` addresses a task as `username~task_name`, so BOTH halves are
+    genuinely required — and asking someone for their Apify username is asking them to go and
+    look it up. `users/me` answers that from the token alone, which is also the only way to
+    tell a bad token from an unreachable Apify: `apify_get` retries only what a retry could
+    fix, so a 401 arrives as an HTTPError and a dead network as `ApifyUnavailable`. Collapsing
+    the two into "could not verify" would have someone re-pasting a token that was fine.
+    """
+    try:
+        resp = ingest.apify_get(_APIFY_ME, token, attempts=1)
+    except requests.HTTPError as e:
+        code = e.response.status_code if e.response is not None else None
+        if code in (401, 403):
+            return None, ("Apify rejected that token. Check you copied the whole thing from "
+                          "apify.com → Settings → Integrations → Personal API tokens.")
+        return None, f"Apify answered with HTTP {code}. The token may be fine; try again."
+    except ingest.ApifyUnavailable as e:
+        return None, (f"Could not reach Apify ({e}). That is a network problem, not a problem "
+                      f"with the token — nothing has been saved, so just try again.")
+    name = ((resp.json() or {}).get("data") or {}).get("username")
+    if not name:
+        return None, ("Apify accepted the token but did not say which account it belongs to. "
+                      "You can continue without it and set `username` by hand later.")
+    return str(name), None
+
+
+def _setup_redirect_if_done():
+    """Steps one to three are meaningless once a config loads — hand those back to /settings.
+
+    The done page is deliberately NOT one of them: it is the page you see immediately AFTER
+    finishing, by which time the config loads by definition.
+    """
+    return None if in_setup_mode() else redirect(url_for("settings"))
+
+
+@app.get(SETUP_PREFIX)
 def initial_setup():
-    """First-run setup. On a config that loads, this is simply not the right page.
+    """Step 1 of 4: the Apify credentials. Also the wizard's front door.
 
-    The redirect is the whole state machine: the config file IS the wizard's progress record,
-    and the write order (credentials first, the search last) makes "the config loads" mean
-    "the wizard finished" — so there is nothing to store and nothing that can disagree with
-    reality. An install that is merely THIN is a different problem with a different answer
-    (an app-wide notice), not a second trip through here.
+    Always step one, pre-populated — not "the first unanswered question". That is what was
+    asked for, and it is also the only honest option: step two is skippable, so a config with
+    no AI key is indistinguishable from one whose owner has not been asked yet, and deriving a
+    step from it would guess.
+
+    A saved token is reported as SAVED and never rendered into a box. The box being empty
+    means "leave it alone", the same sentinel rule `settings_write.UNCHANGED` encodes for
+    every other secret on the settings page — every save of every tab posts an empty
+    credential, so this is the normal path and not the edge case.
+    """
+    if done := _setup_redirect_if_done():
+        return done
+    cfg = bootstrap_config(_config_path)
+    return render_template("setup_apify.html", step=1,
+                           reason=setup_reason(),
+                           token_saved=bool(cfg.api_token),
+                           username=cfg.username or "")
+
+
+@app.post(SETUP_PREFIX)
+def initial_setup_apify():
+    """Verify a pasted Apify token, and write it with the username it names."""
+    if done := _setup_redirect_if_done():
+        return done
+    cfg = bootstrap_config(_config_path)
+    token = (request.form.get("api_token") or "").strip()
+    # A masked value posted back would DESTROY the key. Tested as a substring, as on the
+    # settings page, so pasting one field's mask into another is caught too.
+    if token and settings_write.MASK_CHAR in token:
+        return _setup_error("setup_apify.html", 1,
+                            "That looks like the masked display value, not a key. Paste the "
+                            "real token, or leave the box empty to keep the saved one.")
+    if not token:
+        # Empty box: keep whatever is saved and move on. With nothing saved either, continuing
+        # is still allowed — `api_token` is not required for the config to LOAD, and the app is
+        # usable without it (jobs added by hand) — but only when asked for deliberately, so a
+        # blank Return does not silently skip the step.
+        if cfg.api_token or request.form.get("skip"):
+            return redirect(url_for("initial_setup_ai_form"))
+        return _setup_error("setup_apify.html", 1,
+                            "Paste your Apify API token, or choose “I don’t have one yet”.")
+
+    username, err = _apify_username(token)
+    if err:
+        return _setup_error("setup_apify.html", 1, err)
+    if problem := _write_setup_keys({("basics", "api_token"): encode_toml_value(token),
+                                     ("basics", "username"): encode_toml_value(username)}):
+        return _setup_error("setup_apify.html", 1, f"Could not save: {problem}")
+    return redirect(url_for("initial_setup_ai_form"))
+
+
+@app.get(SETUP_PREFIX + "/ai")
+def initial_setup_ai_form():
+    """Step 2 of 4: the Anthropic key, offered and clearly skippable.
+
+    "AI features are optional and fail-soft" is a standing rule of this codebase — no key
+    means reformatting falls back to the heuristic renderer and viability scoring is simply
+    skipped — and the wizard does not get to contradict it. So Skip states the consequence
+    rather than hiding it: jobs arrive and are browsable, nothing is rated.
+    """
+    if done := _setup_redirect_if_done():
+        return done
+    cfg = bootstrap_config(_config_path)
+    return render_template("setup_ai.html", step=2,
+                           key_saved=bool((cfg.shared.get("ai") or {}).get("api_key")))
+
+
+@app.post(SETUP_PREFIX + "/ai")
+def initial_setup_ai():
+    """Write the Anthropic key, or skip. Deliberately NOT verified against the API.
+
+    A key is checked the first time something uses it, loudly enough (`require_priced_models`
+    runs before any billed work, and a bad key surfaces on the first scoring call). Spending a
+    request here to pre-check it would make the one clearly-optional step the slowest, and the
+    failure it would catch is already fail-soft by design.
+    """
+    if done := _setup_redirect_if_done():
+        return done
+    key = (request.form.get("api_key") or "").strip()
+    if request.form.get("skip") or not key:
+        return redirect(url_for("initial_setup_search_form"))
+    if settings_write.MASK_CHAR in key:
+        return _setup_error("setup_ai.html", 2,
+                            "That looks like the masked display value, not a key.")
+    if problem := _write_setup_keys({("ai", "api_key"): encode_toml_value(key)}):
+        return _setup_error("setup_ai.html", 2, f"Could not save: {problem}")
+    return redirect(url_for("initial_setup_search_form"))
+
+
+@app.get(SETUP_PREFIX + "/search")
+def initial_setup_search_form():
+    """Step 3 of 4: the first search. This is the step that makes the config load.
+
+    The form is deliberately SMALLER than the settings page's "New search" tab: it offers the
+    id, the name, the scoring switch, every field the catalog marks `required`, and one
+    optional feed. Everything else has a shipped default and is editable the moment this
+    finishes — and a first-run page that asks fourteen questions is a first-run page people
+    abandon.
+
+    Which fields those are comes from the catalog, never from a list here: `Field.required`
+    means "a NEWLY CREATED search must supply this", so a second required field appears on this
+    page without anyone remembering that it has to. That is the same drift-lock the settings
+    tab has, for its reason — a hand-written copy would silently stop offering a new field.
+    """
+    if done := _setup_redirect_if_done():
+        return done
+    cfg = bootstrap_config(_config_path)
+    draft = _draft_search(cfg)
+    # `_lens_resolved` returns [(Section, [Resolved])] — the settings page renders per section;
+    # this page renders a chosen few, so it is flattened.
+    resolved = [r for _sec, rs in _lens_resolved(draft, cfg.raw_canonical, cfg.shipped_defaults,
+                                                 cfg.lens_defaults) for r in rs]
+    by_path = {r.field.dotted: r for r in resolved}
+    # The gate comes from the catalog's Section, not from a literal here: the create tab
+    # renders the switch apart from what it switches on for exactly this reason, and a
+    # template (or a route) naming `viability.enabled` would be the one piece of per-field
+    # knowledge on a page whose whole design is not having any.
+    gate = next((sec.gate for sec in settings_schema.SECTIONS
+                 if sec.scope == settings_schema.LENS and sec.gate), None)
+    catalog = get_apify_catalog()
+    return render_template(
+        "setup_search.html", step=3,
+        gate=by_path.get(gate), gate_path=gate,
+        fields=[r for r in resolved if r.field.required],
+        tasks=list(catalog.task_names) if catalog else [],
+        catalog_known=catalog is not None,
+        has_token=bool(cfg.api_token))
+
+
+@app.post(SETUP_PREFIX + "/search")
+def initial_setup_search():
+    """Create the first search, then bring the whole app live. JSON, like the settings create.
+
+    `_create_search` is the settings tab's own body — see its docstring for why this is not a
+    second implementation. Only two things differ, and they are the two keyword arguments:
+    verification cannot compare against a working baseline (there isn't one; that is what
+    `config.verify_bootstrap` is for), and there is no database yet to seed a feed against.
+
+    On success `complete_setup()` loads the config and runs the deferred `_init_db()`, so the
+    next request serves the real app rather than redirecting back here.
     """
     if not in_setup_mode():
-        return redirect(url_for("settings"))
-    return render_template_string(_SETUP_STUB, reason=setup_reason())
+        return jsonify(error="done", message="This install is already configured."), 409
+    payload = request.get_json(silent=True) or {}
+    # Steps one and two may both have been skipped, in which case there is no file yet and
+    # `_create_search` would fail reading it. Write the skeleton first — it declares nothing,
+    # so this is the same file the wizard would have left either way.
+    if not _config_path.exists():
+        if err := write_config_atomically(_config_path, new_canonical_text()):
+            return jsonify(error="write", message=err), 500
+    body, status = _create_search(bootstrap_config(_config_path), payload,
+                                  verify=_verify_create_during_setup,
+                                  can_seed=False, origin="first-run setup")
+    if status != 200:
+        return jsonify(**body), status
+    if not complete_setup():
+        # The two files were written and verified, so this should be unreachable; say what
+        # happened rather than showing a done page for an app that is still not configured.
+        return jsonify(error="unloadable", message=(
+            f"The search was created, but the config still will not load: {setup_reason()}. "
+            f"Nothing was rolled back — the files are there to look at.")), 500
+    return jsonify(**body, next=url_for("initial_setup_done")), 200
+
+
+def _verify_create_during_setup(canonical, candidates, search_id, lens_text):
+    """First-run verification: would these two texts LOAD? See `config.verify_bootstrap`.
+
+    The expected-keys comparison the settings tab gets is not available and is not merely
+    skipped: it asks "did this edit change anything it was not asked to?", which needs a
+    before-state, and the whole situation here is that there is no config to compare against.
+    """
+    return verify_bootstrap(canonical, candidates)
+
+
+@app.get(SETUP_PREFIX + "/done")
+def initial_setup_done():
+    """Step 4 of 4: what happens next.
+
+    Not a redirect to the jobs list, deliberately. Nothing appears there until `./ingest.sh`
+    runs, and an empty table with no explanation reads as a broken install — which is exactly
+    the dead end deferring this work was supposed to avoid in the first place.
+
+    Reachable with a config that loads, unlike every other step, because that is the only
+    state it is ever seen in.
+    """
+    if in_setup_mode():
+        return redirect(url_for("initial_setup"))
+    cfg = current_config()
+    return render_template("setup_done.html", step=4, searches=cfg.searches,
+                           repo=str(Path(__file__).resolve().parent.parent),
+                           has_token=bool(cfg.api_token),
+                           has_ai=bool((cfg.shared.get("ai") or {}).get("api_key")),
+                           feeds=sum(len(s.tasks or []) for s in cfg.searches))
+
+
+def _setup_error(template: str, step: int, message: str):
+    """Re-render one step with its own complaint, rather than redirecting and losing it."""
+    cfg = bootstrap_config(_config_path)
+    return render_template(template, step=step, error=message, reason=setup_reason(),
+                           token_saved=bool(cfg.api_token), username=cfg.username or "",
+                           key_saved=bool((cfg.shared.get("ai") or {}).get("api_key"))), 400
 
 
 @app.context_processor
@@ -1389,6 +1672,18 @@ _APIFY_NEG_TTL = 60
 _apify_memo: "dict[str, object]" = {"catalog": None, "loaded_at": 0.0}
 
 
+def configured_api_token() -> "str | None":
+    """The Apify token, during first-run setup as well as afterwards.
+
+    `current_config()` raises in setup mode, which is right for the ~80 routes the guard keeps
+    out — but the wizard's own steps genuinely need the token the user just pasted, to list the
+    account's tasks for the feed they are about to configure. `bootstrap_config` re-reads the
+    file each call; that is fine, because it only happens while there is no config at all.
+    """
+    cfg = bootstrap_config(_config_path) if in_setup_mode() else current_config()
+    return cfg.api_token
+
+
 def get_apify_catalog() -> "apify_catalog.Catalog | None":
     """The account's tasks and schedules, or None when they can't be had.
 
@@ -1400,7 +1695,7 @@ def get_apify_catalog() -> "apify_catalog.Catalog | None":
     ttl = _APIFY_POS_TTL if _apify_memo["catalog"] is not None else _APIFY_NEG_TTL
     if _apify_memo["loaded_at"] and (now - float(_apify_memo["loaded_at"])) < ttl:
         return _apify_memo["catalog"]
-    _apify_memo["catalog"] = apify_catalog.load_catalog(current_config().api_token)
+    _apify_memo["catalog"] = apify_catalog.load_catalog(configured_api_token())
     _apify_memo["loaded_at"] = now
     return _apify_memo["catalog"]
 
@@ -3846,6 +4141,13 @@ def _seed_new_feed(cfg, search_id: str, task_name: str) -> "str | None":
 def settings_create_search():
     """Create a search from the "New search" tab: a whole lens file plus its manifest entry.
 
+    The body of this lives in `_create_search`, which the first-run wizard's third step calls
+    too. Not a nicety: this tab shipped twice before it was right, and a parallel copy of it
+    for a page a new user sees once would be the third. The two callers differ in exactly two
+    things, which is what the keyword arguments are — how a candidate is verified (there is no
+    working baseline to compare against during first-run) and whether a database exists to seed
+    a feed against.
+
     Body: `{search_id, name, settings: {dotted: value}, feed: {...}|null, confirm}`.
 
     **A search is created FURNISHED, not empty**, and that is the redesign rather than a
@@ -3871,37 +4173,65 @@ def settings_create_search():
       config that will not load, which on a cron box stops ingest until someone looks.
     * **A shipped default is not written out.** See `settings_write.new_lens_keys`.
     """
-    payload = request.get_json(silent=True) or {}
+    body, status = _create_search(current_config(), request.get_json(silent=True) or {},
+                                  verify=_verify_create_against_running_config,
+                                  can_seed=True, origin="the settings page")
+    return jsonify(**body), status
+
+
+def _verify_create_against_running_config(canonical, candidates, search_id, lens_text):
+    """The ordinary create's verification: both texts, and ONLY the new search's keys may move.
+
+    Enumerated rather than waived with `expect_changed=None`, which is available and is the
+    easy answer for "adding a whole search": we generated the lens text, so we know what it
+    declares, and keeping the guard means a create that also perturbed a search already
+    running is refused instead of written."""
+    return verify_candidate(canonical, candidates,
+                            expected_new_search_keys(search_id, lens_text))
+
+
+def _create_search(cfg: AppConfig, payload: dict, *, verify, can_seed: bool,
+                   origin: str) -> tuple[dict, int]:
+    """A create payload to two files on disk. Returns `(json body, status)`; writes or refuses.
+
+    Shared by `POST /settings/search` and the first-run wizard. See that route's docstring for
+    why the orchestration is here rather than duplicated, and `_verify_create_against_running_config`
+    / `config.verify_bootstrap` for the one real difference between the callers.
+
+    `origin` is passed rather than derived from `can_seed`, though the two happen to coincide
+    today: one says whether there is a database to seed a feed against, the other is the
+    provenance written into both files' comments, and a third caller would almost certainly
+    want a different pair.
+    """
     search_id = str(payload.get("search_id") or "").strip()
     confirm = payload.get("confirm") or {}
-    cfg = current_config()
     if why := validate_new_search_id(search_id, {s.id for s in cfg.searches}):
-        return jsonify(error="invalid", message=why), 400
+        return dict(error="invalid", message=why), 400
     # Required, where it used to fall back to the id. It is what the lens picker, the tab bar
     # and every stats chart call this search, and `search_id` is a filename — "uk-sre" in the
     # toolbar is the kind of thing nobody comes back to fix.
     name = str(payload.get("name") or "").strip()
     if not name:
-        return jsonify(error="invalid", message=(
+        return dict(error="invalid", message=(
             "A name is needed — it's what the lens picker and the tabs call this search.")), 400
 
     submitted = payload.get("settings") or {}
     if not isinstance(submitted, dict):
-        return jsonify(error="bad request", message="settings must be an object"), 400
+        return dict(error="bad request", message="settings must be an object"), 400
     draft = _draft_search(cfg)
     rendered = _rendered_values(_lens_resolved(draft, cfg.raw_canonical, cfg.shipped_defaults,
                                                cfg.lens_defaults))
     plan, errors = settings_write.plan_changes(submitted, draft.own,
                                                settings_schema.LENS, rendered)
     if errors:
-        return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
+        return dict(error="invalid", message=" ".join(errors), problems=errors), 400
     keys = settings_write.new_lens_keys(plan, draft.own, cfg.lens_defaults)
     # Asked of the composed key set rather than of `submitted`, so it is a statement about the
     # FILE about to be written: whatever route a value took to get here, the search ends up
     # with what it needs or the create is refused. Which fields those are comes from the
     # catalog (`Field.required`), so the route holds no list of its own.
     if missing := settings_write.missing_required(keys, cfg.lens_defaults):
-        return jsonify(error="invalid", fields=[f.dotted for f in missing], message=(
+        return dict(error="invalid", fields=[f.dotted for f in missing], message=(
             "Scoring is on, so this search needs "
             + " and ".join(f"a value for “{f.label}”" for f in missing)
             + ". Without it there is nothing to judge a job against, so it would rate "
@@ -3912,7 +4242,7 @@ def settings_create_search():
     if feed:
         feed_values, ferrors = settings_write.coerce_feed(feed, apify_catalog.ACTOR_KINDS)
         if ferrors:
-            return jsonify(error="invalid", message=" ".join(ferrors), problems=ferrors), 400
+            return dict(error="invalid", message=" ".join(ferrors), problems=ferrors), 400
         task_name = str(feed_values["name"])
         # Same gate, same wording, same reason as `/settings/feeds`: a mistyped task name is
         # this app's quietest failure, and the account lists for free. A confirm rather than a
@@ -3921,7 +4251,7 @@ def settings_create_search():
         if (catalog is not None and not catalog.task(task_name)
                 and not confirm.get("unknown_task")):
             known = ", ".join(catalog.task_names[:8]) or "none at all"
-            return jsonify(error="unknown_task", task=task_name, message=(
+            return dict(error="unknown_task", task=task_name, message=(
                 f"Your Apify account has no task called {task_name!r}"
                 f"{' (going by a cached list that could not be refreshed)' if catalog.stale else ''}"
                 f". A feed naming a task that isn't there fetches nothing, for ever, without "
@@ -3933,13 +4263,13 @@ def settings_create_search():
     if lens_path.exists():
         # Not an overwrite, ever: a file already there is a search someone removed from the
         # manifest but kept, and its prompt is work.
-        return jsonify(error="refused", message=(
+        return dict(error="refused", message=(
             f"{rel} already exists. If that's an old search you want back, add it to "
             f"[[searches]] by hand rather than letting this overwrite it.")), 409
     try:
         original = canonical.read_text(encoding="utf-8")
     except OSError as e:
-        return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
+        return dict(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
     nl = "\r\n" if "\r\n" in original else "\n"
 
     # Composed with the same two primitives the per-field and per-feed editors use, against a
@@ -3947,28 +4277,28 @@ def settings_create_search():
     # multi-line prompt is rendered as a `"""` block here exactly as it is on an edit.
     try:
         lens_text = config_set_keys(
-            new_lens_text(name, nl),
+            new_lens_text(name, nl, origin),
             settings_write.encoded_changes(dict(keys)), nl)
     except ConfigError as e:
-        return jsonify(error="invalid", message=f"{e} Nothing was written."), 400
+        return dict(error="invalid", message=f"{e} Nothing was written."), 400
     if feed_values:
         stamp = datetime.now().strftime("%Y-%m-%d")
         lens_text = append_table_entry(lens_text, "tasks",
                                        settings_write.feed_order(feed_values), nl,
-                                       comment=f"# Added {stamp} via the settings page.")
+                                       comment=f"# Added {stamp} via {origin}.")
 
     pad = "" if not original or original.endswith(("\n", "\r")) else nl
     candidate = original + pad + manifest_entry_text(search_id, name, rel, nl)
-    ok, why = verify_candidate(canonical, {canonical: candidate, lens_path: lens_text},
-                               expected_new_search_keys(search_id, lens_text))
+    ok, why = verify(canonical, {canonical: candidate, lens_path: lens_text},
+                     search_id, lens_text)
     if not ok:
-        return jsonify(error="refused", message=why), 400
+        return dict(error="refused", message=why), 400
 
     try:
         lens_path.parent.mkdir(parents=True, exist_ok=True)
         lens_path.write_text(lens_text, encoding="utf-8")
     except OSError as e:
-        return jsonify(error="write", message=(
+        return dict(error="write", message=(
             f"Could not create {rel} ({e}); nothing was changed.")), 500
     if err := write_config_atomically(canonical, candidate):
         # Take the orphan back out. Writing it first is what guarantees no reader ever sees a
@@ -3978,7 +4308,7 @@ def settings_create_search():
         # type into a form they still have open, which is why removing it is the kinder half.
         with contextlib.suppress(OSError):
             lens_path.unlink()
-        return jsonify(error="write", message=err), 500
+        return dict(error="write", message=err), 500
 
     # "with 0 settings" is accurate and reads like a bug report. A search that declares nothing
     # is a legitimate outcome (scoring off, everything else shipped), so say that instead.
@@ -3991,14 +4321,21 @@ def settings_create_search():
         # Seeding comes AFTER both writes, for the reason `_seed_new_feed` is fail-soft: the
         # search exists either way, and a seeding problem must not be reported as a failure to
         # create it.
-        told.append(_seed_new_feed(cfg, search_id, task_name) if feed.get("seed") else (
+        # `can_seed` is False during first-run: there is no database yet (`_init_db` is
+        # deferred until a loadable config exists), and `mark_run_seen` writes the same ingest
+        # bookmarks a cron run writes. Rather than create one early, the ticked box becomes the
+        # one-line command — which is the SAME fallback sentence a non-seeding create gets, so
+        # nobody is left without an answer.
+        told.append(_seed_new_feed(cfg, search_id, task_name)
+                    if (feed.get("seed") and can_seed) else (
             f"Nothing is fetched until the next ingest run, and it starts from whatever that "
             f"task already has — run ./ingest.sh --seed {search_id} first if you'd rather "
             f"skip the backlog."))
     else:
         told.append("It has no feeds yet, so nothing arrives until you add one on its tab.")
-    return jsonify(ok=True, changed=1, search_id=search_id,
-                   message=" ".join(t for t in told if t))
+
+    return dict(ok=True, changed=1, search_id=search_id,
+                message=" ".join(t for t in told if t)), 200
 
 
 # ── Removing a search ──────────────────────────────────────────────────────────────────────

@@ -1,0 +1,201 @@
+{# Step 3: the first search — the step that makes the config load.
+
+   The controls are rendered from the CATALOG (`Field.required` plus the section gate), not
+   from a list in this file. A hand-written copy would silently stop offering a field the
+   moment one was added or marked required, which is the exact failure the settings page's
+   draft tab was fixed to avoid; a test walks the catalog against this page.
+
+   It is deliberately smaller than that tab: it asks the questions a search cannot work
+   without, and says where the other dozen are. A first-run page that asks fourteen questions
+   is a first-run page people abandon. #}
+{% extends "setup_base.html" %}
+{% block title %}Set up jobsearch — your first search{% endblock %}
+{% block heading %}Your first search{% endblock %}
+{% block step_body %}
+
+<p class="card-text">
+  A “search” is one job hunt: its own criteria, its own feeds, its own ratings. You can add
+  more later, and they stay separate.
+</p>
+
+<div class="row g-3 mt-1">
+  <div class="col-sm-5">
+    <label class="form-label fw-semibold" for="sid">Internal id</label>
+    <input class="form-control" id="sid" data-newsearch-id placeholder="uk_sre"
+           spellcheck="false" autocomplete="off">
+    <div class="form-text">Names its file and tags every job. Letters, digits, <code>_</code>, <code>-</code>.</div>
+  </div>
+  <div class="col-sm-7">
+    <label class="form-label fw-semibold" for="sname">What to call it</label>
+    <input class="form-control" id="sname" data-newsearch-name placeholder="UK — SRE roles"
+           autocomplete="off">
+    <div class="form-text">What the picker and the tabs will show.</div>
+  </div>
+</div>
+
+{% if gate %}
+<hr class="my-4">
+<div class="form-check form-switch">
+  <input class="form-check-input" type="checkbox" id="gate"
+         data-setting="{{ gate_path }}" data-kind="bool" {% if gate.raw %}checked{% endif %}
+         onchange="document.getElementById('gated').classList.toggle('d-none', !this.checked)">
+  <label class="form-check-label fw-semibold" for="gate">{{ gate.field.label }}</label>
+  <div class="text-muted small">{{ gate.field.help }}</div>
+</div>
+{% endif %}
+
+<div id="gated" class="{{ '' if (not gate or gate.raw) else 'd-none' }}">
+  {% for r in fields %}
+  <div class="mt-4">
+    <label class="form-label fw-semibold" for="f-{{ loop.index }}">{{ r.field.label }}</label>
+    <div class="text-muted small mb-2">{{ r.field.help }}</div>
+    {% if r.field.kind == 'longtext' %}
+      {#- The leading newline is ours: HTML drops a single newline directly after the open tag,
+          so a value that began with one would lose it — and for `viability.prompt` a changed
+          value is a changed scoring hash. -#}
+      <textarea class="form-control font-monospace" rows="10" id="f-{{ loop.index }}"
+                data-setting="{{ r.field.dotted }}" data-kind="longtext" spellcheck="false"
+                >{{ '\n' }}{{ r.display }}</textarea>
+    {% elif r.field.kind == 'bool' %}
+      <div class="form-check form-switch">
+        <input class="form-check-input" type="checkbox" id="f-{{ loop.index }}"
+               data-setting="{{ r.field.dotted }}" data-kind="bool"
+               {% if r.raw %}checked{% endif %}>
+      </div>
+    {% elif r.field.choices %}
+      <select class="form-select" id="f-{{ loop.index }}"
+              data-setting="{{ r.field.dotted }}" data-kind="choice">
+        {% for c in r.field.choices %}
+        <option value="{{ c }}" {% if r.display == c %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    {% else %}
+      <input class="form-control" id="f-{{ loop.index }}" spellcheck="false"
+             data-setting="{{ r.field.dotted }}" data-kind="{{ r.field.kind }}"
+             value="{{ r.display }}">
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<hr class="my-4">
+<h3 class="h6">One feed to start with <span class="fw-normal text-body-secondary">(optional)</span></h3>
+<p class="small text-body-secondary">
+  The name of an Apify task whose results this search should read. Leave it blank and the
+  search is created with no feeds — you can add them on its settings tab.
+</p>
+{% if not has_token %}
+<p class="small text-warning-emphasis">
+  <i class="bi bi-exclamation-triangle"></i> No Apify token was saved, so nothing can be
+  fetched yet whatever you put here.
+</p>
+{% endif %}
+<div class="row g-3">
+  <div class="col-sm-7">
+    <label class="form-label" for="task">Apify task name</label>
+    <input class="form-control" id="task" data-feed-name list="tasklist"
+           spellcheck="false" autocomplete="off"
+           placeholder="{{ 'linkedin-uk' if not tasks else tasks[0] }}">
+    <datalist id="tasklist">
+      {% for t in tasks %}<option value="{{ t }}"></option>{% endfor %}
+    </datalist>
+    {% if catalog_known %}
+    <div class="form-text">
+      {% if tasks %}Your account has {{ tasks | length }} task{{ '' if tasks | length == 1 else 's' }}.
+      {% else %}Your Apify account has no tasks yet — create one there first, then come back
+      and add the feed from the settings page.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  <div class="col-sm-5">
+    <label class="form-label" for="flabel">Label in the filter bar</label>
+    <input class="form-control" id="flabel" data-feed-label placeholder="LinkedIn UK"
+           autocomplete="off">
+  </div>
+</div>
+<div class="form-check mt-3">
+  <input class="form-check-input" type="checkbox" id="seed" data-feed-seed>
+  <label class="form-check-label small" for="seed">
+    Only jobs posted from now on — skip whatever that task has already collected.
+  </label>
+</div>
+
+<div class="d-flex align-items-center gap-3 mt-4">
+  <button class="btn btn-primary" type="button" onclick="finishSetup(this)">
+    Create it and finish
+  </button>
+  <span data-status class="small"></span>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Deliberately NOT the settings page's save machinery. Nothing here is being SAVED — there is
+// no file to write a key into, no mtime to guard and nothing to dirty-track; it is collected
+// and posted once, exactly as the settings page's own create button does (`createSearch`).
+// The server is what decides: every check below is also made there, because this one is a
+// client claim.
+function controlValue(el) {
+  if (el.dataset.kind === 'bool') return el.checked;
+  return el.value;
+}
+
+function settingsPayload() {
+  const out = {};
+  document.querySelectorAll('[data-setting]').forEach(el => {
+    // A hidden gated field is still COLLECTED: switching scoring off hides the criteria, and
+    // the server prunes a value equal to the shipped default anyway, so nothing is pinned by
+    // being gathered here.
+    out[el.dataset.setting] = controlValue(el);
+  });
+  return out;
+}
+
+async function finishSetup(btn) {
+  const status = document.querySelector('[data-status]');
+  const say = (text, ok) => {
+    status.textContent = text;
+    status.className = 'small ' + (ok ? 'text-success' : 'text-danger');
+  };
+  const id = (document.querySelector('[data-newsearch-id]').value || '').trim();
+  const name = (document.querySelector('[data-newsearch-name]').value || '').trim();
+  if (!id) { say('An id is needed — it names the file and tags every job.', false); return; }
+  if (!name) { say('A name is needed — it is what the picker will call it.', false); return; }
+
+  const task = (document.querySelector('[data-feed-name]').value || '').trim();
+  const label = (document.querySelector('[data-feed-label]').value || '').trim();
+  // "No feed" means the block was left ALONE, not "the task name is blank": someone who typed
+  // a label and forgot the name is told so, with their draft intact, rather than silently
+  // handed a search with no feeds and no explanation.
+  const touched = !!(task || label);
+  const body = {
+    search_id: id, name, settings: settingsPayload(), confirm: {},
+    feed: touched ? {name: task, label: label,
+                     seed: document.querySelector('[data-feed-seed]').checked} : null,
+  };
+  btn.disabled = true;
+  say('Creating…', true);
+  const post = () => fetch('{{ url_for("initial_setup_search") }}', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  }).then(async r => [r, await r.json().catch(() => ({}))]);
+  try {
+    let [resp, data] = await post();
+    // Same gate, same reason as the settings page: a feed naming a task the account does not
+    // have fetches nothing, for ever, with no symptom but missing jobs — and the listing is up
+    // to 24h old, so it asks rather than refuses.
+    if (resp.status === 409 && data.error === 'unknown_task') {
+      if (!confirm(data.message)) { btn.disabled = false; say('Not created.', false); return; }
+      body.confirm.unknown_task = true;
+      [resp, data] = await post();
+    }
+    say(data.message || 'Failed.', resp.ok);
+    if (resp.ok) setTimeout(() => { location.href = data.next; }, 600);
+    else btn.disabled = false;
+  } catch (e) {
+    say('Could not reach the server.', false);
+    btn.disabled = false;
+  }
+}
+</script>
+{% endblock %}

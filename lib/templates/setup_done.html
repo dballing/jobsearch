@@ -1,0 +1,78 @@
+{# Step 4: what happens next.
+
+   Not a redirect to the jobs list, deliberately: nothing appears there until `./ingest.sh`
+   runs, and an empty table with no explanation reads as a broken install — the dead end that
+   deferring this whole piece of work was meant to avoid. #}
+{% extends "setup_base.html" %}
+{% block title %}Set up jobsearch — done{% endblock %}
+{% block heading %}That’s it — here’s what happens next{% endblock %}
+{% block step_body %}
+
+<p class="card-text">
+  <i class="bi bi-check-circle-fill text-success"></i>
+  <code>config.toml</code> is written and the app is running against it. The jobs list is
+  <strong>empty until something fetches postings</strong>, which does not happen on its own.
+</p>
+
+<h3 class="h6 mt-4">1. Fetch some jobs</h3>
+<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>./ingest.sh</code></pre>
+<p class="small text-body-secondary">
+  {% if has_token %}
+    {% if feeds %}Reads the results your Apify task has already produced.
+    {% else %}You have no feeds configured yet — add one on your search’s settings tab first,
+    or this has nothing to read.{% endif %}
+  {% else %}
+    No Apify token is saved, so this will not fetch anything. Paste one on the settings page,
+    or add postings by hand from the jobs list.
+  {% endif %}
+</p>
+
+{% if has_ai %}
+<h3 class="h6 mt-3">2. Rate them</h3>
+<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>./rescore_viability.sh</code></pre>
+<p class="small text-body-secondary">
+  Reads each new posting against your criteria. Costs a fraction of a cent per posting, all of
+  it recorded on the stats page.
+</p>
+{% else %}
+<h3 class="h6 mt-3">2. Rating is off</h3>
+<p class="small text-body-secondary">
+  No Anthropic key was saved, so postings arrive unrated. Add one on the settings page whenever
+  you like — nothing else has to change.
+</p>
+{% endif %}
+
+<h3 class="h6 mt-3">3. Let it run by itself</h3>
+<p class="small text-body-secondary mb-2">One cron line does both, every four hours:</p>
+{#- The paths are QUOTED. cron hands the line to /bin/sh, so an unquoted path containing a
+    space runs the wrong thing — and this is copy-paste text whose whole value is that it
+    works unedited. The repo here really does live under a folder with spaces in it. -#}
+<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>0 1,5,9,13,17,21 * * * '{{ repo }}/ingest.sh' >> '{{ repo }}/ingest.log' 2>&1 &amp;&amp; '{{ repo }}/rescore_viability.sh' >> '{{ repo }}/viability.log' 2>&1</code></pre>
+<p class="small text-body-secondary">
+  Both scripts take a lock, so they never collide with each other or with a hand-started run.
+</p>
+
+<div class="d-flex gap-2 mt-4">
+  <a href="{{ url_for('index') }}" class="btn btn-primary">Open the jobs list</a>
+  <a href="{{ url_for('settings') }}" class="btn btn-outline-secondary">Settings</a>
+</div>
+{% endblock %}
+
+{% block after_card %}
+<div class="card mt-3">
+  <div class="card-body py-3">
+    <h3 class="h6 text-body-secondary">What’s configured</h3>
+    <ul class="small mb-0">
+      <li>{{ searches | length }} search{{ '' if searches | length == 1 else 'es' }}:
+        {{ searches | map(attribute='name') | join(', ') }}</li>
+      <li>{{ feeds }} feed{{ '' if feeds == 1 else 's' }}</li>
+      <li>Apify: {{ 'connected' if has_token else 'not set up' }}</li>
+      <li>Rating: {{ 'on' if has_ai else 'off' }}</li>
+    </ul>
+    <p class="small text-body-secondary mt-2 mb-0">
+      Every other setting is on its shipped default and is editable from the settings page —
+      criteria, extra feeds, filter labels, company-name corrections, where the database lives.
+    </p>
+  </div>
+</div>
+{% endblock %}

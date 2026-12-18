@@ -23,10 +23,14 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 import sys
 from pathlib import Path
 
 import pytest
+
+import config
+import settings_schema
 
 _REPO = Path(__file__).resolve().parent.parent
 _SHIPPED = ("config.toml.DEFAULT", "search.toml.DEFAULT", "aggregators.toml.DEFAULT",
@@ -361,3 +365,339 @@ out['wizard_to'] = client.get('/initial-setup').headers.get('Location') or ''
     assert out["index"] == 200 and out["settings"] == 200
     # And the wizard hands a finished install straight back to the settings page.
     assert out["wizard"] == 302 and "/settings" in out["wizard_to"]
+
+
+# ── The wizard, end to end ────────────────────────────────────────────────────────────────
+# Driven in a child process for this module's reason (setup mode is decided at import), with
+# Apify stubbed: `_apify_username` is the only network call the wizard makes, and the point of
+# the test is the branch it chooses, not that requests works.
+
+_STUB_APIFY = """
+import requests, apify_catalog
+class _R:
+    def __init__(self, code, payload=None): self.status_code, self._p = code, payload
+    def json(self): return self._p
+def _fake_get(url, token, **kw):
+    if token == 'apify_api_GOOD': return _R(200, {'data': {'username': 'testuser'}})
+    if token == 'apify_api_GONE': raise app.ingest.ApifyUnavailable('connection refused')
+    e = requests.HTTPError('401'); e.response = _R(401); raise e
+app.ingest.apify_get = _fake_get
+apify_catalog.load_catalog = lambda *a, **k: apify_catalog.Catalog(
+    tasks=(apify_catalog.Task(name='linkedin-uk', id='u~linkedin-uk', act_id='x',
+                              title='LinkedIn UK'),),
+    schedules=(), fetched_at=0)
+app._apify_memo.update(catalog=None, loaded_at=0)
+app.app.config['TESTING'] = True
+client = app.app.test_client()
+"""
+
+
+def test_the_whole_wizard_writes_a_config_that_loads(tmp_path):
+    """The central claim, as a sequence rather than an argument: credentials → config STILL
+    does not load → a search → it loads → `/initial-setup` hands you to /settings.
+
+    This is the "loads ⇔ finished" equivalence the whole design rests on. Every intermediate
+    assertion matters: if step one's write made the config loadable, the wizard would end after
+    one screen with no search; if step three's did not, nothing would ever leave setup mode.
+    """
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+out['step1'] = client.post('/initial-setup', data={'api_token': 'apify_api_GOOD'}
+                           ).headers.get('Location')
+out['setup_after_1'] = app.in_setup_mode()
+out['step2'] = client.post('/initial-setup/ai',
+                           data={'api_key': 'sk-ant-api03-NOT-A-REAL-KEY-0000'}
+                           ).headers.get('Location')
+out['setup_after_2'] = app.in_setup_mode()
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE',
+    'settings': {'viability.enabled': True, 'viability.prompt': 'Fifteen years of SRE work.'},
+    'feed': {'name': 'linkedin-uk', 'label': 'LinkedIn UK', 'seed': False}})
+out['step3'] = r.status_code
+out['next'] = (r.get_json() or {}).get('next')
+out['setup_after_3'] = app.in_setup_mode()
+out['done'] = client.get('/initial-setup/done').status_code
+out['index'] = client.get('/').status_code
+out['front_door'] = client.get('/initial-setup').headers.get('Location')
+""")
+    assert out["imported"], out.get("systemexit")
+    assert out["step1"].endswith("/initial-setup/ai")
+    assert out["setup_after_1"] is True, "credentials alone must NOT make the config load"
+    assert out["step2"].endswith("/initial-setup/search")
+    assert out["setup_after_2"] is True
+    assert out["step3"] == 200 and out["next"].endswith("/initial-setup/done")
+    assert out["setup_after_3"] is False, "the search is what makes it load"
+    assert out["done"] == 200 and out["index"] == 200
+    assert out["front_door"].endswith("/settings")
+
+    # And what it wrote is a real config, not merely one that parses.
+    cfg = config.load_config(config_path)
+    assert cfg.api_token == "apify_api_GOOD" and cfg.username == "testuser"
+    assert [s.id for s in cfg.searches] == ["uk_sre"]
+    search = cfg.searches[0]
+    assert search.own["viability"]["prompt"] == "Fifteen years of SRE work."
+    assert [t["name"] for t in search.tasks] == ["linkedin-uk"]
+    # The lens banner records WHO wrote it — "from the settings page" would be a lie here, and
+    # months later the banner is the only place that fact is kept.
+    assert "first-run setup" in search.path.read_text(encoding="utf-8")
+
+
+def test_a_rejected_token_is_distinguished_from_an_unreachable_apify(tmp_path):
+    """`apify_get` retries only what a retry could fix, so the two arrive as different
+    exceptions — and collapsing them into "could not verify" would have someone re-pasting a
+    token that was fine. Neither writes anything."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+bad = client.post('/initial-setup', data={'api_token': 'apify_api_BAD'})
+out['bad'] = [bad.status_code, bad.get_data(as_text=True)]
+gone = client.post('/initial-setup', data={'api_token': 'apify_api_GONE'})
+out['gone'] = [gone.status_code, gone.get_data(as_text=True)]
+""")
+    assert out["bad"][0] == 400 and "rejected that token" in out["bad"][1]
+    assert out["gone"][0] == 400 and "Could not reach Apify" in out["gone"][1]
+    assert not config_path.exists(), "a token that was never accepted must write nothing"
+
+
+def test_resuming_step_one_cannot_destroy_the_saved_token(tmp_path):
+    """An empty box means UNCHANGED, not "delete" — the rule `settings_write.UNCHANGED` encodes
+    for every other secret, and the normal path rather than the edge case. The saved value is
+    also never rendered into the page: posting a mask back is what destroys a key, so the only
+    safe box is an empty one."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+client.post('/initial-setup', data={'api_token': 'apify_api_GOOD'})
+before = open(app._config_path).read()
+out['resume'] = client.get('/initial-setup').get_data(as_text=True)
+out['empty_post'] = client.post('/initial-setup', data={'api_token': ''}
+                                ).headers.get('Location')
+out['unchanged'] = open(app._config_path).read() == before
+# The stub ACCEPTS this one, so the only thing standing between a mask and the file is the
+# guard — without which the test would pass anyway, via the rejected-token path, while the
+# key was being destroyed. (The mutant survived exactly that way.)
+app.ingest.apify_get = lambda url, token, **kw: _R(200, {'data': {'username': 'masked'}})
+mask = client.post('/initial-setup', data={'api_token': 'apify_api' + chr(0x2022)*8 + 'GOOD'})
+out['mask'] = [mask.status_code, open(app._config_path).read() == before,
+               'masked display value' in mask.get_data(as_text=True)]
+""")
+    assert "already saved" in out["resume"] and "testuser" in out["resume"]
+    assert "apify_api_GOOD" not in out["resume"], "the token was rendered into the page"
+    assert out["empty_post"].endswith("/initial-setup/ai")
+    assert out["unchanged"] is True, "an empty box rewrote the file"
+    assert out["mask"] == [400, True, True], (
+        "a posted-back mask must be refused BY THE MASK GUARD, writing nothing")
+
+
+def test_both_credential_steps_may_be_skipped_entirely(tmp_path):
+    """Neither is required for the config to LOAD, and the app is honestly usable without
+    either — postings added by hand, nothing rated. A wizard that insisted would be a trap for
+    someone who has not opened an Apify account yet, and it would contradict this codebase's
+    standing "AI is optional and fail-soft" rule."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+out['skip1'] = client.post('/initial-setup', data={'skip': '1'}).headers.get('Location')
+out['skip2'] = client.post('/initial-setup/ai', data={'skip': '1'}).headers.get('Location')
+out['existed'] = __import__('os').path.exists(app._config_path)
+r = client.post('/initial-setup/search', json={
+    'search_id': 'only', 'name': 'Only',
+    'settings': {'viability.enabled': False}})
+out['create'] = r.status_code
+out['setup'] = app.in_setup_mode()
+""")
+    assert out["skip1"].endswith("/initial-setup/ai")
+    assert out["skip2"].endswith("/initial-setup/search")
+    assert out["existed"] is False, "skipping both steps should write nothing at all"
+    assert out["create"] == 200, out
+    assert out["setup"] is False
+    # Scoring off is a legitimate search, so no prompt is required for one.
+    cfg = config.load_config(config_path)
+    assert cfg.api_token in (None, "") and len(cfg.searches) == 1
+
+
+def test_step_three_refuses_a_search_with_no_criteria_and_leaves_nothing_behind(tmp_path):
+    """`test_create_search.py`'s guarantees, re-run through the wizard, which is what makes the
+    delegation to `_create_search` proven rather than asserted in a docstring: the `required`
+    field comes from the catalog, and a refusal writes neither file."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+client.post('/initial-setup', data={'skip': '1'})
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE',
+    'settings': {'viability.enabled': True, 'viability.prompt': ''}})
+out['status'] = r.status_code
+out['body'] = r.get_json()
+out['setup'] = app.in_setup_mode()
+""")
+    assert out["status"] == 400
+    assert out["body"]["fields"] == ["viability.prompt"]
+    assert out["setup"] is True, "a refused create must not leave setup mode"
+    assert not (tmp_path / "searches").exists(), "a refusal left a lens file behind"
+    # The skeleton may exist (step three writes it before composing, since both credential
+    # steps may have been skipped) — what must not exist is a manifest entry. Asserted on the
+    # PARSE, not on a substring: the skeleton's own comments mention `[[searches]]`.
+    declared = tomllib.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    assert not declared.get("searches")
+
+
+def test_an_unknown_task_name_is_a_confirm_not_a_refusal(tmp_path):
+    """Same gate, same reason as the settings page: a feed naming a task the account does not
+    have fetches nothing for ever with no symptom, and the listing is up to 24h old — so it
+    asks. The wizard must not have its own, softer idea of this."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+client.post('/initial-setup', data={'api_token': 'apify_api_GOOD'})
+body = {'search_id': 'uk_sre', 'name': 'UK SRE',
+        'settings': {'viability.enabled': False},
+        'feed': {'name': 'typo-task', 'label': 'Oops'}}
+r = client.post('/initial-setup/search', json=body)
+out['first'] = [r.status_code, (r.get_json() or {}).get('error')]
+body['confirm'] = {'unknown_task': True}
+r2 = client.post('/initial-setup/search', json=body)
+out['confirmed'] = r2.status_code
+""")
+    assert out["first"] == [409, "unknown_task"]
+    assert out["confirmed"] == 200
+
+
+def test_the_wizard_steps_hand_a_finished_install_back_to_settings(tmp_path):
+    """All of them but the done page, which is the one state it is ever seen in."""
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n'
+        'search_name = "One"\nsearch_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+client = app.app.test_client()
+out['steps'] = {p: client.get(p).status_code for p in
+                ('/initial-setup', '/initial-setup/ai', '/initial-setup/search')}
+out['done'] = client.get('/initial-setup/done').status_code
+""")
+    assert set(out["steps"].values()) == {302}, out["steps"]
+    assert out["done"] == 200
+
+
+def test_the_first_run_form_offers_every_field_the_catalog_calls_required(tmp_path):
+    """Walked from the catalog, not listed — `Field.required` means "a NEWLY CREATED search
+    must supply this", so a second required field must appear on this page without anyone
+    remembering it has to. The settings page's draft tab has the same drift-lock for the same
+    reason: a hand-written copy silently stops offering a new field, and the symptom is a
+    create that refuses with no box to fix it in.
+
+    The one markup assertion here, deliberately — like the handler-integrity check, it asserts
+    nothing about presentation, only that a control the server will demand reached the page.
+    """
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+out['html'] = client.get('/initial-setup/search').get_data(as_text=True)
+""")
+    required = [f.dotted for sec in settings_schema.SECTIONS
+                if sec.scope == settings_schema.LENS
+                for f in sec.fields() if f.required]
+    assert required, "the catalog marks nothing required — this test has gone vacuous"
+    for dotted in required:
+        assert f'data-setting="{dotted}"' in out["html"], f"{dotted} is not on the page"
+    # And the switch that gates them, rendered apart from what it gates.
+    assert 'data-setting="viability.enabled"' in out["html"]
+
+
+def test_every_wizard_click_handler_survives_attribute_parsing(tmp_path):
+    """`test_settings_lists.py`'s check, over the wizard's own templates.
+
+    The deliberate exception to "no markup assertions", for its reason: it asserts nothing
+    about presentation, only that a handler reaches the browser WHOLE. `onclick="fn(this,
+    {{ x | tojson }})"` is broken — `tojson` emits a literal `"`, which ends a double-quoted
+    attribute — and three such buttons shipped at once on the settings page because every
+    hand-check counted occurrences in the HTML instead of parsing it. These pages have an
+    inline handler on the control that creates the search, which is the one button on the
+    whole wizard that cannot be allowed to silently do nothing.
+    """
+    import html.parser
+
+    class _Inline(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.found: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            for name, value in attrs:
+                if name.startswith("on") and value:
+                    self.found.append(value)
+
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+out['pages'] = {p: client.get(p).get_data(as_text=True)
+                for p in ('/initial-setup', '/initial-setup/ai', '/initial-setup/search')}
+""")
+    seen = 0
+    for path, doc in out["pages"].items():
+        parser = _Inline()
+        parser.feed(doc)
+        for handler in parser.found:
+            seen += 1
+            assert handler.count("(") == handler.count(")"), f"{path}: {handler!r}"
+            assert handler.rstrip().endswith((")", ";")), f"{path}: {handler!r}"
+    assert seen, "no inline handlers rendered at all — did the pages change shape?"
+
+
+def test_a_refused_verification_writes_neither_file(tmp_path):
+    """That the route actually RUNS `verify_bootstrap`, rather than merely importing it.
+
+    Everything the wizard composes loads by construction — it is `set_keys` over a skeleton —
+    so no realistic input makes the check fail, and a mutant that replaced it with
+    `return True, ""` survived the whole suite. The check is a guard against a WRITER bug, the
+    same thing `verify_candidate` is on every other path, so it is tested the way a writer bug
+    would present: forced to refuse, and then nothing may appear on disk.
+    """
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+client.post('/initial-setup', data={'skip': '1'})
+app.verify_bootstrap = lambda *a, **k: (False, 'refused: pretend it would not load')
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE',
+    'settings': {'viability.enabled': False}})
+out['status'] = r.status_code
+out['message'] = (r.get_json() or {}).get('message', '')
+out['setup'] = app.in_setup_mode()
+""")
+    assert out["status"] == 400, out
+    assert "pretend it would not load" in out["message"]
+    assert out["setup"] is True
+    assert not (tmp_path / "searches").exists(), "the lens file was written past a refusal"
+    declared = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert not declared.get("searches"), "the manifest entry was written past a refusal"
+
+
+def test_the_done_pages_cron_line_survives_a_path_with_spaces_in_it(tmp_path):
+    """It is copy-paste text whose entire value is that it works unedited.
+
+    cron hands the line to /bin/sh, so an unquoted path containing a space runs something
+    else — and this repo really does live under a folder with spaces in it, which is how the
+    unquoted first version was caught (by reading the rendered page, not by a test). Checked by
+    actually running the quoted command through `sh -n`.
+    """
+    import re
+    import shlex
+    import subprocess as sp
+
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n'
+        'search_name = "One"\nsearch_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=True)
+""")
+    line = next((l for l in out["html"].splitlines() if "1,5,9,13,17,21" in l), "")
+    assert line, "the cron line is not on the done page any more"
+    command = re.sub(r"</?(pre|code)[^>]*>", "", line).strip()
+    command = command.replace("&amp;", "&").split("* * * ", 1)[1]
+    # The two things that matter: it parses as shell, and every path reaches ONE word.
+    assert sp.run(["/bin/sh", "-n", "-c", command], capture_output=True).returncode == 0, command
+    words = shlex.split(command)
+    assert str(_REPO / "ingest.sh") in words, words
+    assert str(_REPO / "rescore_viability.sh") in words, words

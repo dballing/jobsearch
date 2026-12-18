@@ -45,7 +45,7 @@ import os
 import re
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dataclass_replace
 from datetime import date
 from pathlib import Path
 
@@ -1783,6 +1783,52 @@ def verify_bootstrap(canonical_path, candidates: "dict[Path, str]") -> tuple[boo
     return True, ""
 
 
+_BOOTSTRAP_PROBE_ID = "bootstrapprobe"
+
+
+def bootstrap_config(path) -> AppConfig:
+    """The globals an UNCONFIGURED install resolves to, as an `AppConfig` with no searches.
+
+    The first-run wizard's third step renders the same draft-lens tab the settings page's
+    "New search" renders, through the same `_draft_search` / `_lens_resolved` / `plan_changes`
+    helpers — and every one of them takes an `AppConfig`. There isn't one yet, by definition.
+
+    This produces it by asking the REAL loader, with a synthetic `[[searches]]` entry and a
+    synthetic lens file supplied as candidates, and then dropping the search. Hand-building an
+    `AppConfig` instead is the obvious alternative and is the wrong one: `load_config` flattens
+    `[basics]`, overlays `config.toml.DEFAULT` two levels deep, resolves the pinned paths
+    against the config's own directory, and loads the aggregator list from whichever of three
+    files owns it. A second copy of that would drift, and the settings page's entire claim is
+    that the cascade it displays is the cascade the app uses.
+
+    Nothing is written and nothing is read from `searches/`: both texts are candidates, which
+    is the same mechanism `verify_candidate` already relies on to check a lens file that has
+    deliberately not been written yet.
+
+    The returned config is NOT interchangeable with a loaded one — `searches` is empty, which
+    no real config may be — so it is for rendering a draft and for nothing else. Three fields
+    are narrowed back for the same reason, because each would otherwise report the probe as
+    though the user had written it: `source_files` (the probe lens does not exist, and a watch
+    list naming it is a lie about the filesystem) and `raw_canonical`'s `searches` key, which
+    is what the settings page reads to answer "what does this FILE say?".
+    """
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        # No file yet (step one has not run). The skeleton is what the wizard is about to
+        # write anyway, so the globals resolve exactly as they will a moment from now.
+        text = new_canonical_text()
+    rel = f"searches/{_BOOTSTRAP_PROBE_ID}.toml"
+    probe = path.parent / rel
+    cfg = load_config(path, {
+        path: text + manifest_entry_text(_BOOTSTRAP_PROBE_ID, "probe", rel),
+        probe: "[viability]\n",
+    })
+    raw = {k: v for k, v in (cfg.raw_canonical or {}).items() if k != "searches"}
+    return dataclass_replace(cfg, searches=[], source_files=[path], raw_canonical=raw)
+
+
 def new_canonical_text(nl: str = "\n") -> str:
     """The commented SKELETON for a brand-new `config.toml`: a banner and a bare ``[basics]``.
 
@@ -1861,7 +1907,8 @@ def validate_new_search_id(search_id: str, existing: "set[str] | frozenset[str]"
     return None
 
 
-def new_lens_text(search_name: str, nl: str = "\n") -> str:
+def new_lens_text(search_name: str, nl: str = "\n",
+                  origin: str = "the settings page") -> str:
     """The commented SKELETON for a brand-new search: a banner and a bare ``[viability]``.
 
     The values are not here. The create route composes them on top of this with ``set_keys``
@@ -1877,12 +1924,15 @@ def new_lens_text(search_name: str, nl: str = "\n") -> str:
     to that value — `settings_write.new_lens_keys` prunes those before they reach here.
 
     The comments are the deliverable. Someone who opens this file months later needs to know
-    what belongs in it and what does not.
+    what belongs in it and what does not. ``origin`` is part of that: the same provenance rule
+    the alias writer's dated EOL comment follows — "created from the settings page" and
+    "created from first-run setup" are different facts about a file, and months later the
+    banner is the only place either is recorded.
     """
     stamp = date.today().isoformat()
     return nl.join([
         "# ─────────────────────────────────────────────────────────────────────────────",
-        f"# {search_name} — created {stamp} from the settings page.",
+        f"# {search_name} — created {stamp} from {origin}.",
         "#",
         "# Everything specific to THIS search lives here: who you are and what you want",
         "# ([viability]), which Apify feeds bring jobs in ([[tasks]]), and what the filter",
