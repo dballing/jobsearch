@@ -1750,6 +1750,86 @@ def write_config_atomically(path, text: str) -> "str | None":
     return None
 
 
+# ── First run ─────────────────────────────────────────────────────────────────────────────
+# Writing the FIRST config.toml, for an install that has none. Pure; the wizard route does the
+# reading, verifying and writing, exactly as the create-a-search route does.
+
+
+def verify_bootstrap(canonical_path, candidates: "dict[Path, str]") -> tuple[bool, str]:
+    """Would these replacement file texts LOAD? The first-run half of `verify_candidate`.
+
+    `verify_candidate` refuses outright when the current config does not load — "refused: the
+    config does not currently load" — which is every single step of the first-run wizard, by
+    construction. Its value is the comparison against a working baseline, so weakening it with
+    a flag would invite that flag being passed on the ordinary editing paths where the
+    comparison IS the point. This is the same second check with ``before`` omitted, because
+    there is nothing to protect yet: a config that does not load has no keys an edit could
+    silently mangle.
+
+    So the narrowness is the whole design. It answers one question, it is only useful while
+    there is no config, and a caller that has a working baseline should be using
+    `verify_candidate` and getting the stronger answer.
+
+    Note what this does NOT do: the first two wizard steps write a config that deliberately
+    still fails to load (credentials but no `[[searches]]` yet), so they cannot use even this
+    — they verify that the candidate re-parses as TOML and that the key round-trips. Only the
+    step that creates the first search produces a loadable config, and that one gets this.
+    """
+    canonical_path = Path(canonical_path)
+    try:
+        load_config(canonical_path, candidates)
+    except ConfigError as e:
+        return False, f"refused: that would not load — {e}"
+    return True, ""
+
+
+def new_canonical_text(nl: str = "\n") -> str:
+    """The commented SKELETON for a brand-new `config.toml`: a banner and a bare ``[basics]``.
+
+    `new_lens_text`'s shape and both of its reasons. The values are not here — the wizard
+    composes them on top with `set_keys`, the same primitive every other editor uses, which is
+    also why ``[basics]`` is the LAST line: `set_keys` inserts a key it cannot find after the
+    stanza's last assignment and, failing that, directly under the header, so what the form
+    collected lands below the banner rather than spliced into the middle of the prose
+    explaining the file. A stanza that does not exist yet (`[ai]`, when the scoring key is
+    offered) is appended at the end, which is why only this one needs to be here.
+
+    **The bare ``[basics]`` header is load-bearing and is not decoration.** With no `[basics]`
+    table, `_flatten_basics` takes its bare-top-level-key fallback and PRINTS a deprecation
+    telling you to run `ingest.py --fixbasics` — so a brand-new install would be advised, on
+    its first screen, to migrate a file it has never written. An empty file does not silence
+    it; this line does. It is `print`ed rather than raised, so nothing else would ever notice
+    it coming back, and `tests/test_setup_mode.py` asserts on exactly that.
+
+    `config.toml.example` stays the hand-editor's template and is not what this replaces: that
+    file teaches the shape, with every optional stanza commented out beside its prose. This
+    writes a working file for someone who is never going to open it.
+    """
+    stamp = date.today().isoformat()
+    return nl.join([
+        "# ─────────────────────────────────────────────────────────────────────────────",
+        f"# jobsearch — system config, created {stamp} by the first-run setup.",
+        "#",
+        "# This file is 'how the app works': your Apify credentials, the AI engine, and",
+        "# the [[searches]] list at the bottom naming each search's own file. How ONE",
+        "# search works — who you are, what you want, which feeds bring jobs in — lives",
+        "# in searches/<id>.toml instead, and the split is enforced both ways as a",
+        "# startup error.",
+        "#",
+        "# Anything NOT written below comes from config.toml.DEFAULT, which ships with",
+        "# the app and which the app READS, so this file only ever holds what you",
+        "# actually chose. Deleting a line here is how you go back to the shipped value;",
+        "# copying one in freezes you against every later improvement to it.",
+        "#",
+        "# All of it is editable from the settings page — you should not need to come",
+        "# back here. For the full reference see docs/configuration.md, and for a",
+        "# hand-written example with every stanza explained, config.toml.example.",
+        "# ─────────────────────────────────────────────────────────────────────────────",
+        "",
+        "[basics]",
+    ]) + nl
+
+
 # ── Creating a search ─────────────────────────────────────────────────────────────────────
 # Two files, and the ORDER they are written in is the same rule `split_lenses` follows: the
 # lens file first, the manifest entry second. An orphan lens file is harmless — nothing reads
