@@ -3057,7 +3057,7 @@ def settings_alias():
         # forever, and it is what a mis-click on a prefilled form produces.
         return jsonify(error="invalid", message=(
             "Those two names are already the same as far as the app is concerned.")), 400
-    added, err = add_company_alias(variant, canonical)
+    added, err = add_company_alias(variant, canonical, origin="the settings page")
     if err:
         return jsonify(error="refused", message=err), 409
     return jsonify(ok=True, changed=int(added), message=(
@@ -3753,9 +3753,15 @@ _ALIAS_LINE_RE = re.compile(
 )
 
 
-def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
+def add_company_alias(variant: str, canonical: str, *,
+                      origin: str = "the jobs list") -> tuple[bool, str | None]:
     """Add `variant = canonical` to [company_aliases] in config.toml with an EOL
-    "# Added YYYY-MM-DD via web app." comment, so future ingests normalize the variant.
+    "# Added YYYY-MM-DD via <origin>." comment, so future ingests normalize the variant.
+
+    `origin` names WHICH route wrote the line, and it is worth a parameter rather than a
+    constant because the two routes mean different things months later: a correction from the
+    jobs list was made about one posting you were looking at, while one typed on the settings
+    page was a deliberate edit of the list itself. The comment is the only record of that.
 
     The formatting, the guards and the atomic write live in `_rewrite_alias_block`, shared
     with `remove_company_alias`. What belongs HERE is the one thing adding has to decide that
@@ -3783,7 +3789,7 @@ def add_company_alias(variant: str, canonical: str) -> tuple[bool, str | None]:
             return False, (f"'{variant}' already maps to '{val}' in config.toml; "
                            "edit it there to change the target.")
 
-    new_comment = f"# Added {datetime.now().strftime('%Y-%m-%d')} via web app."
+    new_comment = f"# Added {datetime.now().strftime('%Y-%m-%d')} via {origin}."
     new_row = (toml_basic_string(variant), toml_basic_string(canonical), new_comment)
     return _rewrite_alias_block(
         original, lambda rows: rows + [new_row],

@@ -6,6 +6,7 @@ own data rather than a fixed vocabulary, there is no form control to dirty-track
 row is its own decision. What they share with the save is the stance — a refusal writes
 nothing, and the tests assert the bytes rather than the status code.
 """
+import html.parser
 import pathlib
 import tomllib
 
@@ -360,3 +361,68 @@ def test_a_board_edit_keeps_a_backup(listed, client):
     _canonical, boards = listed
     _post(client, "/settings/aggregators", action="add", name="JobVortex")
     assert (boards.parent / "aggregators.toml.backup").read_text() == _BOARDS
+
+
+# ── The buttons themselves ───────────────────────────────────────────────────────────────
+# CLAUDE.md keeps markup out of the tests, and this is the exception that proves the rule:
+# it asserts nothing about presentation, only that a click handler reaches the browser as a
+# whole call. `onclick="fn(this, {{ x | tojson }})"` does not — `tojson` emits a literal `"`,
+# which ENDS a double-quoted attribute, so the browser received `fn(this,` and the button
+# silently did nothing. Three of them shipped that way (Remove on a correction, Remove on a
+# board, and Move on a pinned path); every hand-check had counted occurrences in the HTML
+# rather than parsing it, which is exactly what a real parser does differently.
+
+class _Handlers(html.parser.HTMLParser):
+    """Every `onclick` on the page, as the browser's own tokenizer sees it."""
+
+    def __init__(self):
+        super().__init__()
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if oc := dict(attrs).get("onclick"):
+            self.found.append(oc)
+
+
+def _handlers(client) -> list[str]:
+    p = _Handlers()
+    p.feed(client.get("/settings").get_data(as_text=True))
+    return p.found
+
+
+def test_every_click_handler_survives_attribute_parsing(listed, client):
+    handlers = _handlers(client)
+    assert handlers, "no onclick handlers rendered — the page or the fixture changed"
+    truncated = [h for h in handlers
+                 if h.count("(") != h.count(")") or not h.rstrip().endswith(")")]
+    assert truncated == []
+
+
+def test_the_collection_buttons_carry_their_target_in_data_attributes(listed, client):
+    """The positive half: a handler that takes no interpolated argument cannot be truncated
+    by one, so the values have to arrive some other way — and they must arrive INTACT, which
+    is the part a quote or an ampersand in an employer name would break."""
+    # Added through the real writer rather than baked into the fixture, so the characters
+    # that break attribute interpolation — `&`, which Jinja escapes, and `"`, which ends the
+    # attribute — are carried the whole way: file -> loader -> template -> parser.
+    assert _post(client, "/settings/alias", action="add",
+                 variant='Prime Video & "MGM" Studios', canonical="Amazon")[0] == 200
+    doc = client.get("/settings").get_data(as_text=True)
+
+    class _Buttons(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.rows: list[dict] = []
+
+        def handle_starttag(self, tag, attrs):
+            d = dict(attrs)
+            if "removeAlias" in (d.get("onclick") or ""):
+                self.rows.append(d)
+
+    p = _Buttons()
+    p.feed(doc)
+    assert p.rows, "no Remove buttons rendered"
+    for d in p.rows:
+        assert d["onclick"] == "removeAlias(this)"
+        assert d["data-variant"] and d["data-canonical"]
+    assert 'Prime Video & "MGM" Studios' in [d["data-variant"] for d in p.rows]

@@ -158,8 +158,14 @@
        answer. The box stays disabled so a stray keystroke can't join the save; the Move
        button opens the dialog that asks. #}
     <div class="mt-1">
+      {# The value travels in data-* attributes rather than inside the onclick string. A
+         double-quoted attribute ENDS at `tojson`'s first `"`, which silently truncated the
+         handler to `relocatePinned(this,` and made the button a no-op — the same defect hit
+         Remove on a correction and on a board. Ordinary autoescaping gets an attribute value
+         right either way, so nothing here depends on remembering which quote to use. #}
       <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size:.8em"
-              type="button" onclick="relocatePinned(this, {{ f.dotted | tojson }}, {{ f.label | tojson }})">
+              type="button" data-field="{{ f.dotted }}" data-field-label="{{ f.label }}"
+              onclick="relocatePinned(this)">
         Move {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }}…
       </button>
       <div class="text-muted" style="font-size:.75em">
@@ -394,7 +400,8 @@
               <td class="small fw-semibold">{{ canonical_name }}</td>
               <td class="text-end" style="width:1%">
                 <button class="btn btn-sm btn-outline-danger py-0" type="button"
-                        onclick="removeAlias(this, {{ variant | tojson }}, {{ canonical_name | tojson }})"
+                        data-variant="{{ variant }}" data-canonical="{{ canonical_name }}"
+                        onclick="removeAlias(this)"
                         title="Remove this correction">Remove</button>
               </td>
             </tr>
@@ -526,7 +533,8 @@
             {% endif %}
             {% if aggregators_forked %}
             <button class="btn btn-sm btn-outline-danger py-0 ms-auto" type="button"
-                    onclick="removeBoard(this, {{ a.name | tojson }}, {{ (a.extracts | length) }})"
+                    data-board="{{ a.name }}" data-patterns="{{ a.extracts | length }}"
+                    onclick="removeBoard(this)"
                     title="Remove this board from your list">Remove</button>
             {% endif %}
           </div>
@@ -960,7 +968,22 @@ async function postJSON(url, body) {
 // something the page can guess.
 function reloadSoon() { leavingDeliberately = true; setTimeout(() => location.reload(), 700); }
 
+// Every action below writes immediately and then reloads — and the reload sets
+// `leavingDeliberately`, which is precisely what suppresses the unsaved-changes prompt. So
+// adding a correction with field edits still pending would throw those edits away without a
+// word. Refuse instead of racing them: the two can't be combined into one save anyway,
+// because the per-tab save replaces the whole file and these writers re-emit one block of it.
+function blockedByUnsaved(btn, statusSel) {
+  const scope = scopeOf(btn);
+  if (!scope || !controlsIn(scope).some(isDirty)) return false;
+  showNote(statusSel, btn.closest('.card-body'),
+           'Save or discard your other changes on this tab first — this writes to the same '
+           + 'file straight away and would discard them.', false);
+  return true;
+}
+
 async function addAlias(btn) {
+  if (blockedByUnsaved(btn, '[data-alias-status]')) return;
   const card = btn.closest('.card-body');
   const variant = card.querySelector('[data-alias-variant]').value.trim();
   const canonical = card.querySelector('[data-alias-canonical]').value.trim();
@@ -980,7 +1003,9 @@ async function addAlias(btn) {
   }
 }
 
-async function removeAlias(btn, variant, canonical) {
+async function removeAlias(btn) {
+  if (blockedByUnsaved(btn, '[data-alias-status]')) return;
+  const {variant, canonical} = btn.dataset;
   // Says what survives, because that is the part that surprises people: the jobs keep the
   // corrected name, only new arrivals change.
   if (!confirm(`Stop correcting "${variant}" to "${canonical}"?\n\n`
@@ -999,6 +1024,7 @@ async function removeAlias(btn, variant, canonical) {
 }
 
 async function forkBoards(btn) {
+  if (blockedByUnsaved(btn, '[data-board-status]')) return;
   if (!confirm('Take your own copy of the job-board list?\n\n'
              + 'After this, yours IS the whole list: boards added to the app upstream will '
              + 'no longer reach you, and you would merge them in by hand. Deleting '
@@ -1016,6 +1042,7 @@ async function forkBoards(btn) {
 }
 
 async function addBoard(btn) {
+  if (blockedByUnsaved(btn, '[data-board-status]')) return;
   const card = btn.closest('.card-body');
   const input = card.querySelector('[data-board-name]');
   const name = input.value.trim();
@@ -1031,7 +1058,10 @@ async function addBoard(btn) {
   }
 }
 
-async function removeBoard(btn, name, patterns) {
+async function removeBoard(btn) {
+  if (blockedByUnsaved(btn, '[data-board-status]')) return;
+  const name = btn.dataset.board;
+  const patterns = parseInt(btn.dataset.patterns, 10) || 0;
   // The pattern count is the difference between discarding a name and discarding work: a
   // board with extraction rules can't be put back from this page.
   const lost = patterns
@@ -1061,7 +1091,15 @@ async function removeBoard(btn, name, patterns) {
 // silently serves an empty database, and both look fine until you go looking for something.
 // The counts in the question come from the server (GET /settings/relocate), not from
 // anything this page worked out, so the dialog can't quote a number the move disagrees with.
-async function relocatePinned(btn, field, label) {
+async function relocatePinned(btn) {
+  // Same hazard as the collection editors, reported through `alert` because this control sits
+  // in a field row and has no status line of its own.
+  if (scopeOf(btn) && controlsIn(scopeOf(btn)).some(isDirty)) {
+    alert('Save or discard your other changes on this tab first — moving data rewrites the '
+        + 'same file straight away and would discard them.');
+    return;
+  }
+  const field = btn.dataset.field, label = btn.dataset.fieldLabel;
   const to = prompt(`Move ${label} to which path?\n\n`
                   + `Give the full path. Nothing happens until you confirm the next step.`);
   if (!to || !to.trim()) return;

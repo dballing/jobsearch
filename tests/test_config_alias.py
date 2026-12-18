@@ -27,9 +27,20 @@ def test_add_new_alias(config_file):
     added, err = app.add_company_alias("X, LLC", "Xenon")
     assert (added, err) == (True, None)
     assert _aliases(p)["X, LLC"] == "Xenon"
-    # EOL comment present and dated
+    # EOL comment present and dated, naming the route it came from
     line = next(l for l in p.read_text().splitlines() if l.startswith('"X, LLC"'))
-    assert re.search(r'#\s*Added \d{4}-\d{2}-\d{2} via web app\.$', line)
+    assert re.search(r'#\s*Added \d{4}-\d{2}-\d{2} via the jobs list\.$', line)
+
+
+def test_the_comment_names_which_route_wrote_the_line(config_file):
+    """Both routes share this writer, and months later the comment is the only thing that
+    says which one it was — a correction made about one posting you were looking at reads
+    differently from a deliberate edit of the list itself. The default is the jobs list
+    because that is the caller that predates the settings page."""
+    p = config_file(BASE)
+    app.add_company_alias("X, LLC", "Xenon", origin="the settings page")
+    line = next(l for l in p.read_text().splitlines() if l.startswith('"X, LLC"'))
+    assert re.search(r'#\s*Added \d{4}-\d{2}-\d{2} via the settings page\.$', line)
 
 
 def test_idempotent_same_target(config_file):

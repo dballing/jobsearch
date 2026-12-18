@@ -357,6 +357,26 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     they'd say it, not the way this particular file spelled it), the replace path reuses the
     file's own spelling, and inserts go through `render_toml_key`. `[labels]` depends on this
     too.
+  * **A row's target travels in `data-*`, NEVER inside the `onclick` string**, and this is the
+    one place markup is worth a test. `onclick="fn(this, {{ x | tojson }})"` is broken:
+    `tojson` emits a literal `"`, which ENDS a double-quoted attribute, so the browser gets
+    `fn(this,` — a syntax error — and the button silently does nothing. Three shipped that way
+    at once (Remove on a correction, Remove on a board, Move on a pinned path) and every
+    hand-check missed them, because counting `removeAlias` in the rendered HTML finds a
+    truncated handler just as happily as a whole one. `jobs.html` gets away with the same
+    pattern only because its attributes are single-quoted and `tojson` escapes `'`; don't rely
+    on remembering which quote you used. `test_every_click_handler_survives_attribute_parsing`
+    parses the page with `html.parser` and fails on any unbalanced `onclick` — the deliberate
+    exception to "no markup assertions", since it asserts nothing about presentation, only
+    that a handler reaches the browser whole.
+  * **A collection row writes IMMEDIATELY and then reloads, so it must refuse while the tab
+    has unsaved field edits.** The reload sets `leavingDeliberately`, which is exactly what
+    suppresses the unsaved-changes prompt — so without the guard, adding one correction
+    discards a half-edited prompt without a word. They cannot be merged into one save either:
+    the per-tab save replaces the whole file and these writers re-emit one block of it.
+  * **The dated EOL comment names WHICH route wrote the line** (`add_company_alias(origin=)`:
+    `via the jobs list` vs `via the settings page`). Months later it is the only thing
+    distinguishing a correction made about one posting from a deliberate edit of the list.
 - **Applying an extraction is one transaction doing three things, and splitting it breaks one
   of them.** `app.apply_extracted` (`POST /job/<id>/extract/apply`) writes each ticked field
   via `APPLICABLE_FIELDS` (→ `apply_company_actual` / `apply_title_actual`, the same helpers

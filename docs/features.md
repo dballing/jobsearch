@@ -96,7 +96,7 @@ When a job is posted by a third party (e.g. a job board or recruiting firm) rath
 - Viability scoring sends the real employer to the AI, keeping the "posted via *Posting Agent*" note **only when the posting agent might be a recruiter/staffing firm** — for a recognized job board or aggregator (Ladders, LinkedIn, Indeed, …) the "via" is pure distribution, so it's dropped and the scorer sees just the employer. The scorer is also told to judge whether a role is a third-party contract/staffing arrangement **only from that note or explicit contract terms**, treating generic "our client" / vertical body-text boilerplate as neutral. Together these stop the model from mistaking an aggregator repost (e.g. a Netflix role relisted via Ladders) for a contract role.
 - The override is cleared by deleting the field contents and saving. The original ingested name is always preserved.
 
-**Canonical rename (change the underlying name).** The same editor has a checkbox, **"Change the underlying company name everywhere (adds a permanent alias)"** — off by default. With it checked, Save doesn't set a per-job "(via …)" override; instead it treats the typed value as the employer's real name and, in one step: (1) rewrites the scraped `company` on **every** job with that name, flagging each for rescoring and logging a `company_renamed` history event; and (2) appends the mapping to `[company_aliases]` in `config.toml` (with an `# Added YYYY-MM-DD via web app.` comment) so future ingests normalize it too — that alias is what keeps the rewrite from reverting on the next re-scrape. The feed's original spelling is still preserved in each job's `raw`. Use this for a genuine variant spelling ("X, LLC" → "X"); use the plain override for a third-party "posted via" correction.
+**Canonical rename (change the underlying name).** The same editor has a checkbox, **"Change the underlying company name everywhere (adds a permanent alias)"** — off by default. With it checked, Save doesn't set a per-job "(via …)" override; instead it treats the typed value as the employer's real name and, in one step: (1) rewrites the scraped `company` on **every** job with that name, flagging each for rescoring and logging a `company_renamed` history event; and (2) appends the mapping to `[company_aliases]` in `config.toml` (with an `# Added YYYY-MM-DD via the jobs list.` comment) so future ingests normalize it too — that alias is what keeps the rewrite from reverting on the next re-scrape. The feed's original spelling is still preserved in each job's `raw`. Use this for a genuine variant spelling ("X, LLC" → "X"); use the plain override for a third-party "posted via" correction.
 
 ### Job title override
 
@@ -385,7 +385,12 @@ What it covers:
   feed's own spelling again — the page says that next to the button rather than leaving it to
   be discovered. Re-pointing a spelling that already maps somewhere else is refused rather than
   silently overwritten (it would regroup jobs under a different company); remove it and add it
-  again, which is now something you can do from here.
+  again, which is now something you can do from here. Each entry the app writes carries a
+  dated comment naming where it came from (`# Added 2026-12-18 via the settings page.`
+  versus `… via the jobs list.`), which months later is the only record of whether it was
+  a decision about the list or about one posting. Unlike the fields above it, a row here
+  is written the moment you click — so if the tab has unsaved field changes, the button
+  says to save or discard those first rather than reloading the page out from under them.
 - **Tidying up job descriptions** — the on/off switch for AI reformatting, with its model,
   effort and per-feature key folded away beneath it. Whether postings get cleaned up is an
   ordinary choice; which model does it isn't.
