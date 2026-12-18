@@ -511,11 +511,10 @@ def scoring_model_advice(config: dict) -> "str | None":
     Silent when the model is unpriced: the unpriced-model gate already refuses that config
     loudly elsewhere, and a second complaint about the same line would just be noise.
     """
-    model = resolve_ai_settings(config, "viability")[1]
-    floor = pricing_for(RECOMMENDED_SCORING_FLOOR)
-    here = pricing_for(model)
-    if not floor or not here or here["output"] >= floor["output"]:
+    below = _below_scoring_floor(config)
+    if below is None:
         return None
+    model = below[0]
     inherited = not (config.get("viability") or {}).get("model")
     where = (" It is inherited from [ai].model, which is tuned for high-volume description "
              "tidying; setting it here overrides scoring only.") if inherited else ""
@@ -523,6 +522,62 @@ def scoring_model_advice(config: dict) -> "str | None":
             f"{base_model_id(RECOMMENDED_SCORING_FLOOR)} in this field — rating a job against "
             f"your background is a judgement call, and it is the one AI call where model "
             f"capability visibly changes the answer.{where}")
+
+
+def _below_scoring_floor(config: dict) -> "tuple[str, dict, dict] | None":
+    """``(model, its rates, the floor's rates)`` when scoring would run below the recommended
+    floor, else None. The ONE condition behind both the advice and the first-run offer, so the
+    wizard cannot offer a step-up the settings page would then call unnecessary (or stay quiet
+    where the settings page would then complain).
+
+    Compared by OUTPUT price, not by model name, so a new release lands on the right side of
+    the floor without anyone maintaining a list. Silent when either model is unpriced, for
+    `scoring_model_advice`'s reason.
+    """
+    model = resolve_ai_settings(config, "viability")[1]
+    floor = pricing_for(RECOMMENDED_SCORING_FLOOR)
+    here = pricing_for(model)
+    if not floor or not here or here["output"] >= floor["output"]:
+        return None
+    return model, here, floor
+
+
+def scoring_model_offer(config: dict) -> "dict | None":
+    """What the first-run wizard offers in place of `scoring_model_advice`, or None.
+
+    Advice is the right shape on the settings page, where a search already exists and the
+    choice has (perhaps) already been made. At creation the choice has NOT been made yet, so
+    the same opinion is better delivered as the option itself: a box beside the scoring switch
+    that writes ``[viability].model`` into the new search's OWN file. That is not the shipped
+    default `test_the_scoring_model_is_not_a_shipped_default` forbids — it is a value the user
+    chose, on a page that shows its price, written where it overrides scoring only and leaves
+    the ``[ai].model`` cascade intact for everything else.
+
+    The prices are REAL rates from the pricing table and the ratio is computed from them, never
+    a per-job estimate: with no database there is no measured cost per job, and a guessed one
+    on the page where someone decides what to spend reads exactly like a measured one (the
+    reason `spend.viability_cost_per_job` returns None rather than guess).
+    """
+    below = _below_scoring_floor(config)
+    if below is None:
+        return None
+    model, here, floor = below
+    # `pricing_for` answers in USD per TOKEN (what the ledger multiplies by); the page quotes
+    # USD per MILLION, as Anthropic's pricing page and model_pricing.json both do. Formatting
+    # the per-token figure directly rendered "$0.00 / $0.00" — a price of nothing, on the one
+    # line meant to say this choice costs more. Rounded to the cent-of-a-cent the table holds,
+    # so float residue (2e-06 * 1e6 = 1.9999999999999998) cannot leak onto the page.
+    per_m = lambda rates: (round(rates["input"] * 1_000_000, 4),
+                           round(rates["output"] * 1_000_000, 4))
+    return {
+        "model": base_model_id(RECOMMENDED_SCORING_FLOOR),
+        "model_rates": per_m(floor),     # USD per million tokens (in, out)
+        "current": base_model_id(model),
+        "current_rates": per_m(here),    # USD per million tokens (in, out)
+        # Output is the comparison the floor itself uses; rounded because "20x" is the claim
+        # and "20.000000000000004x" is noise.
+        "ratio": round(floor["output"] / here["output"], 1) if here["output"] else None,
+    }
 
 
 def resolve_geo_model(config: dict, geo_uses_description: bool) -> str:

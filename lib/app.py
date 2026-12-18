@@ -1377,6 +1377,11 @@ def initial_setup_search_form():
     return render_template(
         "setup_search.html", step=3,
         gate=by_path.get(gate), gate_path=gate,
+        # The recommended scoring model, as a ticked box rather than a field: see
+        # `ai_config.scoring_model_offer`. Resolved through the DRAFT's config so it inherits
+        # `[ai].model` exactly as the search will — a config that already names a capable
+        # model gets no offer at all.
+        offer=ai_config.scoring_model_offer(draft.config or {}),
         fields=[r for r in resolved if r.field.required],
         tasks=list(catalog.task_names) if catalog else [],
         catalog_known=catalog is not None,

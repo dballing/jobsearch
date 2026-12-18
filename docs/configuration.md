@@ -40,7 +40,11 @@ serve. The steps are:
    without one, postings arrive unrated and everything else works. Not checked here — a wrong
    key shows up the first time something uses it, and AI is fail-soft throughout.
 3. **Your first search** — an id, a name, your criteria, and optionally one Apify task to read.
-   This is the step that produces a config the app can load.
+   This is the step that produces a config the app can load. With scoring on, it also offers
+   the recommended scoring model (ticked, with its price beside the default's). Leaving it
+   ticked writes `[viability].model` into that search's own file, so it changes scoring only.
+   Unticking it leaves the search to inherit `[ai].model`. The offer is not shown if the
+   inherited model is already at or above the recommendation.
 4. **What happens next** — the commands that actually fetch and rate postings, and the cron line
    that runs them for you.
 

@@ -411,3 +411,44 @@ def test_the_scoring_floor_actually_separates_the_tiers():
             assert rates["output"] < floor, f"{model} is no longer below the scoring floor"
         elif model.startswith(("claude-sonnet", "claude-opus")):
             assert rates["output"] >= floor, f"{model} fell below the scoring floor"
+
+
+# ── scoring_model_offer ───────────────────────────────────────────────────────
+# The first-run wizard's version of the same opinion: at creation the choice has not been made
+# yet, so it is offered as a ticked box (writing [viability].model into the new search's own
+# file) rather than advised about afterwards.
+
+def test_the_offer_names_the_floor_and_prices_it_against_what_scoring_would_inherit():
+    offer = ai_config.scoring_model_offer(_cfg())
+    floor = ai_config.pricing_for(ai_config.RECOMMENDED_SCORING_FLOOR)
+    here = ai_config.pricing_for("claude-haiku-5-5")
+    assert offer["model"] == ai_config.base_model_id(ai_config.RECOMMENDED_SCORING_FLOOR)
+    assert offer["current"] == "claude-haiku-5-5"
+    # Per MILLION tokens, as the page says — `pricing_for` is per TOKEN, and formatting that
+    # directly rendered "$0.00 / $0.00" on a live install. Pinned against the per-token rates
+    # (not a literal, which a reprice would break) plus a floor no per-token figure can reach.
+    assert offer["model_rates"] == pytest.approx((floor["input"] * 1e6, floor["output"] * 1e6))
+    assert offer["current_rates"] == pytest.approx((here["input"] * 1e6, here["output"] * 1e6))
+    assert all(f"{r:.2f}" != "0.00" for r in offer["model_rates"]), \
+        "the recommended model's price would render as $0.00"
+    # Computed from the table, never asserted as a literal: a reprice must move the figure the
+    # page shows, not leave a stale "20x" in it.
+    assert offer["ratio"] == round(floor["output"] / here["output"], 1)
+
+
+def test_the_offer_and_the_advice_never_disagree():
+    """One condition behind both, so the wizard cannot offer a step-up the settings page would
+    then call unnecessary, nor stay quiet where the settings page would then complain."""
+    cases = [_cfg(), _cfg(v_model="claude-haiku-5-5"), _cfg(v_model="claude-sonnet-5-5"),
+             _cfg(ai_model="claude-opus-5-5"), _cfg(v_model="no-such-model-9"),
+             _cfg(v_model="claude-haiku-5-5-20260101")]
+    for cfg in cases:
+        assert (ai_config.scoring_model_offer(cfg) is None) == \
+               (ai_config.scoring_model_advice(cfg) is None), cfg
+
+
+def test_no_offer_when_the_inherited_model_is_already_capable():
+    """Someone whose [ai].model is already strong has answered this; offering them a
+    DOWNGRADE labelled 'recommended' would be worse than silence."""
+    assert ai_config.scoring_model_offer(_cfg(ai_model="claude-opus-5-5")) is None
+    assert ai_config.scoring_model_offer(_cfg(ai_model="claude-sonnet-5-5")) is None

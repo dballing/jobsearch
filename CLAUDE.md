@@ -369,7 +369,13 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   delivered as ADVICE instead — `ai_config.scoring_model_advice`, rendered on the field via
   `Resolved.advice` — which is a third axis, distinct from both the badges (set/default/
   inherited) and `inert` ("configured but does nothing"): the value is running and simply less
-  good than it could be. The floor is compared by PRICE against `RECOMMENDED_SCORING_FLOOR`
+  good than it could be. At CREATION the same opinion is delivered as the choice itself: the
+  first-run wizard's step three shows a ticked "Score with <floor> (recommended)" box
+  (`ai_config.scoring_model_offer`, sharing `_below_scoring_floor` with the advice so the two
+  can never disagree) that writes `[viability].model` into the NEW search's own file — a value
+  the user chose, beside its price, never `[ai].model` (that would bill description tidying at
+  the scoring rate). Its rates are converted to per-MILLION: `pricing_for` answers per TOKEN,
+  and formatting that directly shipped "$0.00 / $0.00" once. The floor is compared by PRICE against `RECOMMENDED_SCORING_FLOOR`
   rather than against a list of acceptable model names, so a new release lands on the right
   side of it unmaintained; `test_the_scoring_floor_actually_separates_the_tiers` pins the
   Haiku/Sonnet gap the constant encodes, because a reprice could otherwise invert the advice

@@ -560,6 +560,62 @@ out['db'] = app.DB_PATH
     assert config.load_config(config_path).db_path == out["db"], "writing it down moved it"
 
 
+_CAPTURE_STEP3 = """
+_seen = {}
+_orig_render = app.render_template
+app.render_template = lambda name, **kw: (_seen.update({name: kw}), _orig_render(name, **kw))[1]
+client.get('/initial-setup/search')
+_offer = _seen['setup_search.html']['offer']
+out['offer'] = _offer and _offer['model']
+"""
+
+
+def test_step_three_offers_the_recommended_scoring_model_and_writes_it_to_the_search(tmp_path):
+    """The offer appears on a fresh install (whose [ai].model is the shipped Haiku), and the
+    model it names lands in the NEW SEARCH'S file — overriding scoring only — while `[ai].model`
+    is left alone, so description tidying keeps inheriting the cheap model. Writing it to
+    `[ai]` instead would quietly bill every tidied posting at the scoring rate."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + _CAPTURE_STEP3 + """
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE',
+    'settings': {'viability.enabled': True, 'viability.prompt': 'Fifteen years of SRE.',
+                 'viability.model': _offer['model']}})
+out['create'] = r.status_code
+""")
+    assert out["create"] == 200, out
+    assert out["offer"] == "claude-sonnet-5-5"
+    cfg = config.load_config(config_path)
+    search = cfg.searches[0]
+    assert search.own["viability"]["model"] == "claude-sonnet-5-5"
+    assert "model" not in (cfg.raw_canonical.get("ai") or {}), "the step-up leaked into [ai]"
+
+
+def test_unticking_the_offer_leaves_the_search_inheriting(tmp_path):
+    """Unticked sends nothing, so the search follows [ai].model rather than pinning today's
+    value of it — the cascade the recommendation was deliberately kept out of the shipped
+    defaults to protect."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+r = client.post('/initial-setup/search', json={
+    'search_id': 'uk_sre', 'name': 'UK SRE',
+    'settings': {'viability.enabled': True, 'viability.prompt': 'Fifteen years of SRE.'}})
+out['create'] = r.status_code
+""")
+    assert out["create"] == 200, out
+    assert "model" not in config.load_config(config_path).searches[0].own["viability"]
+
+
+def test_no_offer_when_the_config_already_names_a_capable_model(tmp_path):
+    """A config that predates the wizard may already set [ai].model to something strong; the
+    page must not then offer a 'recommended' model that is a step DOWN."""
+    config_path = _fresh_install(tmp_path)
+    config_path.write_text('[basics]\n\n[ai]\nmodel = "claude-opus-5-5"\n', encoding="utf-8")
+    out = _probe(config_path, _STUB_APIFY + _CAPTURE_STEP3)
+    assert out["imported"], out.get("systemexit")
+    assert out["offer"] is None
+
+
 def test_step_three_refuses_a_search_with_no_criteria_and_leaves_nothing_behind(tmp_path):
     """`test_create_search.py`'s guarantees, re-run through the wizard, which is what makes the
     delegation to `_create_search` proven rather than asserted in a docstring: the `required`

@@ -45,6 +45,27 @@
 {% endif %}
 
 <div id="gated" class="{{ '' if (not gate or gate.raw) else 'd-none' }}">
+  {#- The recommended step-up, offered as the choice itself rather than as advice after the
+      fact (`ai_config.scoring_model_offer`). Ticked, because it is the suggestion; priced in
+      the same breath, because it is the one choice on this page that multiplies what every
+      posting costs. Rendered only when scoring would otherwise run below the floor. -#}
+  {% if offer %}
+  <div class="form-check mt-3">
+    <input class="form-check-input" type="checkbox" id="model-offer" checked
+           data-model-offer="{{ offer.model }}">
+    <label class="form-check-label fw-semibold" for="model-offer">
+      Score with {{ offer.model }} <span class="badge text-bg-success">recommended</span>
+    </label>
+    <div class="text-muted small">
+      Rating a job against your background is a judgement call, and it is the one AI call
+      where the model visibly changes the answer. {{ offer.model }} costs
+      ${{ '%.2f' % offer.model_rates[0] }} / ${{ '%.2f' % offer.model_rates[1] }} per million
+      tokens in / out{% if offer.ratio %}, {{ '%g' % offer.ratio }}× the rate of the default{% endif %}.
+      Untick it and scoring uses {{ offer.current }}. This affects scoring only, and you can
+      change it on the search's settings tab at any time.
+    </div>
+  </div>
+  {% endif %}
   {% for r in fields %}
   <div class="mt-4">
     <label class="form-label fw-semibold" for="f-{{ loop.index }}">{{ r.field.label }}</label>
@@ -148,6 +169,15 @@ function settingsPayload() {
     // being gathered here.
     out[el.dataset.setting] = controlValue(el);
   });
+  // The recommended model is written only when it can matter: ticked AND scoring on. With
+  // scoring off it would be a setting that does nothing, which `inert` would then flag on the
+  // very first settings page this install sees. Unticked sends nothing at all, so the search
+  // inherits [ai].model rather than pinning today's value of it.
+  const offer = document.querySelector('[data-model-offer]');
+  const gate = document.getElementById('gate');
+  if (offer && offer.checked && (!gate || gate.checked)) {
+    out['viability.model'] = offer.dataset.modelOffer;
+  }
   return out;
 }
 
