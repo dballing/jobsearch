@@ -45,35 +45,27 @@ comp band from an unrelated dollar amount (revenue, budget, "$1M in savings"), a
 `$67,000-70,000` / `$67K–$70K` / "up to $70,000" forms. Well-tested against those cases before
 trusting it. Revisit once there's evidence it's a pattern, not a one-off.
 
-## Deterministic named-employer viability overrides (pattern-matched, not AI)
+## Mostly done: deterministic named-employer overrides — only the forced-HIGH half is left
 
-Add a config option that forces a viability outcome for specific named employers by
-pattern-matching the (effective) employer name, bypassing the AI scorer entirely. Motivation:
-a hard "I will not work for Google" is a deterministic rule, but leaving it to the model is
-unreliable — the scorer stochastically over-generalized it (dinging Microsoft as "Google-adjacent
-big tech") and once mislabeled Microsoft as the excluded company. The exact-employer boilerplate
-guardrail (viability.py, v13) mostly contains that, but the model still occasionally slips and
-narrates the exclusion.
+The motivating case shipped as `[viability].reject_companies`: a named employer forces
+`low`/`autoskipped` through `viability.reject_verdict` with **no AI call**, from one decision
+point shared by the batch loop and the single-job rescore button. That answers the whole reason
+the item existed — a hard "I will not work for Google" is a deterministic rule, and leaving it
+to the model was unreliable (the scorer over-generalized it onto Microsoft as "Google-adjacent
+big tech", and once mislabeled Microsoft as the excluded company). The matched entry, not the
+job's host, goes in the stored reason, so the UI says why.
 
-Design sketch: e.g. `[viability] employer_overrides` mapping a name pattern → forced rating
-(likely just `low`, maybe with a canned reason), matched case-insensitively against
-`company_actual`/`company` (reuse the `_normalize_org`/company-key normalization). Applied
-before/around `score_job` (like the manual geo overrides), so a matched employer never hits the
-AI. Decide: exact vs substring vs glob; whether to also support a forced-high "always consider";
-and whether these fold into prompt_hash / the rescore-on-change machinery (below). Should also
-show in the UI/history why a job was force-rated. Discussed: 2026-08-17.
+Two of the item's open questions are settled rather than pending. Matching is `normalize_org`,
+not glob — one normalization shared with `is_job_board` and with SQL via
+`register_sql_helpers`, so the two cannot drift. And the lists are deliberately **out of**
+`scoring_hash_for_config`: hashing either would mark the whole database stale to add one name,
+and a test pins that (same rule as the aggregator list).
 
-## Make scorer `effort` a config option, tied into rescore-on-change
-
-The scorer's thinking effort is currently hard-coded (`effort=medium` for adaptive-thinking
-models in `viability.score_job`; disabled for Haiku). Make it configurable — e.g.
-`[viability] effort = "medium"` — and, crucially, wire it into the same "if it changes, existing
-scores are stale and get re-run" mechanism we use for the prompt, `location_prompt`, and
-`location_use_description`. Today effort is like model choice: NOT a `prompt_hash` input (the
-model never is), so a change wouldn't invalidate scores. Decide how it should tie in: either fold
-`effort` into `prompt_hash` (so editing it marks every score stale, like the candidate prompt),
-or treat it like the `_SCORING_INPUT_VERSION` re-bump discipline. Either way the intent is: change
-the effort setting → next rescore re-runs everything under it. Discussed: 2026-08-17.
+What is genuinely left is the opposite direction: a forced-**high** "always consider this
+employer whatever the scorer thinks". It is a different feature, not a missing half — a reject
+can bypass the AI entirely because the verdict needs no reasoning, while a forced high still
+wants the factor breakdown and the reason text, so it cannot simply skip `score_job`. No
+evidence yet that it is wanted. Discussed: 2026-08-17. Reject half done: 2026-11.
 
 ## "Import from URL" in the manual Add-job modal
 
@@ -106,6 +98,22 @@ Open questions:
   life (11 jobs, 2026-05-30), which is the evidence that says no.
 
 Discussed: 2026-12-17.
+
+## Done: scorer `effort` is configurable and tied into rescore-on-change
+
+`[viability].effort` (and `location_effort`) are catalogued settings, shipped in
+`search.toml.DEFAULT`, and `prompt_hash` folds both in — so editing one marks the scores under
+it stale and the next run re-scores them, which is exactly what the item asked for.
+
+It resolves the "either/or" the item left open in a third way, which is better than both: the
+hash takes the **effective** effort, via `effective_effort`, not the configured string. So
+raising `effort` on a search pinned to a non-reasoning model moves nothing — correctly, since
+nothing about what the model sees or does changed — while the same edit on a reasoning model
+invalidates every score under it. A static "effort is a hash input" rule would have been wrong
+in one direction and a `_SCORING_INPUT_VERSION` bump wrong in the other (it would have restamped
+every search, including the ones the edit could not affect). That asymmetry is also why the
+settings page's re-score gate asks `scoring_hash_for_config` rather than consulting a list of
+hash-affecting keys. Discussed: 2026-08-17. Done: by 2026-12-18.
 
 ## Done: the settings page is fully editable (2026-12-18)
 
