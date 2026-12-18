@@ -165,3 +165,41 @@ def describe(scope: str, path: str, entry: "Inert | str") -> str:
     where = f" in {scope}" if scope else ""
     nudge = f" Turn on {gate} to use it." if gate else ""
     return f"{path}{where} does nothing: {why}.{nudge}"
+
+
+def install_notes(has_api_token: bool, searches: "tuple[tuple[str, int], ...]",
+                  ) -> "list[Inert]":
+    """Why this install cannot bring a job in, for an app-wide notice. ``[]`` when it can.
+
+    The same vocabulary one scale up. Every other rule here is "you set X but Y is off"; these
+    are "you set nothing, and nothing will happen" — which until now the app said nowhere. A
+    config with no Apify credentials, or with no search that names a feed, is perfectly VALID,
+    so the loader is happy, the first-run wizard never sees it (it is for a config that does
+    not LOAD), and the jobs list serves an empty table for ever with nothing on screen saying
+    why. An empty table reads as "nothing matched yet", which is indistinguishable from
+    "nothing was ever going to arrive".
+
+    ``searches`` is ``((search_id, feed_count), …)`` rather than the config objects, because
+    this module is pure by contract — it is read by the batch entry points, the settings page
+    and now the shell, and acquiring a config dependency would make `inert` unimportable from
+    the one place (`tools/compare_scoring.py`'s second copy of `viability`) that must not have
+    one.
+
+    Deliberately NOT reported: a search with feeds but no criteria (scoring off is a supported
+    choice and `rescore_viability.py` already says so and exits), and anything the wizard is
+    mid-way through — this is for a config that loads, which is the state the wizard has left.
+    """
+    notes: list[Inert] = []
+    if not has_api_token:
+        notes.append(Inert(
+            why=("No Apify API token is set, so nothing can be fetched — the jobs list will "
+                 "stay empty however often ingest runs."),
+            gate="basics.api_token"))
+    if searches and not any(count for _sid, count in searches):
+        notes.append(Inert(
+            why=(f"No search has a feed yet, so there is nothing for ingest to read. Add an "
+                 f"Apify task to "
+                 + (f"“{searches[0][0]}”" if len(searches) == 1 else "one of your searches")
+                 + "."),
+            gate=None))
+    return notes

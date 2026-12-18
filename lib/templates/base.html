@@ -191,6 +191,27 @@
   }
   </script>
   {%- endif %}
+  {#- The third advisory, and the only one about the config as a WHOLE rather than one key of
+     it: this install cannot bring a job in — no Apify token, or no search with a feed. Valid
+     config, so the loader is happy and the first-run wizard never sees it (that is for a config
+     that does not LOAD); the symptom is an empty jobs table, which reads as "nothing matched
+     yet" and not as "nothing was ever going to arrive". Advisory and fail-soft, like the one
+     above: nothing is broken, something is simply unfinished.
+
+     Whitespace-controlled for the same reason the notice above it is: `mock_screenshot.html`
+     is a whole-page golden driving a committed PNG, so a page WITHOUT this must render
+     byte-identically. -#}
+  {%- if inert_install %}
+  <div class="alert alert-info rounded-0 border-0 border-bottom mb-0 px-4 py-2 small
+              d-flex align-items-center gap-3" role="alert">
+    <div class="flex-grow-1">
+      ℹ️ <strong>Nothing will arrive yet.</strong>
+      {% for note in inert_install %}{{ note.why }} {% endfor %}
+    </div>
+    <a class="btn btn-sm btn-primary flex-shrink-0"
+       href="{{ url_for('settings') }}">Settings</a>
+  </div>
+  {%- endif %}
   {% if config_drift %}
   <div class="alert alert-warning rounded-0 border-0 border-bottom mb-0 px-4 py-2 small" role="alert">
     ⚠️ <strong>config.toml changed {{ config_drift | join(", ") }}</strong> — restart the app to

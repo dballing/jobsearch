@@ -10,7 +10,7 @@ Configuration lives in **two kinds of file**, split by question:
 | `search.toml.DEFAULT` | *What is every per-search setting otherwise?* | the handful of `[viability]` defaults — shipped the same way |
 | `aggregators.toml.DEFAULT` | *Which job boards hide the employer?* | `[[aggregators]]` — shipped the same way |
 
-The first two are gitignored — never committed. Copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml` to get started. The three `.DEFAULT` files need no copying: they ship ready to use, and `git pull` is how an improved default — or a newly-added job board — reaches an install that already exists.
+The first two are gitignored — never committed. **You do not normally write either by hand:** start the app with no `config.toml` and it opens on a four-step setup page that writes both for you (see [First run](#first-run)). To write them yourself instead, copy `config.toml.example` → `config.toml` and `search.toml.example` → `searches/<id>.toml`. The three `.DEFAULT` files need no copying: they ship ready to use, and `git pull` is how an improved default — or a newly-added job board — reaches an install that already exists.
 
 **Your files only need what you changed.** The app reads `config.toml.DEFAULT` and lays `config.toml` over it key by key, and does the same for `search.toml.DEFAULT` under each `searches/<id>.toml` — so every setting you leave out has a working value. See [Defaults and overrides](#defaults-and-overrides).
 
@@ -23,6 +23,48 @@ The split is **enforced in both directions**, as a hard startup error rather tha
 **These two are always written into your own file.** Unlike every other key, leaving `db_path` or `uploads_dir` out is not the healthy state: absence means "follow `config.toml.DEFAULT`", and since they name where your data lives, a future change to that shipped value would point the app at a different location — creating an empty database there and serving every page as if nothing were wrong. So the first ingest or re-score run after an upgrade writes the current value into `config.toml` and logs a `NOTE` saying it did; the web UI offers the same as a one-click notice. It writes the value the config already resolved to, so nothing about the app's behaviour changes — and it refuses if that turns out not to be true. A path set via `JOBSEARCH_DB` is left alone, since the file value is inert there anyway. Batch tools (`ingest.sh`, `rescore_viability.sh`) read the config fresh on every run, so reload doesn't apply to them.
 
 **Every relative path is relative to the config file that declares it**, never to the directory you ran the app from. `db_path = "jobs.db"` means the database beside your `config.toml`; `resume_file = "resume.pdf"` in a search file means the one beside *that* file (so each lens can keep its own, and `../resume.pdf` reaches the repo root); `search_config_file`, `aggregators.toml` and the `.DEFAULT` files resolve the same way. This is why the `.sh` wrappers' `cd` to the repo root is a convenience rather than a requirement, and why running `python3 lib/ingest.py --config /somewhere/else/config.toml` from any directory reads the data that config describes instead of creating a fresh, empty database in whatever folder your shell was sitting in. An absolute path is of course taken as written, and `~` is not expanded — spell out the home directory.
+
+<a id="first-run"></a>
+## First run
+
+Start the app with no `config.toml` and it does not refuse to start — it serves a four-step
+setup page at `/initial-setup`, and redirects every other URL there until there is a config to
+serve. The steps are:
+
+1. **Your Apify API token.** Checked against Apify before it is saved, which is also how your
+   `username` is filled in for you — both halves are needed (a task is addressed as
+   `username~task_name`) and looking yours up by hand is a chore. A rejected token and an
+   unreachable Apify are reported as different problems. Skippable: without it nothing is
+   fetched, but the app runs and you can add postings by hand.
+2. **An Anthropic API key, optional.** With one, each posting is rated against your criteria;
+   without one, postings arrive unrated and everything else works. Not checked here — a wrong
+   key shows up the first time something uses it, and AI is fail-soft throughout.
+3. **Your first search** — an id, a name, your criteria, and optionally one Apify task to read.
+   This is the step that produces a config the app can load.
+4. **What happens next** — the commands that actually fetch and rate postings, and the cron line
+   that runs them for you.
+
+Two things are worth knowing about how it works, because both are visible:
+
+- **The config file is the only progress record.** There is no marker, no session and nothing
+  stored anywhere else. Credentials are written first and the search last, which is what makes
+  "the config loads" mean "setup finished" — and why stopping half way and coming back simply
+  resumes, pre-populated from whatever is already in the file. A saved credential is reported as
+  saved and never rendered back into the box; leaving the box empty keeps it.
+- **It is for a config that will not load, not for a thin one.** With a working config,
+  `/initial-setup` hands you to the settings page instead. A config that loads but can never
+  bring a job in — no Apify token, or no search with a feed — is a different problem with a
+  different answer: an app-wide notice saying so, with a link to the setting that fixes it. An
+  install upgrading from the pre-split single-file layout is a third: that one still refuses to
+  start, naming `--splitlenses`, because it has a real database full of jobs and a setup page
+  would be the wrong advice.
+
+Once setup finishes, the app comes live without a restart — the database is created at that
+moment, not before, so a half-finished setup leaves nothing behind but the config file it was
+writing.
+
+Everything the page asks about, and everything it does not, is editable afterwards from the
+settings page.
 
 ## Defaults and overrides
 

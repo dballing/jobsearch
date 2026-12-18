@@ -301,3 +301,49 @@ def test_the_batch_logs_report_only_what_you_declared(tmp_path):
     _Cfg.raw_canonical = {"basics": {"auto_ghost_days": 90}}
     notes = ingest.inert_config_notes(_Cfg())
     assert len(notes) == 1 and "auto_ghost_days" in notes[0]
+
+
+# ── "This install cannot bring a job in" ──────────────────────────────────────────────────
+# The same vocabulary one scale up. Every other rule in this module is "you set X but Y is
+# off"; this is "you set nothing, and nothing will happen" — which the app said NOWHERE. Such
+# a config is perfectly valid, so the loader is happy and the first-run wizard never sees it
+# (that is for a config that does not LOAD), and the only symptom is an empty jobs table —
+# which reads as "nothing matched yet", indistinguishable from "nothing was ever going to
+# arrive".
+
+def test_a_complete_install_is_reported_as_nothing_at_all():
+    """The direction that matters most: the notice is on every page of the app, so a false
+    positive is a permanent banner on a working install."""
+    assert inert.install_notes(True, (("uk_sre", 2),)) == []
+    assert inert.install_notes(True, (("a", 0), ("b", 1))) == []
+
+
+def test_no_apify_token_is_reported_with_the_key_to_set():
+    notes = inert.install_notes(False, (("uk_sre", 2),))
+    assert len(notes) == 1
+    assert notes[0].gate == "basics.api_token"
+    assert "nothing can be fetched" in notes[0].why
+
+
+def test_no_feed_anywhere_is_reported_and_names_the_search_when_there_is_only_one():
+    """Named where naming it is useful and not where it would be a guess — with one search
+    there is no question which needs the feed, with three there is."""
+    one = inert.install_notes(True, (("uk_sre", 0),))
+    assert len(one) == 1 and "uk_sre" in one[0].why and one[0].gate is None
+    many = inert.install_notes(True, (("a", 0), ("b", 0)))
+    assert len(many) == 1 and "one of your searches" in many[0].why
+
+
+def test_both_problems_are_reported_together():
+    """A fresh install that skipped step one of the wizard has both, and being told about one
+    at a time would mean fixing it only to be told about the next."""
+    assert len(inert.install_notes(False, (("a", 0),))) == 2
+
+
+def test_a_config_with_no_searches_at_all_is_not_this_functions_problem():
+    """It cannot happen through the loader (a manifest-less config is an `UnconfiguredError`
+    and the app is in setup mode, where the wizard is saying considerably more than this), so
+    claiming "no search has a feed" about a config with no searches would be noise about a
+    state this notice is not for."""
+    assert inert.install_notes(True, ()) == []
+    assert [n.gate for n in inert.install_notes(False, ())] == ["basics.api_token"]

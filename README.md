@@ -78,7 +78,23 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Create the config files
+### 3. Start it and follow the page
+
+```bash
+./run_app.sh
+```
+
+With no `config.toml`, the app opens on a four-step setup page instead of the jobs list: your
+Apify token (checked against Apify, which also fills in your username), an optional Anthropic
+key for rating postings, and your first search. It writes `config.toml` and
+`searches/<id>.toml` for you and then comes live without a restart — stop half way and it
+picks up where you left off, since the config file is the only progress record there is.
+
+Everything it writes is editable afterwards from the settings page, and so is everything it
+does not ask about.
+
+<details>
+<summary>Or write the files by hand</summary>
 
 There are two: `config.toml` says how the *system* works, and one file per job search says
 what *that search* is looking for.
@@ -115,6 +131,8 @@ label = "dc"
 Add as many `[[searches]]` entries as you have distinct searches; each is scored under its own
 criteria and the UI switches between them.
 
+</details>
+
 → See **[Configuration reference](docs/configuration.md)** for all available options. Upgrading
 an older install whose `config.toml` holds everything in one file? Run
 `./ingest.sh --splitlenses <search_id>` — it splits the files and carries your existing jobs
@@ -126,14 +144,11 @@ and their statuses over.
 ./ingest.sh
 ```
 
-### 5. Start the web UI
+### 5. Browse what arrived
 
-```bash
-./run_app.sh
-```
-
-Open [http://127.0.0.1:5001](http://127.0.0.1:5001). (Defaults to port 5001 — macOS
-AirPlay Receiver occupies 5000. Override with `./run_app.sh --port N`.)
+Open [http://127.0.0.1:5001](http://127.0.0.1:5001) — it has been running since step 3, and
+auto-reloads. (Port 5001 by default: macOS AirPlay Receiver occupies 5000. Override with
+`./run_app.sh --port N`.)
 
 ---
 
@@ -191,7 +206,7 @@ jobsearch/
 │   └── make_screenshot.sh      # regenerate docs/screenshot.png from the mock golden (headless Chrome)
 ├── config.toml              # your local system config — only what you changed (gitignored)
 ├── config.toml.DEFAULT      # every shipped default, read by the app; yours is laid over it
-├── config.toml.example      # starter for the keys you must supply
+├── config.toml.example      # starter for the keys you must supply (the setup page writes its own)
 ├── search.toml.DEFAULT      # shipped defaults for a search, laid under each searches/*.toml
 ├── search.toml.example      # worked example of a per-search file (searches/ is gitignored)
 ├── aggregators.toml.DEFAULT # the shipped job-board list, read directly (fork: aggregators.toml)

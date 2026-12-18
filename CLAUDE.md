@@ -164,7 +164,7 @@ Typical cron line chains ingest then rescore:
 | `search.toml.DEFAULT` | The same thing one tier down: the shipped `[viability]` defaults, overlaid under each `searches/<id>.toml`. Tiny by nature (four behaviour switches) because a lens is mostly the user's own content. `[[tasks]]`/`[labels]`/system stanzas are refused at load — see the convention above. `search.toml.example` stays the *worked example* (how to write a prompt); this file is the *values*. |
 | `aggregators.toml.DEFAULT` | The shipped job-board list (`[[aggregators]]`), tracked and read directly by the loader so a new board reaches existing installs on a pull. A user's `aggregators.toml` (gitignored) replaces it wholesale. See the convention above. |
 | `lib/config.py` | Central config loader (all entry points use it). Resolves the two-tier config into `AppConfig`/`Search`: shared globals in the canonical file + a required `[[searches]]` manifest, each search file merged with the globals. Enforces the tier split both ways (`SYSTEM_STANZAS`/`SEARCH_STANZAS`). Also `[basics]` (bare-key fallback + `--fixbasics` migrator), `adopts_legacy`, and the `--splitlenses` migrator (`split_lenses`) that converts a pre-split single-file config. |
-| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`), the per-entry editors (`/settings/feeds`, `/settings/labels`), the create-a-search route (`/settings/search`), the removal routes (`/settings/search/remove`, GET for the dialog's figures and POST to do it) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
+| `lib/app.py` | Flask app: index (filter/group/sort), preview panel, status/override/notes/attachment/link routes, manual job add (`/jobs/manual`), stats, weekly contact report (`/report/weekly`), the settings save (`/settings/save`), the per-entry editors (`/settings/feeds`, `/settings/labels`), the create-a-search route (`/settings/search`), the removal routes (`/settings/search/remove`, GET for the dialog's figures and POST to do it) and the open-ended collection editors (`/settings/alias`, `/settings/aggregators`, `/settings/aggregators/fork`). Holds the SQLite schema migration in `_migrate()`, setup mode (`in_setup_mode`/`complete_setup`/`_require_setup`) and the first-run wizard's four steps. The current search ("lens") comes from `_current_search_id()` (`?search=` / form / sticky cookie); every listing/stats query joins `job_search_state` via `_jss_join()`. **Config is hot-reloaded: read it via `current_config()`, never a frozen module global** (see "Live config reload" below). |
 | `lib/ingest.py` | Apify ingestion: fetch runs, extract fields (linkedin + careersite extractors), fuzzy dedup, company-alias normalization, auto-ghost/close/reset, run summary. `DescriptionFormatter` wraps AI reformatting. Also `search_inventory` — what the database holds under one search id, which is what the removal dialog quotes. |
 | `lib/viability.py` | Shared scoring helpers: `prompt_hash`, `score_job`, `compose_candidate_prompt` (folds a configured resume into the candidate prompt, mandating the `application_competitiveness` factor). |
 | `lib/unmask.py` | Reads the real employer **and anything else the page names** off an aggregator job page the user pastes (`extract_fields`, `rule_for_host`, `fetch_and_extract`). Generic over fields: configured patterns per `[[aggregators.extract]]` block, `_BUILTINS` as the per-field fallback. Pure except the fetch, so parsing is tested against a saved page offline. The module docstring records why the URL cannot be discovered automatically — every route was tried and is closed. |
@@ -174,6 +174,7 @@ Typical cron line chains ingest then rescore:
 | `lib/relocate.py` | Moving the two startup-pinned paths: `move_database` (checkpoints the WAL away, then ONE file move), `create_database` (base schema only — see below), `move_uploads` (only the files the DB names, collision-checked up front, rolls back mid-way), `attachment_inventory` / `missing_attachment_files` (the counts the confirm dialog quotes), `destination_problem`, `sidecar_paths`. Filesystem only, no Flask and no config loading, so the refusals are testable against the bytes on disk. |
 | `lib/settings_write.py` | Turns a settings-form submission into a set of TOML key writes: `coerce_field` (per `kind`, with `bounds`/`choices`), `plan_changes` (drops no-ops, refuses the illegal), `encoded_changes`, `expected_snapshot_keys`, `rescore_message`, `coerce_feed`/`feed_order` (one `[[tasks]]` entry, tri-states and all) and `new_lens_keys`/`DRAFT_LENS_OWN`/`missing_required` (what a brand-new lens file should declare, and what it may not be created without). Pure — the route does the reading, verifying and writing. Three guards earn the module: a masked secret posted back **destroys the key**, a browser posts a textarea as **CRLF** (which would restamp every score via `prompt_hash`), and a submitted value equal to what the page *displayed* must not be written (or one save pins every inherited and shipped value into the file). |
 | `lib/templates/settings.html` | The settings page: **one tab per config file** (shared first, then one per lens in its `_lens_colors()` hue). Fields render from the catalog, no per-field markup; collapsed Advanced; each tab ends with its own raw TOML (redacted). The `[[aggregators]]` block renders its real extraction regexes, but sits **with the advanced cards and folded away**, and its blurb points upstream: that list ships in `config.toml.example` so a board nobody covers is reported, not hand-regexed into one person's config — don't promote it back up as if it were a setting someone tunes. Tab state lives in a `#lens-<id>` hash — deliberately NOT the pane's element id, or the browser jumps to it and scrolls the tab bar away. Its JS is in `{% block scripts %}`, not inline: base.html renders `content` before loading Bootstrap, so anything touching `bootstrap.Tab` from there dies silently. |
+| `lib/templates/setup_base.html`, `setup_apify.html`, `setup_ai.html`, `setup_search.html`, `setup_done.html` | The first-run wizard's four steps on their own minimal base. Deliberately NOT `base.html`: every destination in that navbar redirects straight back here while there is no config. |
 | `lib/resume.py` | Extracts a `[viability].resume_file` (`.md`/`.txt`/`.pdf`/`.docx`) to plain text for the scorer; `pypdf`/`python-docx` are lazy imports. `config.load_config` folds the text into the viability prompt (so it's covered by the staleness hash) and registers the file for mtime reload; failures are loud (`ConfigError`), not fail-soft. Letter-spaced PDF headers (`P R O F E S S I O N A L`) are auto-repaired (`_collapse_letterspaced`, conservative/line-wise). Also a CLI (`tools/preview_resume.sh`) that prints the extracted text so remaining PDF/DOCX garble is caught before use. |
 | `lib/resume_store.py` | The resume LIBRARY: the `resumes` table (an index, never a resolver), the store under `searches/resumes/`, validate-then-store upload, rename, the in-use delete refusal, and `adopt_path` — the import-a-path-you-already-use migration with its scoring-hash assertion. Read by the settings page and `tools/resumes.py`; **nothing in the scoring or ingest path reads it**. |
 | `tools/resumes.py` | The library from the command line (`list` / `import [--adopt] [--remove-original]` / `rename` / `remove`). Writers take the shared writer lock. |
@@ -249,6 +250,99 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   stay clean; don't "simplify" that into an in-place update. Nothing in the scoring/ingest
   path should read `own` — `.config` remains the effective config and the only thing those
   callers want.
+- **SETUP MODE: the app comes up with no config, and `UnconfiguredError` is what decides
+  that.** `app.py` used to `sys.exit()` on any `ConfigError` at import, so a fresh clone got a
+  dead terminal and a first-run wizard had nothing to be reachable *from*. Now
+  `config.UnconfiguredError` — a `ConfigError` subclass raised in exactly TWO places, the file
+  being absent and the manifest being empty — puts the app in setup mode, where `DB_PATH`/
+  `UPLOADS_DIR` fall back to `config.toml.DEFAULT` alone, `_init_db()` is deferred,
+  `current_config()` RAISES rather than returning None, `config_drift()` is empty, and one
+  `before_request` guard redirects everything outside `/initial-setup` and `/static`. Every
+  other `ConfigError` still exits with one line. Five things are load-bearing:
+  * **The narrowness of `UnconfiguredError` is the decision, not an oversight.** A pre-split
+    single-file install also fails to load — and it points at a real database full of jobs,
+    with an error that already names `--splitlenses`. Sending it to a page headed "there is no
+    usable configuration yet" would replace a correct instruction with a wrong one. Unparseable
+    TOML, a misplaced stanza, an inline `[[aggregators]]` block: all of them are configs
+    someone already WROTE, broken in ways a four-step form cannot fix.
+  * **Setup mode is DERIVED state, so something has to re-ask.** `in_setup_mode()` is
+    `_active_config is None`, and nothing re-checked it: a config written while the server was
+    up left the guard redirecting until some later request reached `current_config()`, which
+    cleared setup mode from inside a handler with `_init_db()` never having run — a 500, and a
+    brand-new `jobs.db` with no schema in it. `_require_setup` calls `complete_setup()` on its
+    first line now, so the transition happens before any handler can observe a config whose
+    database does not exist. It is deliberately NOT inside `_reload_if_stale`: that is config
+    machinery reached mid-render, and creating a database from there is a surprise.
+  * **Leaving setup mode RE-POINTS the pinned paths, except an env-sourced one.** Until then
+    they were a guess (the shipped defaults); the config has now spoken. Via the wizard that is
+    a no-op by construction — it never writes either key — and it is not a no-op for a config
+    that arrived some other way, which is the case that needs it. `JOBSEARCH_DB` is skipped for
+    the same reason the relocation route refuses one outright: the file value is inert there,
+    so re-pointing would move the process off the database it was told to use, with no banner
+    (`_compute_drift` skips env-sourced fields).
+  * **The uploads directory is still created at import; the database is not.** The directory is
+    only ever a join prefix, so making it early costs nothing, while deferring it alongside
+    `_init_db` leaves an attachments folder that silently never appears. The database beside a
+    config that does not exist is the state the relocation flow already calls out: an app that
+    opens happily, serves every page, and shows no jobs.
+  * **The guard is one `before_request`, not a check in ~80 routes**, and it fails in the safe
+    direction: forgetting to EXEMPT a wizard route is a redirect loop you hit immediately,
+    where forgetting to GUARD an ordinary one is a 500 on a config that isn't there. A test
+    walks `url_map`, so a route added later is covered without being told.
+- **The first-run wizard's progress record is the CONFIG FILE, and there is nothing else.** No
+  session, no `[setup] completed` marker, no stored step. Each step writes `config.toml`, and
+  because credentials are written FIRST and the search LAST, *the config loads if and only if
+  the wizard finished*. A marker key was considered and rejected: every existing install lacks
+  it (so it cannot be the gate), it is state that can disagree with reality, and the loader
+  already answers the only question that matters.
+  - **It rests on one checked fact, not an assumption**: an otherwise-empty `config.toml`
+    beside the shipped `.DEFAULT` files fails on EXACTLY ONE thing, `no [[searches]]`.
+    `api_token` is never required (read as `shared.get(...)`, validated nowhere), the pinned
+    paths come from `config.toml.DEFAULT`, the board list from `aggregators.toml.DEFAULT`.
+    `test_first_run.py` pins it; if anything else became required, the equivalence above
+    silently stops holding.
+  - **`/initial-setup` is always step ONE, pre-populated** — not "the first unanswered
+    question". Step two is skippable, so a config with no AI key is indistinguishable from one
+    whose owner has not been asked yet, and deriving a step from it would guess.
+  - **`verify_bootstrap` is a SIBLING of `verify_candidate`, not a flag on it.**
+    `verify_candidate` refuses outright when the current config does not load, which is every
+    step of the wizard; its value is the comparison against a working baseline, and a
+    `skip_the_comparison=True` would put that flag within reach of the ordinary editing paths
+    where the comparison is the entire point. Steps one and two can use neither (they write a
+    config that deliberately still does not load) so they verify what they can: the candidate
+    re-parses and every key round-trips.
+  - **Step three is `POST /settings/search`'s own body**, extracted to `_create_search`. That
+    tab shipped twice before it was right and a parallel copy for a page a new user sees once
+    would be the third. The callers differ in three keyword arguments: `verify` (no baseline
+    during first-run), `can_seed` (no database yet, so a ticked "only from now on" becomes the
+    `--seed` command, which is the same sentence a non-seeding create already gets), and
+    `origin` (the provenance written into both files' comments — passed rather than derived
+    from `can_seed`, though the two coincide today).
+  - **The step-three FORM is deliberately smaller than that tab**, and which fields it offers
+    comes from the catalog (`Field.required`) rather than a list, so a second required field
+    appears without anyone remembering it has to. A first-run page that asks fourteen questions
+    is one people abandon; everything else has a shipped default and is editable the moment
+    setup finishes.
+  - **`config.bootstrap_config` is how a draft gets an `AppConfig` when there is none**: the
+    REAL loader, with a synthetic manifest entry and lens file passed as candidates, then the
+    search dropped (and `raw_canonical`'s `searches` key and `source_files` narrowed back, or
+    the page would report the probe as something the user wrote). Hand-building one would be a
+    second copy of the `[basics]` flattening, the two-level default overlay and the pinned-path
+    resolution — and the settings page's whole claim is that the cascade it displays is the
+    cascade the app uses.
+  - **`new_canonical_text`'s bare `[basics]` header is behaviour, not decoration.** With no
+    `[basics]` table `_flatten_basics` takes its bare-key fallback and PRINTS advice to run
+    `--fixbasics`, so a brand-new install would be told to migrate a file it has never written,
+    on its first screen. An empty file does not silence it; this line does. It is `print`ed to
+    **stderr**, not raised, so nothing else would ever notice it coming back — and a test
+    watching stdout would report it silenced when it is not.
+  - **`inert.install_notes` is the answer for a config that LOADS but can never ingest**, which
+    the wizard by definition never sees. Same vocabulary one scale up ("you set nothing and
+    nothing will happen" rather than "you set X but Y is off"), fail-soft, rendered by the
+    whitespace-controlled block in `base.html` beside the two pinned-path advisories. It takes
+    `((search_id, feed_count), …)` rather than config objects because `inert.py` is pure by
+    contract. The suite's own ambient config was COMPLETED (a token and one feed) so the
+    whole-page screenshot golden keeps rendering a working install rather than this notice.
 - **Live config reload — read config through `current_config()`.** `app.py` does **not** hold a frozen config global anymore; `current_config()` reloads `config.toml` (+ per-search files) on any mtime change, fail-soft (a malformed/half-saved file keeps the last-good config and retries), and snapshots per request via `flask.g`. So display/scoring config (search names, labels, viability prompts, feeds, aliases, AI settings) takes effect on the next request with **no restart**. Any new config read in `app.py` must go through `current_config()` (or the `_label_names()`/`_valid_search_ids()`/`_lens_colors()`/`_viability_hashes()` helpers that wrap it) — never cache config in a module global, or your read goes stale. **The deliberate exceptions are `_PINNED_CONFIG_FIELDS` (`db_path`, `uploads_dir`)**: captured once at startup (they bind the open DB/WAL/writer-lock and the attachments dir), so editing one needs a restart — `config_drift()` drives a sticky, app-wide banner saying so (env-sourced values, e.g. `JOBSEARCH_DB`, never "drift" since the file value is inert). Keep that pinned list tiny; a field *not* on it is live by default (the safe direction). Batch entry points (`ingest.py`, `rescore_viability.py`) are separate short-lived processes that load config fresh per run, so none of this applies to them.
 - **Serialized writers, and the lock path must not read the environment.** ingest and rescore both call `acquire_run_lock()` and hold it for the process lifetime; a non-cron caller wanting the same lock uses `try_acquire_run_lock()`, which returns None instead of exiting (the settings page's database move holds it). If one is running, the other skips rather than waiting/duplicating. Don't add a second writer path without taking this lock — and don't move the lock file somewhere environment-derived. Both halves of its identity have now failed in production the same way (two runs computing different paths, so `flock` never contends and both write `jobs.db`): the filename used `abspath`, which doesn't resolve the `~/src` symlink; the directory used `tempfile.gettempdir()`, which on macOS is `/var/folders/…/T` in a login shell and `/tmp` under cron, so a hand-started `./ingest.sh` and the hourly cron ingest ran concurrently. It lives in `~/.cache/jobsearch/` now — `HOME` is the one thing cron and a shell agree on. Not `XDG_CACHE_HOME`, not `TMPDIR`: reading any env var reintroduces this. `lock_path_for` is pure (`acquire_run_lock` does the `mkdir`), and `test_second_holder_in_a_differently_TMPDIRd_process_is_refused` pins it across real processes.
 - **A full disk is not an ordinary error: `SQLITE_FULL` aborts the whole transaction, and the next `commit()` then reports success.** The moment a write hits a full disk SQLite rolls back *everything* uncommitted on that connection — not just the failing statement — so a later `commit()` returns cleanly with nothing in it. Nothing corrupts (verified against a real full filesystem: `integrity_check` stays ok and committed rows survive), which means the only way to lose data here is to **swallow** the error: the handler reports a skipped row while the caller's already-successful work has silently been discarded, and the caller then "commits" it. That's why `spend.record_usage`/`record_apify_run` swallow **only** a missing table (`spend._is_missing_table`) and re-raise everything else — don't widen that except back out; accounting tolerance was never meant to cover storage failure. The same property is why **`conn.close()` is not a flush** — it *discards* an open transaction rather than committing it, which is how ingest silently lost every cycle's last Apify cost rows until `record_apify_run` was moved *before* `record_state` (the call that commits), making the charge and the run-consumed bookmark one transaction. `tests/test_disk_full.py` pins all of it, including the two premises above.

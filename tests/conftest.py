@@ -80,10 +80,17 @@ name = "RemoteHunter"
 # searches/default.toml. The suite's ambient search id is TEST_SEARCH_ID (below), which is
 # what app._current_search_id() resolves to and what every job_search_state row carries.
 (_TMP / "searches").mkdir(exist_ok=True)
-(_TMP / "searches" / "default.toml").write_text('[viability]\nenabled = false\n')
+# A token and one feed, so the suite's ambient install is a COMPLETE one. Not decoration:
+# `inert.install_notes` puts an app-wide "nothing will arrive yet" notice on every page of an
+# install that has no credentials or no feed, and the suite is overwhelmingly about a working
+# app — including the whole-page screenshot golden, where that notice would be both wrong and
+# the first thing a reader of the README saw.
+(_TMP / "searches" / "default.toml").write_text(
+    '[viability]\nenabled = false\n\n[[tasks]]\nname = "sample-task"\n')
 (_TMP / "aggregators.toml").write_text(_AGGREGATORS)
 (_TMP / "config.toml").write_text(
     f'[basics]\ndb_path = "{_TMP / "jobs.db"}"\nuploads_dir = "{_TMP / "uploads"}"\n'
+    + 'api_token = "apify_api_NOT-A-REAL-TOKEN"\nusername = "sampleuser"\n'
     + f'\n[[searches]]\nsearch_id = "{TEST_SEARCH_ID}"\n'
       f'search_name = "default"\nsearch_config_file = "searches/default.toml"\n'
 )

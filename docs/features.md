@@ -1,5 +1,23 @@
 # Features
 
+## First run
+
+Started with no `config.toml`, the app serves a four-step setup page rather than refusing to
+start: your Apify token (verified, and your username read back from it), an optional Anthropic
+key for rating postings, your first search, and a page saying what to run next. It writes both
+config files for you and comes live without a restart.
+
+There is no progress marker anywhere — the config file *is* the progress, written credentials
+first and search last, so "the config loads" means "setup finished" and stopping half way and
+coming back resumes where you were. A saved credential is shown as saved, never rendered back
+into a box you could accidentally post a mask from.
+
+It is only for a config that will not load. With a working one it hands you to the settings
+page instead. A config that loads but can never fetch anything — no token, or no search with a
+feed — gets an app-wide notice saying so rather than an empty jobs table with no explanation.
+
+See **[First run](configuration.md#first-run)** for the detail.
+
 ## Web UI
 
 ### Switching searches (lenses)

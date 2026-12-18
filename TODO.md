@@ -218,6 +218,44 @@ and a disabled or mismatched schedule is reported in `inert.py`'s vocabulary fro
 outside it. The finding that motivated the cross-check — two lenses scoping feeds to a
 schedule disabled in Apify, and tasks no lens references — is what it now reports.
 
+## Done: a first-run setup wizard (2026-12-18)
+
+With no `config.toml`, `app.py` loaded the config at import and `sys.exit()`d, so a fresh clone
+got a dead terminal rather than a page. The wizard was the planned answer and was deferred on
+the grounds recorded below — that creating the tables and then serving an empty UI only moves
+the dead end one screen later. **That reason expired**: the screens it would have dead-ended
+into now exist and are tested. `/settings` renders against an empty database, "+ New search" is
+a furnished one-shot create, and `apify_catalog` can check a task name against the real account.
+So this was not "build the setup path" but "put a front door on one that already worked".
+
+What is worth keeping, beyond what `CLAUDE.md` now records:
+
+**The config file is the progress, and that decision is what made this small.** No session, no
+marker key, no stored step. It rests on one fact checked against the real loader rather than
+assumed: an otherwise-empty `config.toml` beside the shipped `.DEFAULT` files fails on *exactly
+one* thing, `no [[searches]]`. Write credentials first and the search last and the config loads
+if and only if setup finished — so "come back later and resume" needs no code, and the hard part
+of the original idea ("tell a never-finished wizard from a merely thin config") has no second
+source of truth to disagree with.
+
+**`UnconfiguredError` had to be invented, and narrowly.** The first version entered setup mode
+on any `ConfigError`, which swallowed the pre-split single-file install — a config pointing at a
+real database full of jobs, whose error already names `--splitlenses`. A setup page there
+replaces a correct instruction with a wrong one. It is raised in two places only.
+
+**Two bugs came out of running it, not out of the tests written first.** Setup mode is derived
+state and nothing re-asked the question, so a config arriving while the server was up left the
+guard redirecting until some later request cleared setup mode from inside a handler with
+`_init_db()` never having run — a 500 and a schema-less `jobs.db`. And the done page's cron line
+was unquoted, so it broke on a repo path containing spaces, which this one has. Both are the
+same lesson the relocation dialog taught: render the thing and read it.
+
+**Not done, deliberately:** no wizard for an existing install (changing a working config is what
+`/settings` is for), and no creating Apify tasks from here — that needs an actor choice and a
+scraper configuration which belong on apify.com, so the page explains and links.
+
+Discussed: 2026-12-18.
+
 ## Done: the app can bootstrap an empty database (2026-12-18)
 
 `ingest.SCHEMA` used to be reachable only through `ingest.open_db`, so a brand-new install
@@ -228,7 +266,8 @@ guards protected nothing.
 
 `ingest.ensure_schema(conn)` is now the one thing that CREATEs tables, called from
 `ingest.open_db`, from `app._init_db` before `_migrate`, and from the relocation flow's
-"start fresh". The item said this should wait for the wizard, on the grounds that creating
+"start fresh". The item said this should wait for the wizard (now built — see above),
+on the grounds that creating
 the tables and then serving an empty UI only moves the dead end one screen later. What
 changed is that **"point the app at a new database and start fresh" became a real feature**,
 and it cannot exist without an on-demand schema creator — so the safety net got built as a

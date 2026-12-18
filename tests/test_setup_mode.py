@@ -701,3 +701,63 @@ out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=
     words = shlex.split(command)
     assert str(_REPO / "ingest.sh") in words, words
     assert str(_REPO / "rescore_viability.sh") in words, words
+
+
+# ── The install that loads but can never ingest ───────────────────────────────────────────
+
+def test_an_install_that_can_never_ingest_says_so_on_every_page(tmp_path):
+    """The state the wizard cannot catch, because the config is VALID.
+
+    No Apify token and no feed: the loader is happy, `/initial-setup` hands you to /settings,
+    and the jobs list serves an empty table for ever with nothing saying why. Asserted on the
+    shell rather than on one route, since that is the claim — it rides the same context
+    processor as the two pinned-path advisories, so it appears wherever they would.
+    """
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n'
+        'search_name = "One"\nsearch_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+client = app.app.test_client()
+out['notes'] = [n.why for n in app._inert_install()]
+out['index'] = client.get('/').get_data(as_text=True)
+out['wizard'] = client.get('/initial-setup').status_code
+""")
+    assert out["imported"], out.get("systemexit")
+    assert len(out["notes"]) == 2, out["notes"]
+    assert "Nothing will arrive yet" in out["index"]
+    assert "nothing can be fetched" in out["index"]
+    # And it is NOT the wizard's business: this config loads.
+    assert out["wizard"] == 302
+
+
+def test_a_complete_install_gets_no_notice_at_all(tmp_path):
+    """The false-positive direction, which matters more: this is on every page of the app, so
+    a wrong note is a permanent banner on a working install.
+
+    That an un-fired notice leaves no whitespace behind is pinned by
+    `test_snapshots.py::test_snapshot_screenshot_mock` — a whole-page golden driving a
+    committed PNG — not here; a blank-line count over the whole document would be measuring
+    every other block on the page as well. The suite's own ambient config was completed (a
+    token and one feed) so that golden keeps rendering a working install.
+    """
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n\n[[tasks]]\nname = "some-task"\n',
+        encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\napi_token = "apify_api_NOT-A-REAL-TOKEN"\n'
+        '\n[[searches]]\nsearch_id = "one"\nsearch_name = "One"\n'
+        'search_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+out['notes'] = [n.why for n in app._inert_install()]
+out['index'] = app.app.test_client().get('/').get_data(as_text=True)
+""")
+    assert out["notes"] == []
+    assert "Nothing will arrive yet" not in out["index"]

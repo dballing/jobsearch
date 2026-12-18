@@ -304,6 +304,23 @@ def _unpinned_paths() -> list[str]:
         return []
 
 
+def _inert_install() -> list:
+    """Why this install cannot bring a job in, as `Inert` entries, for the app-wide notice.
+
+    Fail-soft and never fatal, like `_unpinned_paths` next door and for the same reason: this
+    is advice about a config that is perfectly valid, so a hiccup reading it must not take the
+    UI down. Empty in setup mode — the wizard is already saying considerably more than this.
+    """
+    if in_setup_mode():
+        return []
+    try:
+        cfg = current_config()
+        return inert.install_notes(bool(cfg.api_token),
+                                   tuple((s.id, len(s.tasks or [])) for s in cfg.searches))
+    except Exception:
+        return []
+
+
 def config_drift() -> list[str]:
     """Pinned config fields (_PINNED_CONFIG_FIELDS) that have been edited in config.toml since
     startup and therefore need an app restart to take effect. Drives the sticky, app-wide
@@ -1448,7 +1465,8 @@ def inject_nav_timestamps() -> dict:
         # Reached on EVERY render, whichever base a template extends — so the wizard's own
         # pages come through here too, with no database and no config to describe.
         return {"last_data_at": None, "last_data_iso": None, "last_synced_at": None,
-                "last_synced_iso": None, "config_drift": [], "unpinned_paths": []}
+                "last_synced_iso": None, "config_drift": [], "unpinned_paths": [],
+                "inert_install": []}
     try:
         row = get_db().execute(
             "SELECT MAX(last_run_at) AS data_at, MAX(last_synced_at) AS synced_at FROM ingest_state"
@@ -1473,6 +1491,11 @@ def inject_nav_timestamps() -> dict:
         # fixed here on purpose — mutating config.toml inside an ordinary page load is a
         # surprise nobody asked for, and the cron batch run closes it within hours anyway.
         "unpinned_paths":  _unpinned_paths(),
+        # The third advisory, and the only one about the config as a WHOLE: a config that loads
+        # but can never bring a job in. The first-run wizard cannot catch this — it is for a
+        # config that does not LOAD — and the symptom is an empty jobs table, which reads as
+        # "nothing matched yet" rather than "nothing was ever going to arrive".
+        "inert_install":   _inert_install(),
     }
 
 
