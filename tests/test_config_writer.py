@@ -1,0 +1,366 @@
+"""The comment-preserving TOML writer behind the editable settings page.
+
+Why this is line-wise rather than parse-mutate-re-emit: in this project the comments ARE the
+documentation, and a round-trip through a plain TOML library deletes every one of them. The
+price is a scanner that has to understand the real shapes these files use — a multi-line
+``\"\"\"`` prompt full of English prose, and a multi-line array for a reject-list — because a
+one-line-at-a-time reader mistakes a sentence inside a prompt for an assignment, and replaces
+the first line of a block while orphaning its body below. Both of those were real bugs, found
+by round-tripping the repo's own files; `test_every_value_in_a_real_lens_file_round_trips` is
+the regression test and the reason the writer is trusted at all.
+
+The safety argument is NOT that this cannot mangle a file. It is that `verify_candidate` runs
+the real loader on the result and compares key-for-key before anything is written.
+"""
+import tomllib
+from pathlib import Path
+
+import pytest
+
+import config
+from config import (ConfigError, assignment_spans, encode_toml_value, set_keys,
+                    verify_candidate, write_config_atomically)
+
+_REPO = Path(__file__).resolve().parent.parent
+_Q3 = '"""'          # spelled out so this module's own docstrings stay readable
+
+# A lens file with every shape the writer has to survive: an aligned `=` with an EOL comment,
+# a commented-out assignment that is a NOTE rather than a setting, a multi-line array, and a
+# prompt whose prose contains something that looks exactly like an assignment.
+_LENS = f'''# Scoring for this search.
+[viability]
+enabled = true
+model   = "claude-sonnet-5-5"   # override [ai].model
+#auto_skip_confidence = "low"
+reject_companies = [
+     "Meta",
+     "Initech",
+ ]
+reject_domains = ["join.com"]
+prompt  = {_Q3}
+I am a program manager. My old config had model = "claude-haiku-4-5" in it.
+Second line: enabled = false is a sentence, not a setting.
+{_Q3}
+
+[labels]
+dc = "DC/DMV"
+'''
+
+
+# ── assignment_spans: which lines is this key ─────────────────────────────────
+
+def test_a_multiline_prompt_is_one_span_covering_the_whole_block():
+    spans = {(s, k): (a, b) for s, k, a, b in assignment_spans(_LENS.splitlines(keepends=True))}
+    a, b = spans[("viability", "prompt")]
+    body = "".join(_LENS.splitlines(keepends=True)[a:b])
+    assert body.count(_Q3) == 2, "the span must cover both delimiters"
+    assert "Second line" in body
+
+
+def test_an_assignment_inside_a_prompt_is_not_a_key():
+    """The bug a one-line-at-a-time scanner has. `model = "claude-haiku-4-5"` appears inside
+    the prompt prose; reading it as a key would make a later edit rewrite a sentence."""
+    keys = [(s, k) for s, k, _a, _b in assignment_spans(_LENS.splitlines(keepends=True))]
+    assert keys.count(("viability", "model")) == 1
+    assert ("viability", "enabled") in keys and keys.count(("viability", "enabled")) == 1
+
+
+def test_a_commented_out_assignment_is_not_live():
+    """`#auto_skip_confidence = "low"` in a real lens file is the user's note about what the
+    default is, not a setting. Treating it as live would make "set this key" rewrite a
+    comment instead of adding a line."""
+    keys = [k for _s, k, _a, _b in assignment_spans(_LENS.splitlines(keepends=True))]
+    assert "auto_skip_confidence" not in keys
+
+
+def test_a_multiline_array_is_one_span():
+    spans = {(s, k): (a, b) for s, k, a, b in assignment_spans(_LENS.splitlines(keepends=True))}
+    a, b = spans[("viability", "reject_companies")]
+    assert b - a == 4, "open bracket, two entries, close bracket"
+
+
+def test_a_bracket_inside_a_string_does_not_end_the_array():
+    """Quote-aware counting. A naive scan stops at the `]` inside the entry and orphans the
+    rest of the array below the replacement — a file that no longer parses."""
+    text = '[viability]\nreject_companies = [\n  "Foo [Bar]",\n  "Baz",\n]\nenabled = true\n'
+    spans = {(s, k): (a, b) for s, k, a, b in assignment_spans(text.splitlines(keepends=True))}
+    assert spans[("viability", "reject_companies")] == (1, 5)
+    assert ("viability", "enabled") in spans
+
+
+# ── encode_toml_value ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("value", [
+    True, False, 0, 42, -3, 0.85, 1.0, "", "plain", "with spaces",
+    'has "quotes"', "has\\backslash", "trailing space ", "#hash", "a = b",
+    [], ["one"], ["one", "two", "three"], ["with \"quote\""],
+    "multi\nline", "multi\nline\n", "\nleading newline", "ends with quote\"",
+    "line\nwith = sign\nand [brackets]",
+])
+def test_every_encoded_value_round_trips_through_tomllib(value):
+    parsed = tomllib.loads(f"[t]\nk = {encode_toml_value(value)}\n")["t"]["k"]
+    assert parsed == value, f"{value!r} encoded to {encode_toml_value(value)!r}"
+
+
+def test_a_triple_quote_inside_a_value_cannot_close_the_block():
+    value = f"before {_Q3} after"
+    assert tomllib.loads(f"[t]\nk = {encode_toml_value(value)}\n")["t"]["k"] == value
+
+
+def test_a_multiline_value_uses_a_block_rather_than_an_escaped_one_liner():
+    """A 5,000-character prompt emitted as one escaped string is valid TOML and unreadable,
+    and these files are still meant to be editable by hand."""
+    assert encode_toml_value("a\nb").startswith(_Q3)
+
+
+def test_a_newline_terminated_block_needs_no_continuation_backslash():
+    """Both forms yield the right value, so this is about the TEXT: every prompt in these
+    files ends in a newline, and appending a line-continuation `\\` to one would put a stray
+    backslash line into a file people still edit by hand. The `\\` is for the other case."""
+    assert encode_toml_value("a\nb\n") == f'{_Q3}\na\nb\n{_Q3}'
+    assert encode_toml_value("a\nb") == f'{_Q3}\na\nb\\\n{_Q3}'
+    assert tomllib.loads(f"k = {encode_toml_value('a\nb')}")["k"] == "a\nb"
+
+
+def test_a_bool_is_not_encoded_as_an_integer():
+    """`isinstance(True, int)` is True in Python, so the bool check must come first — or
+    `enabled = true` is written as `enabled = 1` and TOML types it as a number."""
+    assert encode_toml_value(True) == "true" and encode_toml_value(1) == "1"
+
+
+def test_a_short_list_is_inline_and_a_longer_one_is_one_per_line():
+    """Matching the style these files already use, so re-writing a list you didn't change
+    doesn't collapse six lines into one and show up as a diff nobody asked for."""
+    assert encode_toml_value(["only"]) == '["only"]'
+    assert "\n" in encode_toml_value(["a", "b"])
+
+
+# ── set_keys: replace ─────────────────────────────────────────────────────────
+
+def test_replacing_a_value_keeps_its_alignment_and_eol_comment():
+    out = set_keys(_LENS, {("viability", "model"): encode_toml_value("claude-opus-5-5")})
+    line = next(l for l in out.splitlines() if l.startswith("model"))
+    assert line == 'model   = "claude-opus-5-5"   # override [ai].model'
+
+
+def test_replacing_a_block_replaces_all_of_it():
+    out = set_keys(_LENS, {("viability", "prompt"): encode_toml_value("new prompt")})
+    assert tomllib.loads(out)["viability"]["prompt"] == "new prompt"
+    assert "Second line" not in out, "the old block's body was orphaned below the new value"
+
+
+def test_replacing_a_multiline_array_replaces_all_of_it():
+    out = set_keys(_LENS, {("viability", "reject_companies"): encode_toml_value(["Globex"])})
+    assert tomllib.loads(out)["viability"]["reject_companies"] == ["Globex"]
+    assert "Initech" not in out
+
+
+def test_a_comment_above_a_replaced_key_survives():
+    out = set_keys(_LENS, {("viability", "enabled"): "false"})
+    assert out.splitlines()[0] == "# Scoring for this search."
+
+
+def test_everything_outside_the_edit_is_byte_identical():
+    out = set_keys(_LENS, {("viability", "enabled"): "false"})
+    was, now = _LENS.splitlines(), out.splitlines()
+    differing = [i for i, (a, b) in enumerate(zip(was, now)) if a != b]
+    assert len(was) == len(now) and differing == [3 - 1]   # the `enabled` line only
+
+
+def test_a_comment_moves_above_when_the_new_value_is_a_block():
+    """A comment cannot ride on the opening line of a block — it would become part of the
+    string. Moving it up keeps something the user wrote; dropping it would not."""
+    out = set_keys(_LENS, {("viability", "model"): encode_toml_value("a\nb")})
+    assert tomllib.loads(out)["viability"]["model"] == "a\nb"
+    assert "# override [ai].model" in out
+    lines = out.splitlines()
+    assert lines[lines.index("# override [ai].model") + 1].startswith("model")
+
+
+# ── set_keys: insert, create, delete ──────────────────────────────────────────
+
+def test_a_new_key_joins_its_siblings_rather_than_landing_past_the_prompt():
+    out = set_keys(_LENS, {("viability", "auto_skip"): "true"})
+    assert tomllib.loads(out)["viability"]["auto_skip"] is True
+    lines = out.splitlines()
+    assert lines.index("auto_skip = true") > lines.index("enabled = true")
+
+
+def test_inserting_does_not_disturb_the_users_commented_note():
+    out = set_keys(_LENS, {("viability", "auto_skip_confidence"): encode_toml_value("medium")})
+    assert tomllib.loads(out)["viability"]["auto_skip_confidence"] == "medium"
+    assert '#auto_skip_confidence = "low"' in out
+
+
+def test_a_key_in_a_stanza_that_does_not_exist_creates_the_stanza():
+    out = set_keys("[basics]\ndb_path = \"jobs.db\"\n", {("ai", "model"): '"m"'})
+    assert tomllib.loads(out) == {"basics": {"db_path": "jobs.db"}, "ai": {"model": "m"}}
+
+
+def test_a_key_in_an_empty_stanza_lands_under_its_header():
+    out = set_keys("[basics]\n[ai]\n", {("basics", "db_path"): '"x.db"'})
+    assert tomllib.loads(out)["basics"] == {"db_path": "x.db"}
+
+
+def test_deleting_removes_the_assignment_and_nothing_else():
+    out = set_keys(_LENS, {("viability", "model"): None})
+    v = tomllib.loads(out)["viability"]
+    assert "model" not in v and v["enabled"] is True
+    assert "# override [ai].model" not in out, "the EOL comment belonged to that line"
+
+
+def test_deleting_a_block_removes_the_whole_block():
+    out = set_keys(_LENS, {("viability", "prompt"): None})
+    assert "prompt" not in tomllib.loads(out)["viability"]
+    assert "Second line" not in out
+
+
+def test_deleting_an_absent_key_is_a_no_op():
+    assert set_keys(_LENS, {("viability", "nope"): None}) == _LENS
+
+
+def test_several_keys_at_once_stay_consistent():
+    """Edits are applied highest-line-first so earlier indices stay valid. Applied in file
+    order instead, replacing a 40-line prompt with a 2-line one shifts every span below it."""
+    out = set_keys(_LENS, {("viability", "enabled"): "false",
+                           ("viability", "prompt"): encode_toml_value("short"),
+                           ("viability", "reject_domains"): encode_toml_value(["a.com"])})
+    v = tomllib.loads(out)["viability"]
+    assert (v["enabled"], v["prompt"], v["reject_domains"]) == (False, "short", ["a.com"])
+
+
+def test_an_array_of_tables_key_is_refused_rather_than_guessed():
+    """A lens file has `name` once per [[tasks]] entry. Keying spans by (stanza, key) keeps
+    only the LAST, so "set the feed label" would edit whichever entry came last and silently
+    leave the others — hence a refusal, with `within=` as the way to mean one entry."""
+    text = '[[tasks]]\nname = "a"\n[[tasks]]\nname = "b"\n'
+    with pytest.raises(ConfigError, match="array of tables"):
+        set_keys(text, {("tasks", "name"): '"c"'})
+
+
+def test_within_confines_the_edit_to_one_entry():
+    text = '[[tasks]]\nname = "a"\n[[tasks]]\nname = "b"\n'
+    out = set_keys(text, {("tasks", "name"): '"c"'}, within=(2, 4))
+    assert [t["name"] for t in tomllib.loads(out)["tasks"]] == ["a", "c"]
+
+
+def test_crlf_line_endings_are_preserved():
+    text = "[basics]\r\ndb_path = \"a.db\"\r\n"
+    out = set_keys(text, {("basics", "uploads_dir"): '"up"'}, nl="\r\n")
+    assert "\n" not in out.replace("\r\n", "") and tomllib.loads(out)["basics"]["uploads_dir"] == "up"
+
+
+# ── against the repo's own files ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["config.toml.DEFAULT", "search.toml.DEFAULT",
+                                  "config.toml.example", "aggregators.toml.DEFAULT"])
+def test_every_value_in_a_shipped_file_round_trips(name):
+    """Read each value, write it straight back, and require the FILE to come out byte-
+    identical. This is the test that found both scanner bugs — the orphaned array tail and a
+    multi-line string gaining a newline (which for a prompt means changing the scoring hash).
+    """
+    orig = (_REPO / name).read_text(encoding="utf-8")
+    for stanza, body in tomllib.loads(orig).items():
+        if not isinstance(body, dict) or stanza in ("company_aliases", "labels"):
+            continue
+        for key, value in body.items():
+            out = set_keys(orig, {(stanza, key): encode_toml_value(value)})
+            assert out == orig, f"{name}: re-writing {stanza}.{key} unchanged altered the file"
+
+
+def test_every_value_in_a_real_lens_file_round_trips():
+    """The same property for the shape that actually bit: a hand-written lens file, with its
+    aligned comments, its multi-line array and its long prompt."""
+    for stanza, body in tomllib.loads(_LENS).items():
+        for key, value in body.items():
+            assert set_keys(_LENS, {(stanza, key): encode_toml_value(value)}) == _LENS, \
+                f"re-writing {stanza}.{key} unchanged altered the file"
+
+
+# ── verify_candidate ──────────────────────────────────────────────────────────
+
+def _install(tmp_path) -> Path:
+    (tmp_path / "searches").mkdir(exist_ok=True)
+    (tmp_path / "searches" / "tpm.toml").write_text(
+        '[viability]\nprompt = "p"\n', encoding="utf-8")
+    p = tmp_path / "config.toml"
+    p.write_text('[basics]\napi_token = "t"\nauto_ghost_days = 60\n\n[[searches]]\n'
+                 'search_id = "tpm"\nsearch_config_file = "searches/tpm.toml"\n',
+                 encoding="utf-8")
+    return p
+
+
+def test_an_edit_that_changes_only_what_was_declared_is_accepted(tmp_path):
+    p = _install(tmp_path)
+    cand = set_keys(p.read_text(), {("basics", "auto_ghost_days"): "90"})
+    ok, msg = verify_candidate(p, {p: cand}, {"shared.auto_ghost_days"})
+    assert ok, msg
+
+
+def test_an_edit_that_moves_an_undeclared_key_is_refused(tmp_path):
+    """The guard that makes a hand-rolled writer safe: a bug that mangled an unrelated key,
+    dropped a search or re-ordered a list is caught here rather than discovered later."""
+    p = _install(tmp_path)
+    cand = set_keys(p.read_text(), {("basics", "auto_ghost_days"): "90"})
+    ok, msg = verify_candidate(p, {p: cand}, {"shared.auto_ghost"})
+    assert not ok and "auto_ghost_days" in msg
+
+
+def test_a_semantic_error_is_caught_before_writing(tmp_path):
+    """Not just a syntax error — the whole loader runs, so the tier split, the search_id
+    charset and a missing resume_file are all refusals rather than a config that won't load."""
+    p = _install(tmp_path)
+    ok, msg = verify_candidate(p, {p: p.read_text() + '\n[viability]\nprompt = "x"\n'}, set())
+    assert not ok and "per-search file" in msg
+
+
+def test_a_lens_candidate_is_verified_too(tmp_path):
+    p = _install(tmp_path)
+    lens = tmp_path / "searches" / "tpm.toml"
+    ok, msg = verify_candidate(p, {lens: '[ai]\nmodel = "x"\n'}, set())
+    assert not ok and "search file holds only" in msg
+
+
+def test_verify_writes_nothing_whatever_it_decides(tmp_path):
+    p = _install(tmp_path)
+    lens = tmp_path / "searches" / "tpm.toml"
+    before = {f: f.read_text() for f in (p, lens)}
+    verify_candidate(p, {p: "garbage ="}, set())
+    verify_candidate(p, {lens: '[viability]\nprompt = "other"\n'}, {"tpm.viability.prompt"})
+    assert {f: f.read_text() for f in (p, lens)} == before
+
+
+def test_the_snapshot_ignores_the_resume_folded_prompt(tmp_path):
+    """`_apply_resume` rewrites `config["viability"]["prompt"]` to fold the resume in, so a
+    snapshot built from `Search.config` would differ between two loads of identical files and
+    make every save look like it changed the prompt. The snapshot reads the declared side."""
+    p = _install(tmp_path)
+    (tmp_path / "searches" / "tpm.toml").write_text(
+        '[viability]\nprompt = "p"\nresume_file = "cv.md"\n', encoding="utf-8")
+    (tmp_path / "searches" / "cv.md").write_text("Ten years of things.\n", encoding="utf-8")
+    snap = config.effective_snapshot(config.load_config(p))
+    assert snap["tpm.viability.prompt"] == "p"
+
+
+# ── write_config_atomically ───────────────────────────────────────────────────
+
+def test_the_previous_file_is_kept_as_a_gitignored_backup(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text("old\n", encoding="utf-8")
+    assert write_config_atomically(p, "new\n") is None
+    assert p.read_text() == "new\n"
+    assert (tmp_path / "config.toml.backup").read_text() == "old\n"
+
+
+def test_the_backup_suffix_is_one_gitignore_covers():
+    """`.backup` is in .gitignore; the obvious `.bak` is NOT — and these files hold API
+    tokens, so the difference is whether a credential becomes stageable."""
+    ignored = (_REPO / ".gitignore").read_text(encoding="utf-8").split()
+    assert "*.backup" in ignored and "*.bak" not in ignored
+
+
+def test_no_temp_file_is_left_behind(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text("old\n", encoding="utf-8")
+    write_config_atomically(p, "new\n")
+    assert not list(tmp_path.glob("*.tmp"))

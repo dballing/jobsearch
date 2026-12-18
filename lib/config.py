@@ -607,8 +607,31 @@ def _apply_resume(config: dict, base_dir: Path) -> "Path | None":
     return resume_path
 
 
-def load_config(path) -> AppConfig:
+def _parse_toml_file(path: Path, candidates: "dict | None") -> dict:
+    """Parse one config file, preferring a caller-supplied candidate TEXT over the file on disk.
+
+    This is the seam that makes verify-before-write mean the whole loader rather than just
+    ``tomllib``. A settings save has to know that its edit survives every semantic check
+    ``load_config`` makes — the tier split, the search_id charset, a resume_file that must
+    exist — and the alternative (write it, then load, then roll back on failure) is a window
+    in which a cron run can pick up a config we already know is broken.
+    """
+    if candidates and path in candidates:
+        try:
+            return tomllib.loads(candidates[path])
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path}: not valid TOML — {e}") from e
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
     """Load the canonical config at ``path`` into an :class:`AppConfig`.
+
+    ``candidates`` maps a path to replacement TEXT, used instead of reading that file — see
+    :func:`verify_candidate`. Only the canonical and per-search files are substitutable;
+    everything else (the shipped defaults, the aggregator list, a resume) is read from disk,
+    because nothing writes those.
 
     The canonical config holds the system-wide stanzas and a ``[[searches]]`` manifest; each
     manifest entry names a per-search file holding that search's own stanzas. A search's
@@ -616,10 +639,9 @@ def load_config(path) -> AppConfig:
     :class:`ConfigError` on any malformed input — including the single-file shape this
     replaced, which is directed at the ``--splitlenses`` migrator."""
     path = Path(path)
-    if not path.exists():
+    if not path.exists() and not (candidates and Path(path) in candidates):
         raise ConfigError(f"Config file not found: {path}")
-    with open(path, "rb") as f:
-        canonical = tomllib.load(f)
+    canonical = _parse_toml_file(path, candidates)
 
     # The shipped defaults, with the user's file laid over them. Done here, once, rather than
     # as a fallback at each read site: `shared` is what every caller sees, so after this line
@@ -695,8 +717,7 @@ def load_config(path) -> AppConfig:
         sfile = path.parent / rel
         if not sfile.exists():
             raise ConfigError(f"{path}: search {sid!r} config file not found: {sfile}")
-        with open(sfile, "rb") as sf:
-            sdict = tomllib.load(sf)
+        sdict = _parse_toml_file(sfile, candidates)
         # A lens file holds ONLY search stanzas. Checked against the static tier list rather
         # than against whatever the canonical happens to declare: the old dynamic clash test
         # let a system stanza through whenever the canonical didn't use it (a lens could own
@@ -1225,3 +1246,347 @@ def trim_defaults(config_path) -> tuple[bool, str]:
         f"{DEFAULTS_SHIPPED}:\n{lines}\n"
         f"Re-add any you meant to PIN — a pinned value won't change when the shipped default "
         f"does. Previous file saved as {backup.name}.")
+
+
+# ── Writing a key back (the editable settings page) ───────────────────────────────────────
+#
+# Line-wise, like `_strip_keys` and app.py's alias writer, and for the same reason: parse →
+# mutate → re-emit would delete every comment in the file, and in this project the comments
+# ARE the documentation. What's new here is that this writer has to survive a real lens file,
+# where `[viability].prompt` is a multi-line triple-quoted block full of English prose — so a scanner
+# that only looked at one line at a time would mistake a sentence inside the prompt for an
+# assignment, and would replace the opening line of the block while leaving its body behind.
+#
+# The safety argument is NOT that this is incapable of mangling a file; it is that every
+# caller runs `verify_candidate` on the result and compares the reloaded config key-for-key
+# before anything is written. A mangling edit is refused, not prevented.
+
+# `key = ` at the start of a line. Deliberately not anchored to a value: the value may be on
+# the next line (a triple-quoted block) and may be anything at all.
+_ASSIGN_LINE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<key>[A-Za-z0-9_-]+)(?P<pad>[ \t]*)=(?P<rest>.*)$")
+
+# A trailing `# …` on an otherwise complete single-line assignment. Applied only to a value
+# that cannot contain a `#` unquoted (we re-split on the LAST quote first), so this never
+# eats a hash inside a string.
+_EOL_COMMENT_RE = re.compile(r"^(?P<value>.*?)(?P<gap>[ \t]+)(?P<comment>#.*)$")
+
+_MULTILINE_DELIMS = ('"""', "'''")
+
+
+def _unquoted_bracket_delta(s: str) -> int:
+    """``[`` minus ``]`` outside of quotes, for finding where a multi-line array ends.
+
+    Quote-aware because a reject-list entry may legitimately contain a bracket, and a naive
+    count would then stop consuming the array partway and leave its tail orphaned below the
+    replacement — which is a file that no longer parses. Stops at an unquoted ``#``: anything
+    after it is a comment.
+    """
+    depth, quote, i = 0, "", 0
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c in ("'", '"'):
+            quote = c
+        elif c == "#":
+            break
+        elif c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        i += 1
+    return depth
+
+
+def _multiline_delim(rest: str) -> "str | None":
+    """The multi-line delimiter a value STARTS with and does not close on the same line."""
+    v = rest.strip()
+    for d in _MULTILINE_DELIMS:
+        if v.startswith(d):
+            # `x = """one line"""` opens and closes; only an unterminated one spans lines.
+            return None if len(v) >= 2 * len(d) and v.endswith(d) else d
+    return None
+
+
+def assignment_spans(lines: list[str]) -> list[tuple[str, str, int, int]]:
+    """Every LIVE assignment in a TOML file, as ``(stanza, key, start, end)`` half-open spans.
+
+    Skips commented-out lines (a `#auto_skip_confidence = "low"` in a real lens file is a note,
+    not a setting) and everything inside a multi-line value, which is what keeps a sentence in
+    the middle of a prompt from registering as a key. `end` is one past the assignment's last
+    line, so a triple-quoted block's span covers the whole block and replacing it replaces all
+    of it.
+
+    Public (no underscore) because the array-of-tables helpers and the tests both need it, and
+    because "which lines is this key" is the one question the whole writer is built on.
+    """
+    spans: list[tuple[str, str, int, int]] = []
+    stanza = ""
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if m := _HEADER_RE.match(line):
+            stanza = m.group("name").split(".")[0]
+            i += 1
+            continue
+        if line.lstrip().startswith("#"):
+            i += 1
+            continue
+        if a := _ASSIGN_LINE_RE.match(line.rstrip("\r\n")):
+            start = i
+            rest = a.group("rest")
+            if delim := _multiline_delim(rest):
+                i += 1
+                while i < len(lines) and delim not in lines[i]:
+                    i += 1
+                i = min(i + 1, len(lines))      # include the closing delimiter line
+            elif (depth := _unquoted_bracket_delta(rest)) > 0:
+                # A multi-line array — the shape these files use for a reject-list. Consume
+                # through the closing bracket, or a replacement orphans the entries below it.
+                i += 1
+                while i < len(lines) and depth > 0:
+                    depth += _unquoted_bracket_delta(lines[i])
+                    i += 1
+            else:
+                i += 1
+            spans.append((stanza, a.group("key"), start, i))
+            continue
+        i += 1
+    return spans
+
+
+def encode_toml_value(value: object) -> str:
+    """One config value as TOML source text.
+
+    A string containing a newline becomes a triple-quoted block, because that is the shape these files
+    already use for prompts and the shape a human would hand-write — a 5,000-character prompt
+    emitted as one escaped single-line string is technically valid and unreadable, and this
+    file is still meant to be editable by hand.
+    """
+    if isinstance(value, bool):                 # before int: bool IS an int in Python
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        items = [encode_toml_value(v) for v in value]
+        # One entry inline, several one-per-line — which is the style these files already
+        # use (`reject_domains = ["join.com"]` beside a six-line `reject_companies`), and the
+        # style the reject-list's own comment argues for as the list grows. Matching it means
+        # re-writing a list you didn't change comes out near-identical instead of collapsing
+        # six lines into one and showing up as a diff nobody asked for.
+        if len(items) <= 1:
+            return "[" + ", ".join(items) + "]"
+        body = "".join(f"\n     {it}," for it in items)
+        return "[" + body + "\n ]"
+    s = str(value)
+    if "\n" not in s:
+        return toml_basic_string(s)
+    # A literal `"""` inside the text would close the block early, and a trailing `"` would
+    # merge with the closing delimiter — escape both rather than silently emitting bad TOML.
+    body = s.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+    if body.endswith('"'):
+        body = body[:-1] + '\\"'
+    # TOML strips the newline immediately after the opening delimiter, so adding one is what
+    # makes the block start on its own line — the shape every prompt in these files has.
+    #
+    # The CLOSING end is where this goes wrong invisibly, because the newline BEFORE the
+    # delimiter is part of the value. Emitting one unconditionally was a real bug: a value
+    # already ending in a newline (which every prompt does) came back with an extra one, and
+    # for `prompt` a changed value means a changed scoring hash.
+    #
+    # Both branches below produce the CORRECT value; they differ only in text. The point of
+    # the first is that the common case stays the shape a human wrote — appending a
+    # line-continuation `\` to a prompt that already ends in a newline would be a stray
+    # backslash line in a file people still edit by hand. The `\` is needed only when the
+    # value does NOT end in a newline, where it tells TOML to drop the one before the
+    # delimiter.
+    if body.endswith("\n"):
+        return f'"""\n{body}"""'
+    return f'"""\n{body}\\\n"""'
+
+
+def _render_assignment(key: str, encoded: str, *, indent: str = "", pad: str = " ",
+                       comment: str = "", gap: str = "  ", nl: str = "\n") -> str:
+    """One `key = value` line (or block), keeping the old line's spacing and EOL comment.
+
+    A comment cannot ride on the opening line of a triple-quoted block — it would become part
+    of the
+    string — so when the new value is multi-line the comment moves to its own line ABOVE.
+    Dropping it instead would quietly delete something the user wrote.
+    """
+    head = f"{indent}{key}{pad}= "
+    if "\n" in encoded:
+        above = f"{indent}{comment}{nl}" if comment else ""
+        return above + head + encoded.replace("\n", nl) + nl
+    tail = f"{gap}{comment}" if comment else ""
+    return head + encoded + tail + nl
+
+
+def _split_eol_comment(rest: str) -> tuple[str, str, str]:
+    """A single-line assignment's ``(value, gap, comment)``.
+
+    The comment is only recognised after the value's last quote, so a `#` inside a string
+    stays in the string. An unquoted value (a number, a bool, a bare array) has no such
+    protection and is split on the first ` #`, which is correct for those.
+    """
+    body = rest.rstrip("\r\n")
+    last_quote = max(body.rfind('"'), body.rfind("'"))
+    head, tailpos = ("", 0) if last_quote < 0 else (body[:last_quote + 1], last_quote + 1)
+    if m := _EOL_COMMENT_RE.match(body[tailpos:]):
+        return head + m.group("value"), m.group("gap"), m.group("comment")
+    return body, "", ""
+
+
+def set_keys(text: str, changes: dict[tuple[str, str], "str | None"], nl: str = "\n",
+             *, within: "tuple[int, int] | None" = None) -> str:
+    """``text`` with each ``(stanza, key)`` set to an encoded value, or deleted when None. Pure.
+
+    Three cases per key, in order: the assignment exists (replace it in place, keeping its
+    indent, its `=` alignment and any trailing comment); the stanza exists but the key doesn't
+    (insert after the stanza's last assignment, so new keys join their siblings rather than
+    landing past a long prompt); neither exists (append the stanza at the end of the file).
+
+    ``within`` confines the whole operation to a line range, which is what lets the
+    array-of-tables helpers reuse this for one `[[tasks]]` entry without a second
+    implementation: the same "find the span, replace or insert" logic, bounded.
+
+    Everything outside the touched lines is byte-identical, comments included.
+    """
+    lines = text.splitlines(keepends=True)
+    lo, hi = within if within else (0, len(lines))
+    found = [(s, k, a, b) for s, k, a, b in assignment_spans(lines) if lo <= a < hi]
+    # An array of tables repeats its keys — a lens file has `name` once per [[tasks]] entry.
+    # Keying spans by (stanza, key) would silently keep only the LAST, so "set the feed label"
+    # would edit whichever entry happened to come last and leave the others alone. Refused
+    # rather than guessed: the caller means ONE entry and must say which, via `within`.
+    seen: dict[tuple[str, str], int] = {}
+    for s, k, _a, _b in found:
+        seen[(s, k)] = seen.get((s, k), 0) + 1
+    if dupes := sorted(key for key, n in seen.items() if n > 1 and key in changes):
+        raise ConfigError(
+            f"{dupes} appear more than once in this range — that is an array of tables, so "
+            f"pass `within=` the one entry you mean rather than letting the last win.")
+    # Highest line first, so each edit's indices stay valid for the ones not yet applied.
+    spans = {(s, k): (a, b) for s, k, a, b in found}
+    pending = dict(changes)
+    for (stanza, key), (a, b) in sorted(spans.items(), key=lambda kv: -kv[1][0]):
+        if (stanza, key) not in pending:
+            continue
+        encoded = pending.pop((stanza, key))
+        if encoded is None:
+            lines[a:b] = []
+            continue
+        m = _ASSIGN_LINE_RE.match(lines[a].rstrip("\r\n"))
+        if b - a > 1:                            # was a block: no EOL comment to preserve
+            value, gap, comment = "", "  ", ""
+        else:
+            value, gap, comment = _split_eol_comment(m.group("rest"))
+        lines[a:b] = [_render_assignment(key, encoded, indent=m.group("indent"),
+                                         pad=m.group("pad") or " ", comment=comment,
+                                         gap=gap or "  ", nl=nl)]
+    if not pending:
+        return "".join(lines)
+
+    # Insert what's left. Grouped by stanza so two new keys in one table arrive together.
+    by_stanza: dict[str, list[tuple[str, str]]] = {}
+    for (stanza, key), encoded in pending.items():
+        if encoded is not None:                  # deleting an absent key is already done
+            by_stanza.setdefault(stanza, []).append((key, encoded))
+    for stanza, items in by_stanza.items():
+        rendered = [_render_assignment(k, v, nl=nl) for k, v in items]
+        tail = [b for s, _k, _a, b in assignment_spans(lines) if s == stanza]
+        if tail:
+            at = max(tail)
+            lines[at:at] = rendered
+            continue
+        header = next((i for i, l in enumerate(lines)
+                       if (h := _HEADER_RE.match(l)) and h.group("name").split(".")[0] == stanza),
+                      None)
+        if header is not None:
+            lines[header + 1:header + 1] = rendered
+        else:
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                lines[-1] += nl
+            lines += [nl, f"[{stanza}]{nl}"] + rendered
+    return "".join(lines)
+
+
+def effective_snapshot(cfg: "AppConfig") -> dict:
+    """Everything a config DECIDES, flattened for key-for-key comparison before/after a write.
+
+    Built from the declared files (`raw_canonical` / `Search.own`) plus the shared globals,
+    deliberately NOT from `Search.config`: `_apply_resume` rewrites the viability prompt there
+    to fold the whole resume in, so two loads of the same files differ there whenever the
+    resume file is re-read. Comparing the declared side answers the question a save actually
+    asks — "did I change anything other than what I meant to?".
+    """
+    snap: dict = {f"shared.{k}": v for k, v in cfg.shared.items() if k != "searches"}
+    snap["searches"] = [s.id for s in cfg.searches]
+    for s in cfg.searches:
+        for stanza, body in (s.own or {}).items():
+            if isinstance(body, dict):
+                for key, val in body.items():
+                    snap[f"{s.id}.{stanza}.{key}"] = val
+            else:
+                snap[f"{s.id}.{stanza}"] = body
+    return snap
+
+
+def verify_candidate(canonical_path, candidates: "dict[Path, str]",
+                     expect_changed: "set[str] | None" = None) -> tuple[bool, str]:
+    """Would these replacement file texts load, and change only what was intended?
+
+    Returns ``(ok, message)`` and touches nothing. Two checks, and the second is the one that
+    earns its keep: the candidate must LOAD (every ``ConfigError`` the real loader can raise,
+    not just a TOML syntax error), and the resulting config must differ from the current one
+    in exactly ``expect_changed`` — so a writer bug that mangled an unrelated key, dropped a
+    search, or re-ordered a list is refused rather than written and discovered later.
+
+    Pass ``expect_changed=None`` to skip the second check (a caller that is adding a whole
+    search can't enumerate its keys in advance).
+    """
+    canonical_path = Path(canonical_path)
+    try:
+        before = effective_snapshot(load_config(canonical_path))
+    except ConfigError as e:
+        return False, f"refused: the config does not currently load ({e})"
+    try:
+        after = effective_snapshot(load_config(canonical_path, candidates))
+    except ConfigError as e:
+        return False, f"refused: the edit would not load — {e}"
+    if expect_changed is None:
+        return True, ""
+    moved = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+    if unexpected := sorted(moved - expect_changed):
+        return False, (f"refused: the edit would also change {unexpected}, which nothing asked "
+                       f"for. Nothing was written.")
+    return True, ""
+
+
+def write_config_atomically(path, text: str) -> "str | None":
+    """Back up ``path``, then replace it with ``text``. Returns an error message, or None.
+
+    Backup suffix is `.backup`, which `.gitignore` already covers — the obvious `.bak` is
+    **not** covered, and these files hold API tokens. Temp-then-rename so a full disk surfaces
+    at flush/close and the rename never happens, leaving the live file untouched; the
+    half-written temp is removed so a later retry can't inherit a stale one and so nothing
+    litters a directory people read by hand.
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        if path.exists():
+            path.with_name(path.name + ".backup").write_text(
+                path.read_text(encoding="utf-8"), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return f"could not write {path.name} ({e}); nothing was changed."
+    return None
