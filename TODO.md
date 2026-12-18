@@ -107,6 +107,24 @@ Open questions:
 
 Discussed: 2026-12-17.
 
+## First run: the app cannot bootstrap an empty database
+
+`ingest.SCHEMA` is the only thing that CREATEs the tables, and only `ingest.open_db` runs it.
+`app._migrate()` just adds columns to what it assumes is already there, so a brand-new
+install that opens the UI before its first `./ingest.sh` dies on the first `ALTER TABLE jobs`
+with `sqlite3.OperationalError: no such table: jobs`. Found 2026-12-18 while standing a
+scratch app up against a fresh DB; not a regression, and invisible to the suite because
+`conftest.py` builds its DB through the ingest path.
+
+Deliberately deferred to the packaging/wizard phase rather than patched in isolation: "what
+happens when the app starts with no config and no DB" is one question, and answering half of
+it — create the tables, then serve an empty UI with no searches configured and no feeds —
+only moves the dead end one screen later. The likely shape is that the wizard owns first-run
+setup end to end (write `config.toml`, create the DB, then hand off), with `_migrate` calling
+the shared schema helper as a safety net rather than as the bootstrap path.
+
+Discussed: 2026-12-18.
+
 ## Deleted: tools/import_linkedin.py (2026-12-17)
 
 Recorded here because the deletion is a decision, not just a cleanup. The tool bulk-imported
