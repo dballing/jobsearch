@@ -516,6 +516,15 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     alternatives, so gating it too would put a dialog in front of a mistake that already
     announces itself. It is a confirm rather than a refusal because the listing is up to 24h
     old and the task may have been created five minutes ago.
+- **The create-a-search FORM is on the shared tab; the way in is the TAB BAR.** The form has
+  to live there — `[[searches]]` is a `config.toml` stanza — but it first shipped reachable
+  only by scrolling past every advanced card on that tab, which is to say not reachable, and
+  was reported as missing. `jumpToNewSearch()` switches tab, scrolls, flashes the card and
+  focuses the field; the card moved above the advanced pass so scrolling finds it too.
+  `test_the_tab_bar_button_points_at_something_that_exists` parses the ids and selectors out
+  of that function and checks the page actually has them — renaming either leaves a button
+  that silently does nothing, the same invisible-to-a-hand-check failure as a truncated
+  `onclick`.
 - **Creating a search writes the LENS FILE first and verifies BOTH candidates together.**
   `POST /settings/search` + `config.new_lens_text` / `manifest_entry_text` /
   `validate_new_search_id` / `expected_new_search_keys`. The ordering is `split_lenses`'s

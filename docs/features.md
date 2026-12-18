@@ -443,8 +443,10 @@ What it covers:
   created has no feeds yet, so there'd be no backlog to skip. If it can't be done (an ingest
   is running, or Apify is unreachable) the feed is still added and the page gives you the
   `./ingest.sh --seed <search>` command to run later.
-- **Adding a search**, on the `config.toml` tab — a short id (permanent: it names the file
-  and tags every job the search tracks) and a display name. It's created empty on purpose:
+- **Adding a search** — the **+ New search** entry at the end of the tab bar, which takes you
+  to the form on the `config.toml` tab (that's where the list of searches is stored, even
+  though everything a search says about itself lives in its own file). A short id — permanent:
+  it names the file and tags every job the search tracks — and a display name. It's created empty on purpose:
   no criteria, no feeds, scoring off. Fill those in on its own tab, which appears
   immediately. Two files are written — the search's own, then the entry in `config.toml`
   that points at it — and neither is written unless both would load, so a half-created

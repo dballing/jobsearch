@@ -257,3 +257,28 @@ def test_the_route_passes_those_keys_rather_than_waiving_the_check(installed, cl
     assert status == 400 and "shared.ai" in data["message"]
     assert canonical.read_text() == before
     assert not (searches / "eu-tpm.toml").exists()
+
+
+def test_the_tab_bar_button_points_at_something_that_exists(installed, client):
+    """The form lives on the shared tab (because `[[searches]]` is a config.toml stanza) but
+    is reached from the tab bar, where searches are represented — it was shipped reachable
+    only by scrolling past every advanced card, which is to say not reachable, and was
+    reported as missing.
+
+    Two halves, and the second is why this is worth a test rather than a look: the button has
+    to be in the bar, and the ids it scrolls to and focuses have to be the ids the card
+    actually has. Renaming either would leave a button that silently does nothing — the same
+    failure class as the truncated `onclick` handlers, and just as invisible to a hand-check.
+    """
+    import re
+
+    html = client.get("/settings").get_data(as_text=True)
+    start = html.index('id="settingsTabs"')
+    bar = html[start:html.index("</ul>", start)]
+    assert "jumpToNewSearch()" in bar
+
+    body = re.search(r"function jumpToNewSearch\(\) \{(.*?)\n\}", html, re.S).group(1)
+    for target in re.findall(r"getElementById\('([^']+)'\)", body):
+        assert f'id="{target}"' in html, target
+    for sel in re.findall(r"querySelector\('\[([^\]]+)\]'\)", body):
+        assert f"{sel}" in html, sel
