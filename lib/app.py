@@ -4676,6 +4676,16 @@ def settings_apify_create():
     search = cfg.get_search(search_id) if search_id else None
     if search_id and search is None:
         errors.append(f"No such search: {search_id}")
+    # The duplicate-feed refusal `settings_feeds` makes, made HERE, before anything exists on
+    # Apify: `_append_feed` leaves it to its caller, and discovering it after the task and
+    # schedule are created would leave them running with nothing reading them. A feed by this
+    # name with no task behind it (the name is free on Apify, checked below) is a leftover the
+    # user should look at, not one to silently grow a second entry beside — that is the
+    # starvation trap `duplicate_feed_message` describes.
+    if search and any(str(t.get("name") or "") == task_name
+                      for t in (search.own or {}).get("tasks") or []):
+        errors.append(f"“{search.name}” already has a feed called {task_name!r}. Pick another "
+                      f"name, or remove that feed first.")
     fresh = apify_catalog.load_catalog(token, ttl=0)
     if fresh is None:
         return jsonify(error="unreachable", message=(
