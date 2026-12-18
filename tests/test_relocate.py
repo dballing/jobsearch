@@ -1,0 +1,426 @@
+"""Moving the two startup-pinned paths: the database file and the attachments folder.
+
+Every test here asserts the FILES, not the status code. These are the only settings whose
+change is an irreversible filesystem operation, and the two ways to get it wrong are both
+silent: strand every attachment record, or serve an empty database that looks exactly like a
+working one with no jobs yet.
+"""
+import os
+import sqlite3
+import stat
+import shutil
+
+import pytest
+
+import app
+import ingest
+import relocate
+import runlock
+from conftest import TEST_SEARCH_ID
+
+
+def _db_with(tmp_path, attachments=(), *, name="jobs.db"):
+    """A real database (full schema) holding `(job_id, attachment_id, stored_name)` rows."""
+    path = tmp_path / name
+    conn = ingest.open_db(str(path))
+    for job_id, aid, stored in attachments:
+        conn.execute("INSERT OR IGNORE INTO jobs (job_id, title, company, first_seen, raw) "
+                     "VALUES (?, 'T', 'C', '2026-12-01', '{}')", (job_id,))
+        conn.execute("INSERT INTO job_attachments (job_id, attachment_id, stored_name, "
+                     "original_name, content_type, size, uploaded_at) "
+                     "VALUES (?, ?, ?, 'cv.pdf', 'application/pdf', 3, '2026-12-01')",
+                     (job_id, aid, stored))
+    conn.commit()
+    conn.close()
+    return path
+
+
+# ── ensure_schema: the first-run bootstrap ────────────────────────────────────────────
+
+def test_the_app_can_bootstrap_an_empty_database(tmp_path, monkeypatch):
+    """`_migrate` only ALTERs tables it assumes exist, so a fresh install that opened the UI
+    before its first ./ingest.sh died on `no such table: jobs`. PRAGMA table_info on a missing
+    table returns an empty list rather than raising, so the column guards protected nothing."""
+    fresh = tmp_path / "brand-new.db"
+    conn = sqlite3.connect(fresh)
+    conn.row_factory = sqlite3.Row
+    ingest.ensure_schema(conn)
+    app._migrate(conn)                       # the combination that used to raise
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"jobs", "job_search_state", "spend_ledger"} <= tables
+    conn.close()
+
+
+def test_a_relocated_fresh_database_gets_the_app_migrations_too(tmp_path):
+    """create_database is the BASE schema only. A dozen later columns and whole tables
+    (company_hotlist among them) come from app._migrate, and stopping at the base produced a
+    database the app opened happily and then 500d on the first job list."""
+    target = tmp_path / "fresh.db"
+    assert relocate.create_database(target) is None
+    base = {r[0] for r in sqlite3.connect(target).execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "jobs" in base and "company_hotlist" not in base   # the premise
+    conn = sqlite3.connect(target)
+    conn.row_factory = sqlite3.Row
+    app._migrate(conn)
+    after = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "company_hotlist" in after
+    conn.close()
+
+
+# ── The writer lock ───────────────────────────────────────────────────────────────────
+
+def test_the_lock_probe_returns_none_rather_than_exiting(tmp_path, monkeypatch):
+    """acquire_run_lock exits(0) by design, which is right for cron and impossible in a
+    request handler."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    db = str(tmp_path / "jobs.db")
+    first = runlock.try_acquire_run_lock(db)
+    assert first is not None
+    # Same process, second handle: flock is per-fd, so this is a genuine second holder.
+    assert runlock.try_acquire_run_lock(db) is None
+    first.close()
+    second = runlock.try_acquire_run_lock(db)
+    assert second is not None
+    second.close()
+
+
+# ── destination_problem ───────────────────────────────────────────────────────────────
+
+def test_an_existing_destination_is_refused(tmp_path):
+    (tmp_path / "taken.db").write_text("x")
+    assert "already exists" in relocate.destination_problem(tmp_path / "taken.db")
+
+
+def test_a_destination_whose_folder_is_missing_is_refused(tmp_path):
+    assert "doesn't exist" in relocate.destination_problem(tmp_path / "nope" / "jobs.db")
+
+
+def test_a_destination_inside_a_file_is_refused(tmp_path):
+    (tmp_path / "afile").write_text("x")
+    assert "isn't a folder" in relocate.destination_problem(tmp_path / "afile" / "jobs.db")
+
+
+def test_an_unwritable_destination_is_refused(tmp_path):
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert "isn't writable" in relocate.destination_problem(ro / "jobs.db")
+    finally:
+        ro.chmod(stat.S_IRWXU)
+
+
+def test_a_clean_destination_has_no_problem(tmp_path):
+    assert relocate.destination_problem(tmp_path / "fine.db") is None
+
+
+# ── move_database ─────────────────────────────────────────────────────────────────────
+
+def test_moving_a_database_takes_its_data_and_leaves_no_sidecars(tmp_path):
+    src = _db_with(tmp_path, [("j1", "a1", "x.pdf")])
+    dest = tmp_path / "moved" / "jobs.db"
+    (tmp_path / "moved").mkdir()
+    assert relocate.move_database(src, dest) is None
+    assert not src.exists() and dest.exists()
+    assert relocate.sidecar_paths(src) == [] and relocate.sidecar_paths(dest) == []
+    assert sqlite3.connect(dest).execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+
+
+def test_committed_rows_living_only_in_the_wal_survive_the_move(tmp_path):
+    """The hazard the checkpoint exists for, demonstrated rather than asserted about.
+
+    Three files cannot be moved atomically, and the worst of the possible outcomes — the main
+    file moved, the `-wal` left behind — is silent loss of the last committed transactions.
+
+    The state under test is a `-wal` that OUTLIVED its process: closing the last connection
+    checkpoints and deletes it, so a test that tidies up first proves nothing (an earlier
+    version of this did exactly that, and survived deleting the checkpoint call). A crashed
+    ingest, or any reader still attached, leaves one — the live database has had both.
+    Staged by copying the pair out from under an open connection, which is the same bytes on
+    disk a crash leaves.
+    """
+    src = _db_with(tmp_path)
+    live = sqlite3.connect(src)
+    live.execute("INSERT INTO jobs (job_id, title, company, first_seen, raw) "
+                 "VALUES ('wal1', 'T', 'C', '2026-12-01', '{}')")
+    live.commit()
+    wal = src.with_name(src.name + "-wal")
+    assert wal.exists(), "premise: WAL mode kept the commit out of the main file"
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    shutil.copyfile(src, staged / "jobs.db")
+    shutil.copyfile(wal, staged / "jobs.db-wal")
+    live.close()
+
+    # The main file ALONE does not have the row — which is what a move of `jobs.db` on its own
+    # would hand you, with nothing to indicate anything was lost.
+    alone = tmp_path / "alone.db"
+    shutil.copyfile(staged / "jobs.db", alone)
+    assert sqlite3.connect(alone).execute(
+        "SELECT COUNT(*) FROM jobs WHERE job_id='wal1'").fetchone()[0] == 0
+
+    dest = tmp_path / "proper.db"
+    assert relocate.move_database(staged / "jobs.db", dest) is None
+    assert relocate.sidecar_paths(staged / "jobs.db") == []   # nothing stranded behind
+    assert sqlite3.connect(dest).execute(
+        "SELECT COUNT(*) FROM jobs WHERE job_id='wal1'").fetchone()[0] == 1
+
+
+def test_moving_onto_an_existing_file_leaves_both_alone(tmp_path):
+    src = _db_with(tmp_path)
+    dest = tmp_path / "taken.db"
+    dest.write_text("do not clobber")
+    assert "already exists" in relocate.move_database(src, dest)
+    assert src.exists() and dest.read_text() == "do not clobber"
+
+
+def test_moving_a_database_that_is_not_there_is_refused(tmp_path):
+    assert "nothing to move" in relocate.move_database(tmp_path / "ghost.db",
+                                                       tmp_path / "x.db")
+
+
+def test_a_failed_move_leaves_the_database_where_it_was(tmp_path):
+    src = _db_with(tmp_path, [("j1", "a1", "x.pdf")])
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert relocate.move_database(src, ro / "jobs.db") is not None
+        assert src.exists()
+        assert sqlite3.connect(src).execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+    finally:
+        ro.chmod(stat.S_IRWXU)
+
+
+# ── Attachments ───────────────────────────────────────────────────────────────────────
+
+def test_records_and_files_are_counted_separately(tmp_path):
+    """An attachment fans out to every member of a fuzzy-match group, so one file routinely
+    has several rows. Quoting only the row count would overstate what there is to move."""
+    db = _db_with(tmp_path, [("j1", "a1", "same.pdf"), ("j2", "a1", "same.pdf"),
+                             ("j3", "a2", "other.pdf")])
+    rows, names = relocate.attachment_inventory(sqlite3.connect(db))
+    assert rows == 3 and names == ["other.pdf", "same.pdf"]
+
+
+def test_a_database_with_no_attachment_table_counts_zero(tmp_path):
+    bare = tmp_path / "bare.db"
+    sqlite3.connect(bare).execute("CREATE TABLE t (x)")
+    assert relocate.attachment_inventory(sqlite3.connect(bare)) == (0, [])
+
+
+def test_only_the_files_the_database_names_are_moved(tmp_path):
+    """Not the whole directory: uploads/ can hold a file left behind by a deleted attachment,
+    and sweeping those along would quietly include things nothing is tracking. (The live
+    folder had exactly one such stray when this was built.)"""
+    db = _db_with(tmp_path, [("j1", "a1", "kept.pdf")])
+    old, new = tmp_path / "uploads", tmp_path / "elsewhere"
+    old.mkdir()
+    (old / "kept.pdf").write_bytes(b"yes")
+    (old / "stray.pdf").write_bytes(b"orphan")
+    moved, err = relocate.move_uploads(sqlite3.connect(db), old, new)
+    assert (moved, err) == (1, None)
+    assert (new / "kept.pdf").exists() and not (new / "stray.pdf").exists()
+    assert (old / "stray.pdf").read_bytes() == b"orphan"
+
+
+def test_a_name_collision_moves_nothing_at_all(tmp_path):
+    # Checked for every file BEFORE any of them moves: a half-moved attachment set is
+    # indistinguishable from a partly-corrupt one, since the DB says they're all in one place.
+    db = _db_with(tmp_path, [("j1", "a1", "a.pdf"), ("j2", "a2", "dup.pdf")])
+    old, new = tmp_path / "uploads", tmp_path / "elsewhere"
+    old.mkdir(), new.mkdir()
+    (old / "a.pdf").write_bytes(b"src-a")
+    (old / "dup.pdf").write_bytes(b"src-dup")
+    (new / "dup.pdf").write_bytes(b"already here")
+    moved, err = relocate.move_uploads(sqlite3.connect(db), old, new)
+    assert moved == 0 and "already in" in err
+    assert (old / "a.pdf").exists() and (old / "dup.pdf").exists()
+    assert (new / "dup.pdf").read_bytes() == b"already here"
+    assert not (new / "a.pdf").exists()
+
+
+def test_a_failure_part_way_through_puts_back_what_moved(tmp_path, monkeypatch):
+    db = _db_with(tmp_path, [("j1", "a1", "one.pdf"), ("j2", "a2", "two.pdf")])
+    old, new = tmp_path / "uploads", tmp_path / "elsewhere"
+    old.mkdir()
+    for n in ("one.pdf", "two.pdf"):
+        (old / n).write_bytes(n.encode())
+    real_move, calls = shutil.move, []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) == 2:
+            raise OSError("disk went away")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(relocate.shutil, "move", flaky)
+    moved, err = relocate.move_uploads(sqlite3.connect(db), old, new)
+    assert moved == 0 and "Nothing was moved" in err
+    assert sorted(p.name for p in old.glob("*.pdf")) == ["one.pdf", "two.pdf"]
+
+
+def test_records_pointing_at_absent_files_are_reported(tmp_path):
+    # Needed both before a start-fresh ("this many will point at nothing") and after a move,
+    # where the natural reading of a stranded file is "the move lost it".
+    db = _db_with(tmp_path, [("j1", "a1", "here.pdf"), ("j2", "a2", "gone.pdf")])
+    up = tmp_path / "uploads"
+    up.mkdir()
+    (up / "here.pdf").write_bytes(b"x")
+    assert relocate.missing_attachment_files(sqlite3.connect(db), up) == ["gone.pdf"]
+
+
+# ── The routes ────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def client():
+    app.app.config.update(TESTING=True)
+    return app.app.test_client()
+
+
+@pytest.fixture
+def relocatable(config_file, tmp_path, monkeypatch):
+    """App pointed at a throwaway DB and uploads dir, with both pinned globals restorable.
+
+    `_PINNED_STARTUP` is set per key rather than wholesale so a test that relocates can't
+    leak a tmp path into the rest of the suite — `_repoint_pinned` mutates it in place.
+    """
+    db = _db_with(tmp_path, [("j1", "a1", "cv.pdf")])
+    uploads = tmp_path / "uploads"
+    uploads.mkdir(exist_ok=True)
+    (uploads / "cv.pdf").write_bytes(b"pdf")
+    canonical = config_file(
+        f'[basics]\ndb_path     = "{db}"\nuploads_dir = "{uploads}"\n',
+        lens='[viability]\nenabled = false\n')
+    monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
+    monkeypatch.setattr(app, "_active_mtime", 0.0)
+    monkeypatch.setattr(app, "DB_PATH", str(db))
+    monkeypatch.setattr(app, "UPLOADS_DIR", str(uploads))
+    monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (str(db), False))
+    monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (str(uploads), False))
+    monkeypatch.setenv("HOME", str(tmp_path))      # keep the lock file out of the real cache
+    return canonical, db, uploads
+
+
+def _move(client, **body):
+    resp = client.post("/settings/relocate", json=body)
+    return resp.status_code, resp.get_json()
+
+
+def test_the_preview_reports_this_installs_own_numbers(relocatable, client, tmp_path):
+    _canonical, _db, _uploads = relocatable
+    data = client.get("/settings/relocate?field=basics.uploads_dir"
+                      f"&to={tmp_path / 'new'}").get_json()
+    assert data["attachment_rows"] == 1 and data["attachment_files"] == 1
+    assert data["already_missing"] == 0 and data["exists"] is False
+
+
+def test_relocating_an_uncatalogued_field_is_a_404(relocatable, client, tmp_path):
+    assert client.get("/settings/relocate?field=ai.model&to=/tmp/x").status_code == 404
+
+
+def test_a_relocation_needs_an_explicit_choice(relocatable, client, tmp_path):
+    """No default for move-vs-fresh. A wrong guess either strands every attachment record or
+    silently serves an empty database, and neither announces itself."""
+    _canonical, db, _uploads = relocatable
+    status, _ = _move(client, field="basics.db_path", to=str(tmp_path / "x.db"))
+    assert status == 400 and db.exists()
+
+
+def test_relocating_to_where_it_already_is_is_refused(relocatable, client):
+    _canonical, db, _uploads = relocatable
+    status, _ = _move(client, field="basics.db_path", to=str(db), mode="move")
+    assert status == 400 and db.exists()
+
+
+def test_a_concurrent_ingest_blocks_a_database_move(relocatable, client, tmp_path):
+    """The lock is HELD for the move, not probed. "Was it free a moment ago" is not a question
+    worth asking when an hourly cron ingest can start in that moment."""
+    _canonical, db, _uploads = relocatable
+    held = runlock.try_acquire_run_lock(str(db))
+    try:
+        status, data = _move(client, field="basics.db_path",
+                             to=str(tmp_path / "x.db"), mode="move")
+        assert status == 409 and data["error"] == "busy"
+        assert db.exists() and not (tmp_path / "x.db").exists()
+    finally:
+        held.close()
+
+
+def test_an_env_override_refuses_rather_than_moving_data_nothing_will_read(
+        relocatable, client, tmp_path, monkeypatch):
+    # JOBSEARCH_DB makes the file value permanently inert, so the move would succeed and the
+    # process would keep using the old path — the one case the restart banner can't even be
+    # right about.
+    _canonical, db, _uploads = relocatable
+    monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (str(db), True))
+    status, data = _move(client, field="basics.db_path",
+                         to=str(tmp_path / "x.db"), mode="move")
+    assert status == 409 and "environment variable" in data["message"]
+    assert db.exists()
+
+
+def test_moving_the_database_writes_the_path_and_repoints_the_process(
+        relocatable, client, tmp_path):
+    """A process still pointing at the old path would 500 on every request until restart, so
+    the banner would be telling the truth about a broken app. Re-pointing is safe because the
+    web process holds nothing long-lived: connections are per-request."""
+    canonical, db, _uploads = relocatable
+    dest = tmp_path / "moved.db"
+    status, _ = _move(client, field="basics.db_path", to=str(dest), mode="move")
+    assert status == 200
+    assert dest.exists() and not db.exists()
+    assert f'db_path     = "{dest}"' in canonical.read_text()
+    assert app.DB_PATH == str(dest)
+    assert app.config_drift() == []          # nothing is stale — the data really did move
+    assert client.get("/").status_code == 200
+
+
+def test_starting_fresh_leaves_the_old_database_alone(relocatable, client, tmp_path):
+    canonical, db, _uploads = relocatable
+    dest = tmp_path / "blank.db"
+    status, data = _move(client, field="basics.db_path", to=str(dest), mode="fresh")
+    assert status == 200 and "untouched" in data["message"]
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+    assert sqlite3.connect(dest).execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+    assert client.get("/").status_code == 200   # the migration gap this caught
+
+
+def test_moving_the_attachments_folder_moves_the_files(relocatable, client, tmp_path):
+    canonical, _db, uploads = relocatable
+    dest = tmp_path / "attachments"
+    status, data = _move(client, field="basics.uploads_dir", to=str(dest), mode="move")
+    assert status == 200 and "1 attachment file(s) moved" in data["message"]
+    assert (dest / "cv.pdf").exists() and not (uploads / "cv.pdf").exists()
+    assert app.UPLOADS_DIR == str(dest) and app.config_drift() == []
+
+
+def test_an_attachment_still_serves_after_the_folder_moves(relocatable, client, tmp_path):
+    canonical, _db, _uploads = relocatable
+    assert client.get("/job/j1/attachment/a1").status_code == 200
+    _move(client, field="basics.uploads_dir", to=str(tmp_path / "attachments"), mode="move")
+    assert client.get("/job/j1/attachment/a1").status_code == 200
+
+
+def test_starting_fresh_with_attachments_says_how_many_are_stranded(relocatable, client,
+                                                                    tmp_path):
+    canonical, _db, uploads = relocatable
+    status, data = _move(client, field="basics.uploads_dir",
+                         to=str(tmp_path / "empty"), mode="fresh")
+    assert status == 200
+    assert "1 attachment record(s)" in data["message"] and "no longer there" in data["message"]
+    assert (uploads / "cv.pdf").exists()     # left behind on purpose, and said so
+
+
+def test_the_save_route_still_refuses_these_two_fields(relocatable, client, tmp_path):
+    """They are catalogued and rendered, so the ordinary save path must keep sending people
+    to the flow that moves the data."""
+    canonical, db, _uploads = relocatable
+    before = canonical.read_text()
+    resp = client.post("/settings/save", json={
+        "search_id": None, "mtime": canonical.stat().st_mtime,
+        "changes": {"basics.db_path": str(tmp_path / "x.db")}, "confirm": {}})
+    assert resp.status_code == 400 and resp.get_json()["error"] == "uneditable"
+    assert "Move button" in resp.get_json()["message"]
+    assert canonical.read_text() == before and db.exists()

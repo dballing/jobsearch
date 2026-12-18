@@ -86,9 +86,12 @@ the page and an editor are two views of the same thing. See
 [Features → Settings page](features.md#settings-page) for what saving does and what it asks
 before doing it.
 
-Two keys are shown there but not editable: `db_path` and `uploads_dir` bind the open database
-and the attachments folder, so pointing one somewhere else has to move your data rather than
-just the setting. Edit those by hand and restart.
+`db_path` and `uploads_dir` bind the open database and the attachments folder, so pointing one
+somewhere else has to move your data rather than just the setting. They get a **Move…** button
+instead of an editable field, which asks where to and then whether to bring the data along or
+start fresh, and performs the move itself (under the writer lock, refusing rather than
+half-moving). Editing either by hand in the file still works and still raises the restart
+banner — the difference is that the file edit doesn't move anything.
 
 > **Adding a config key?** Add it to `lib/settings_schema.py`'s catalog in the same commit,
 > alongside the `config.toml.example` entry, and put its shipped default in

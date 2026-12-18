@@ -90,8 +90,30 @@ def acquire_run_lock(db_path: str, *, label: str = "run"):
         the process lifetime — the lock is released when this fd is closed/GC'd or the
         process exits. (We never explicitly release it; process exit is the signal.)
     """
-    lock_path = lock_path_for(db_path)
+    fh = try_acquire_run_lock(db_path)
+    if fh is None:
+        # Another ingest/rescore is in progress. Skip this run rather than crash or
+        # queue. exit(0) (not nonzero) so cron / logs don't treat a deliberate skip as
+        # a failure.
+        print(f"Another ingest/rescore run is in progress; skipping this {label}.")
+        sys.exit(0)
+    return fh
 
+
+def try_acquire_run_lock(db_path: str):
+    """Take the writer lock, or return None if another run holds it. Never exits.
+
+    The same lock as `acquire_run_lock` — that one is this plus "print and exit(0)", which is
+    right for a cron script and wrong for anything else. The web app needs to move a database
+    file without a concurrent ingest writing to it, and a request handler cannot call
+    `sys.exit`.
+
+    Returning the HANDLE rather than a boolean is the point: a probe that acquires and
+    releases answers "was it free a moment ago", which is not a question worth asking — an
+    hourly cron ingest can start in that moment. The caller holds this for the whole
+    operation and closes it when done.
+    """
+    lock_path = lock_path_for(db_path)
     # lock_dir() is ours and may not exist yet (first run, or a cleared cache). Create it
     # here rather than in lock_path_for, which callers use to *ask* about the path.
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
@@ -100,10 +122,6 @@ def acquire_run_lock(db_path: str, *, label: str = "run"):
         # LOCK_NB → fail immediately instead of blocking if another run holds it.
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        # Another ingest/rescore is in progress. Skip this run rather than crash or
-        # queue. exit(0) (not nonzero) so cron / logs don't treat a deliberate skip as
-        # a failure.
-        print(f"Another ingest/rescore run is in progress; skipping this {label}.")
         fh.close()
-        sys.exit(0)
+        return None
     return fh

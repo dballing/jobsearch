@@ -214,6 +214,20 @@ def state_key(search_id: str, task_name: str) -> str:
     return task_name if search_id == DEFAULT_SEARCH_ID else f"{search_id}:{task_name}"
 
 
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    """CREATE every table, idempotently. The ONLY thing that brings a database into existence.
+
+    Lifted out of `open_db` because two other callers need it and were living without it.
+    `app._init_db` runs `_migrate`, which only ALTERs what it assumes is already there — so a
+    brand-new install that opened the UI before its first `./ingest.sh` died on the first
+    `ALTER TABLE jobs` with `no such table: jobs`. (`PRAGMA table_info` on a missing table
+    returns an empty list rather than raising, so the column guards offered no protection at
+    all.) And "point the app at a new database and start fresh" is not a real option unless
+    something can create the schema on demand.
+    """
+    conn.executescript(SCHEMA)
+
+
 def open_db(path: str) -> sqlite3.Connection:
     """Open the DB (WAL + busy_timeout), create the schema if missing, and run the
     idempotent migrations that bring an older DB up to the current column set.
@@ -229,7 +243,7 @@ def open_db(path: str) -> sqlite3.Connection:
     # busy_timeout retries on lock contention instead of raising immediately.
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
-    conn.executescript(SCHEMA)
+    ensure_schema(conn)
     # ── Idempotent migrations (oldest → newest). Re-reads `cols` between groups
     # because earlier ALTERs change the table. ──
     # Migrate: rename regions → labels if the old column still exists.

@@ -153,9 +153,19 @@
        in a tracked file, "reset" means remove the key and go back to inheriting, which is a
        different request from "set this to empty" and has to be sent as one. #}
     {% if locked %}
-    <div class="small text-muted mt-1">
-      Not editable from this page — changing it has to move your data, not just the setting.
-      Edit <span class="font-monospace">{{ f.dotted }}</span> in the file and restart.
+    {# Not part of the tab's save, and that is the whole design: changing this path has to
+       move data, and "move it" versus "start fresh there" is a question only the user can
+       answer. The box stays disabled so a stray keystroke can't join the save; the Move
+       button opens the dialog that asks. #}
+    <div class="mt-1">
+      <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size:.8em"
+              type="button" onclick="relocatePinned(this, {{ f.dotted | tojson }}, {{ f.label | tojson }})">
+        Move {{ 'the database' if f.dotted == 'basics.db_path' else 'the attachments folder' }}…
+      </button>
+      <div class="text-muted" style="font-size:.75em">
+        Changing this moves data, so it isn't part of Save changes — the app does the move for
+        you and updates the setting afterwards.
+      </div>
     </div>
     {% elif r.is_set and f.kind != 'secret' %}
     <div class="mt-1">
@@ -1043,6 +1053,80 @@ async function removeBoard(btn, name, patterns) {
     showNote('[data-board-status]', card, 'Could not reach the server.', false);
     btn.disabled = false;
   }
+}
+
+// ── Relocating a pinned path ──────────────────────────────────────────────────────────
+// Two prompts, in this order: where to, then move-or-start-fresh. The second is the one the
+// pin exists to force — answering it wrongly either strands every attachment record or
+// silently serves an empty database, and both look fine until you go looking for something.
+// The counts in the question come from the server (GET /settings/relocate), not from
+// anything this page worked out, so the dialog can't quote a number the move disagrees with.
+async function relocatePinned(btn, field, label) {
+  const to = prompt(`Move ${label} to which path?\n\n`
+                  + `Give the full path. Nothing happens until you confirm the next step.`);
+  if (!to || !to.trim()) return;
+
+  let info;
+  try {
+    const resp = await fetch(`/settings/relocate?field=${encodeURIComponent(field)}`
+                           + `&to=${encodeURIComponent(to.trim())}`);
+    info = await resp.json();
+    if (!resp.ok) { alert(info.message || 'Could not check that path.'); return; }
+  } catch (e) { alert('Could not reach the server.'); return; }
+
+  if (info.env_pinned) {
+    alert(`${label} is being set by an environment variable, which overrides the config file. `
+        + `Change it there instead.`);
+    return;
+  }
+
+  // What each choice actually costs, in this install's own numbers.
+  let moveWhat, freshWhat;
+  if (field === 'basics.db_path') {
+    moveWhat = 'Move my database there (everything comes with it).';
+    freshWhat = `Start a new, empty database there. Your current one stays at ${info.from} — `
+              + `every job, status, note and score stays in it, and this app would show none `
+              + `of them until you point back.`;
+  } else {
+    const n = info.attachment_files, rows = info.attachment_rows;
+    moveWhat = `Move my ${n} attachment file(s) there.`;
+    freshWhat = `Start an empty folder there. ${rows} attachment record(s) across ${n} file(s) `
+              + `would point at files that are no longer where the app looks — the files stay `
+              + `in ${info.from}.`;
+  }
+  if (info.exists) {
+    moveWhat += ' (That path already exists, so this may refuse on a name collision.)';
+  }
+  if (info.already_missing) {
+    moveWhat += ` (${info.already_missing} record(s) already point at missing files; moving `
+              + `won't change that.)`;
+  }
+
+  // OK = move, Cancel = consider starting fresh. A single confirm can't carry three answers,
+  // and a wrong default here is the expensive mistake — so "start fresh" needs its own,
+  // explicit yes rather than being what you get by dismissing a box.
+  let mode;
+  if (confirm(`${moveWhat}\n\nFrom: ${info.from}\nTo:   ${info.to}\n\n`
+            + `OK to move it. Cancel to see the other option.`)) {
+    mode = 'move';
+  } else if (confirm(`${freshWhat}\n\nTo: ${info.to}\n\nOK to do that instead, or Cancel to `
+                   + `leave everything as it is.`)) {
+    mode = 'fresh';
+  } else {
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Working…';
+  try {
+    const [resp, data] = await postJSON('/settings/relocate', {field, to: info.to, mode});
+    alert(data.message || (resp.ok ? 'Done.' : 'Failed.'));
+    if (resp.ok) { leavingDeliberately = true; location.reload(); return; }
+  } catch (e) {
+    alert('Could not reach the server — check whether the move happened before retrying.');
+  }
+  btn.disabled = false;
+  btn.textContent = 'Move…';
 }
 
 // Leaving with unsaved edits is almost always a mis-click on the tab bar or the navbar, and

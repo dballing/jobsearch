@@ -107,22 +107,15 @@ Open questions:
 
 Discussed: 2026-12-17.
 
-## Settings page: the two pinned paths, feeds, labels, and creating a search
+## Settings page: feeds, labels, and creating a search
 
 The settings page became editable on 2026-12-18 for every **catalogued scalar** — one save per
 tab, verified against the real loader, with a counted-and-priced confirmation for anything that
 moves a scoring hash — and, the same day, for the two open-ended collections that are plain
-data the user owns: `[company_aliases]` row by row, and (once forked) the `[[aggregators]]`
-board list by name. Four things it still sends you to a text editor for:
+data the user owns (`[company_aliases]` row by row, and, once forked, the `[[aggregators]]`
+board list by name) and for the two startup-pinned paths, which the app moves for you. Three
+things it still sends you to a text editor for:
 
-- **`db_path` and `uploads_dir`** render but are refused by `app.UNEDITABLE_FIELDS`. They bind
-  the open DB handle, its WAL files, the writer lock's identity (`lock_path_for` hashes the
-  db_path's realpath) and the attachments directory, so repointing one is a question — *move
-  my data there* or *start fresh there* — not a config edit. The start-fresh branch also needs
-  `conn.executescript(SCHEMA)` lifted out of `ingest.open_db` into an `ensure_schema(conn)` the
-  app can call, which is the same three lines the first-run item below wants. Measured against
-  the live DB when this was scoped: 46 attachment rows, 36 distinct `stored_name`, 37 files in
-  `uploads/` — so "start fresh" has to state the orphan count out loud.
 - **`[[tasks]]` (feeds)** are read-only. The array-of-tables writer exists (`config.set_keys`
   takes `within=`), but the editor needs Apify account lookups to be worth anything: a
   mistyped task name ingests nothing, forever, with no symptom. `GET /v2/actor-tasks` and the
@@ -133,7 +126,7 @@ board list by name. Four things it still sends you to a text editor for:
   **not** `inert.py`, which must stay pure and I/O-free.
 - **`[labels]`** are read-only. The groundwork is now in place — `set_keys` handles quoted
   keys (a label key has spaces in it), and `[company_aliases]` showed the shape a row-by-row
-  editor takes — so this is the small one of the four.
+  editor takes — so this is the small one of the three.
 - **Creating a search** is the one that makes the rest matter for a new user: two files
   (lens before manifest, per the `split_lenses` ordering rule), `SEARCH_ID_RE` validation, both
   candidates through one `verify_candidate`, and an offer to `ingest.seed_search` so a new
@@ -144,21 +137,27 @@ board list by name. Four things it still sends you to a text editor for:
 
 Discussed: 2026-12-18.
 
-## First run: the app cannot bootstrap an empty database
+## Done: the app can bootstrap an empty database (2026-12-18)
 
-`ingest.SCHEMA` is the only thing that CREATEs the tables, and only `ingest.open_db` runs it.
-`app._migrate()` just adds columns to what it assumes is already there, so a brand-new
-install that opens the UI before its first `./ingest.sh` dies on the first `ALTER TABLE jobs`
-with `sqlite3.OperationalError: no such table: jobs`. Found 2026-12-18 while standing a
-scratch app up against a fresh DB; not a regression, and invisible to the suite because
-`conftest.py` builds its DB through the ingest path.
+`ingest.SCHEMA` used to be reachable only through `ingest.open_db`, so a brand-new install
+that opened the UI before its first `./ingest.sh` died on the first `ALTER TABLE jobs` —
+`app._migrate()` only adds columns to what it assumes is already there, and `PRAGMA
+table_info` on a missing table returns an empty list rather than raising, so the column
+guards protected nothing.
 
-Deliberately deferred to the packaging/wizard phase rather than patched in isolation: "what
-happens when the app starts with no config and no DB" is one question, and answering half of
-it — create the tables, then serve an empty UI with no searches configured and no feeds —
-only moves the dead end one screen later. The likely shape is that the wizard owns first-run
-setup end to end (write `config.toml`, create the DB, then hand off), with `_migrate` calling
-the shared schema helper as a safety net rather than as the bootstrap path.
+`ingest.ensure_schema(conn)` is now the one thing that CREATEs tables, called from
+`ingest.open_db`, from `app._init_db` before `_migrate`, and from the relocation flow's
+"start fresh". The item said this should wait for the wizard, on the grounds that creating
+the tables and then serving an empty UI only moves the dead end one screen later. What
+changed is that **"point the app at a new database and start fresh" became a real feature**,
+and it cannot exist without an on-demand schema creator — so the safety net got built as a
+side effect of something that needed it anyway, which is the right order.
+
+Worth keeping: **a complete database is `ensure_schema` PLUS `app._migrate`**, and the split
+is easy to forget. `relocate.create_database` deliberately does only the base, and
+`relocate_pinned` re-runs `_init_db` against the new path afterwards. Stopping at the base
+gives you a database the app opens happily and then 500s on the first job list (`no such
+table: company_hotlist`) — found exactly that way, in verification rather than by a test.
 
 Discussed: 2026-12-18.
 

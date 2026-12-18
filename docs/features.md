@@ -336,9 +336,29 @@ A few things the page does on purpose:
   the same loader the app starts with, and compared against the live config key for key: if it
   would change anything you didn't ask for, the save is refused and the file is untouched.
 
-`db_path` and `uploads_dir` are the exceptions: they're shown but not editable here, because
-changing either has to move your data, not just the setting. Edit those in the file and
-restart — the app raises its restart banner if you do.
+`db_path` and `uploads_dir` work differently, because changing either has to move data rather
+than just a setting. Each has a **Move…** button instead of an editable box, and it asks two
+questions: where to, then **move my data there** or **start fresh there**. There's no default
+for the second — getting it wrong either strands every attachment record or silently serves an
+empty database, and both look fine until you go looking for something.
+
+What it does for you:
+
+- **The database** — takes the writer lock first, so an ingest or re-score running right now
+  blocks the move rather than racing it; folds the write-ahead log back into the file so
+  there's one file to move, not three; then moves it and updates the setting. *Start fresh*
+  creates a new empty database and leaves the old one exactly where it is, naming the path so
+  you can point back.
+- **The attachments** — moves the files your attachments actually reference (a stray file
+  nothing is tracking stays put), refusing up front if any name already exists at the
+  destination. *Start fresh* says how many records will point at files that are no longer
+  there, and where the files remain.
+
+Either way the app keeps working afterwards — no restart, because the move is a thing the app
+did rather than a setting that went stale underneath it. (The restart banner still appears if
+you edit one of those paths by hand in the file, which is a different situation: the data
+didn't move.) If one of them is being set by an environment variable, the move is refused
+rather than half-done, since the file value would never take effect.
 
 What it covers:
 

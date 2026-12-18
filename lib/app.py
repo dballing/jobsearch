@@ -28,6 +28,7 @@ from flask import (Flask, abort, g, has_request_context, jsonify, make_response,
 from werkzeug.utils import secure_filename
 import ai_config
 import inert
+import relocate
 import settings_schema
 import settings_write
 import spend
@@ -35,7 +36,7 @@ import fx_rates
 import unmask
 from config import (AGGREGATORS_LOCAL, DEFAULTS_SHIPPED, SEARCH_STANZAS, AppConfig,
                     ConfigError, add_aggregator_name, aggregator_pattern_count,
-                    aggregator_sources, fork_aggregators, load_config,
+                    aggregator_sources, encode_toml_value, fork_aggregators, load_config,
                     remove_aggregator_name, toml_basic_string, verify_candidate,
                     write_config_atomically)
 # Aliased because `set_keys` reads like a local helper in a 4,000-line module and this one
@@ -44,8 +45,9 @@ from config import set_keys as config_set_keys
 # One tuple, not a second copy: the settings page must quote the same "N jobs will be
 # re-scored" figure a default `./rescore_viability.sh` run would actually act on.
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
+from runlock import try_acquire_run_lock
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
-                    promote_to_canonical,
+                    ensure_schema, promote_to_canonical,
                     bootstrap_history, ensure_job_search_state, history_scope)
 from viability import (
     _work_arrangement, FACTOR_DIMENSIONS, GEO_BAD_FEED_LOCATION, GEO_UNSUPPORTED_ARRANGEMENT,
@@ -839,6 +841,9 @@ def _init_db() -> None:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        # Before _migrate, which only ALTERs tables it assumes exist. A fresh install that
+        # opens the UI before its first ./ingest.sh used to die here on `no such table: jobs`.
+        ensure_schema(conn)
         _migrate(conn)
     finally:
         conn.close()
@@ -2794,9 +2799,9 @@ def save_settings():
     if refused := sorted(UNEDITABLE_FIELDS[f"{s}.{k}"] for s, k in plan
                          if f"{s}.{k}" in UNEDITABLE_FIELDS):
         return jsonify(error="uneditable", message=(
-            f"Changing {' and '.join(refused)} from here isn't supported yet — moving data to "
-            f"a new location needs to be done deliberately. Edit {path.name} by hand and "
-            f"restart. Nothing was written.")), 400
+            f"Changing {' and '.join(refused)} isn't an ordinary setting change — your data "
+            f"has to move with it, or be deliberately left behind. Use the Move button on "
+            f"that field. Nothing was written.")), 400
     if errors:
         return jsonify(error="invalid", message=" ".join(errors), problems=errors), 400
     if not plan:
@@ -2841,6 +2846,184 @@ def save_settings():
     return jsonify(ok=True, changed=len(plan), mtime=path.stat().st_mtime,
                    rescored=sorted(drift),
                    message=_saved_message(len(plan), label, path.name))
+
+
+def _repoint_pinned(field: str, value: str) -> None:
+    """Tell the RUNNING process that a pinned path has moved. Call only after the move.
+
+    This looks like it defeats the purpose of pinning, and it is the opposite. The pin exists
+    to stop a config EDIT from silently swapping the resource under a live process — someone
+    types a new db_path, the app keeps serving the old database, and the banner says so. A
+    relocation is not that: the file has actually been moved, so the old path is gone, and a
+    process still pointing at it would 500 on every request until a restart. The banner would
+    be telling the truth about a broken app.
+
+    Re-pointing is safe here specifically because the web process holds nothing long-lived:
+    connections are per-request (`get_db` caches on `flask.g`), the attachments directory is
+    only ever a `os.path.join` prefix, and the cross-process writer lock is taken by ingest
+    and rescore, which are separate short-lived processes that load config fresh. Updating
+    `_PINNED_STARTUP` too is what keeps `config_drift()` honest — after a relocation there IS
+    no drift, and leaving a banner up would train people to ignore it.
+    """
+    global DB_PATH, UPLOADS_DIR
+    if field == "db_path":
+        DB_PATH = value
+    else:
+        UPLOADS_DIR = value
+    _PINNED_STARTUP[field] = (value, _PINNED_STARTUP[field][1])
+
+
+def _pinned_attr(dotted: str) -> str:
+    """`basics.db_path` -> `db_path`. The routes speak the catalog's dotted path (the same
+    string the save route and the form field use); `_PINNED_STARTUP` is keyed by the
+    AppConfig attribute."""
+    return dotted.rsplit(".", 1)[-1]
+
+
+@app.get("/settings/relocate")
+def relocate_preview():
+    """What moving a pinned path would involve. `?field=db_path|uploads_dir&to=<path>`.
+
+    A GET because it answers a question and writes nothing: the dialog needs the counts
+    BEFORE it can ask "move my data or start fresh", and inventing them client-side would
+    mean a second, drifting idea of what is in the uploads folder.
+    """
+    field = request.args.get("field", "")
+    if field not in UNEDITABLE_FIELDS:
+        abort(404)
+    target = (request.args.get("to") or "").strip()
+    if not target:
+        return jsonify(error="invalid", message="A path is required."), 400
+    attr = _pinned_attr(field)
+    current = DB_PATH if attr == "db_path" else UPLOADS_DIR
+    info = {"field": field, "from": current, "to": target,
+            "exists": Path(target).exists(),
+            "env_pinned": _PINNED_STARTUP[attr][1]}
+    if attr == "db_path":
+        info["sidecars"] = [p.name for p in relocate.sidecar_paths(current)]
+    else:
+        rows, names = relocate.attachment_inventory(get_db())
+        info["attachment_rows"] = rows
+        info["attachment_files"] = len(names)
+        info["already_missing"] = len(relocate.missing_attachment_files(get_db(), current))
+    return jsonify(**info)
+
+
+@app.post("/settings/relocate")
+def relocate_pinned():
+    """Move the database or the attachments folder, then write the new path. `{field, to, mode}`.
+
+    `mode` is the answer to the question the pin exists to force: `move` takes the data with
+    you, `fresh` leaves it behind. There is no default — a wrong guess here either strands
+    every attachment record or silently serves an empty database, and both look fine until you
+    go looking for something.
+
+    The order is: lock (database only), check, MOVE THE DATA, write the config, re-point the
+    process. Writing the path first and moving after would leave a window in which a cron
+    ingest reads a config pointing at a database that isn't there yet.
+    """
+    payload = request.get_json(silent=True) or {}
+    field = (payload.get("field") or "").strip()
+    target = (payload.get("to") or "").strip()
+    mode = (payload.get("mode") or "").strip()
+    if field not in UNEDITABLE_FIELDS:
+        return jsonify(error="invalid", message="That isn't a relocatable setting."), 400
+    if not target:
+        return jsonify(error="invalid", message="A path is required."), 400
+    if mode not in ("move", "fresh"):
+        return jsonify(error="invalid", message=(
+            "Say whether to move the existing data or start fresh.")), 400
+    # An env override makes the file value permanently inert, so we would move the data and
+    # the process would keep using the old path — the one case where the restart banner
+    # cannot even be right. Refused rather than half-done.
+    attr = _pinned_attr(field)
+    if _PINNED_STARTUP[attr][1]:
+        return jsonify(error="refused", message=(
+            f"{attr} is being set by an environment variable, which overrides the config "
+            f"file. Change it there instead. Nothing was moved.")), 409
+
+    cfg = current_config()
+    current = DB_PATH if attr == "db_path" else UPLOADS_DIR
+    if os.path.realpath(target) == os.path.realpath(current):
+        return jsonify(error="invalid", message="That is where it already is."), 400
+
+    stanza_key = ("basics", attr)
+    canonical = cfg.aliases_path
+    try:
+        original = canonical.read_text(encoding="utf-8")
+    except OSError as e:
+        return jsonify(error="unreadable", message=f"Could not read {canonical.name}: {e}"), 500
+    nl = "\r\n" if "\r\n" in original else "\n"
+    candidate = config_set_keys(original, {stanza_key: encode_toml_value(target)}, nl)
+    ok, why = verify_candidate(canonical, {canonical: candidate}, {f"shared.{stanza_key[1]}"})
+    if not ok:
+        return jsonify(error="refused", message=why), 400
+
+    moved_note, lock = "", None
+    try:
+        if attr == "db_path":
+            # Held for the whole operation, not probed: "was it free a moment ago" is not a
+            # question worth asking when an hourly cron ingest can start in that moment.
+            lock = try_acquire_run_lock(current)
+            if lock is None:
+                return jsonify(error="busy", message=(
+                    "An ingest or re-score is running right now. Nothing was moved — try "
+                    "again when it finishes.")), 409
+            if mode == "move":
+                if err := relocate.move_database(current, target):
+                    return jsonify(error="refused", message=f"Refused: {err}"), 400
+                moved_note = "Your database and its history moved with it."
+            else:
+                if err := relocate.create_database(target):
+                    return jsonify(error="refused", message=f"Refused: {err}"), 400
+                moved_note = (f"A new, empty database was created. The old one is untouched at "
+                              f"{current} — point back at it if this was a mistake.")
+        else:
+            if mode == "move":
+                n, err = relocate.move_uploads(get_db(), current, target)
+                if err:
+                    return jsonify(error="refused", message=f"Refused: {err}"), 400
+                stranded = len(relocate.missing_attachment_files(get_db(), target))
+                moved_note = f"{n} attachment file(s) moved."
+                if stranded:
+                    # Already missing before the move — worth saying, because the natural
+                    # reading of a stranded file afterwards is "the move lost it".
+                    moved_note += (f" {stranded} record(s) still point at files that were "
+                                   f"already missing beforehand.")
+            else:
+                rows, names = relocate.attachment_inventory(get_db())
+                if err := relocate.destination_problem(target):
+                    return jsonify(error="refused", message=f"Refused: {err}"), 400
+                try:
+                    Path(target).mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    return jsonify(error="refused",
+                                   message=f"Refused: could not create {target} ({e})."), 400
+                moved_note = (f"{rows} attachment record(s) across {len(names)} file(s) now "
+                              f"point at files that are no longer there; the files are still "
+                              f"in {current}." if rows else "There were no attachments to move.")
+
+        if err := write_config_atomically(canonical, candidate):
+            # The data has already moved. Say exactly that, and what to do — a message that
+            # only said "write failed" would leave someone with a database they can't find.
+            return jsonify(error="write", message=(
+                f"The data was moved, but {canonical.name} could not be updated ({err}) — so "
+                f"the app is still configured for the old path. Set {stanza_key[1]} to "
+                f"{target} by hand.")), 500
+    finally:
+        if lock is not None:
+            lock.close()
+
+    _repoint_pinned(attr, target)
+    if attr == "db_path":
+        # The same thing a restart would do, now that DB_PATH is the new file: ensure_schema
+        # then _migrate. Required for `fresh` (ingest.SCHEMA is only the base — `_migrate`
+        # owns a dozen later columns and whole tables, so stopping at the base gives you a
+        # database the app opens happily and then 500s on the first job list) and harmless
+        # for `move`, where the migrations are idempotent and already applied.
+        _init_db()
+    return jsonify(ok=True, changed=1, message=(
+        f"{UNEDITABLE_FIELDS[field].capitalize()} is now {target}. {moved_note}"))
 
 
 @app.post("/settings/alias")
