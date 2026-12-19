@@ -120,7 +120,8 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
 - **`lib/templates/` is where Flask looks** — `app = Flask(__name__)` resolves `template_folder` relative to `lib/app.py`, which is why the templates moved with it rather than staying in the root.
 
 ```bash
-./run_app.sh                 # Flask UI on http://127.0.0.1:5001 (auto-reload via --debug)
+./run_app.sh                 # Flask UI on http://127.0.0.1:5001 (auto-reload via --debug); also
+                             # exports JOBSEARCH_SCHEDULER=1, so this process runs ingest+rescore itself
 ./run_app.sh --port 5002     # override port; FLASK_NO_DEBUG=1 disables the reloader
 ./ingest.sh                  # fetch new Apify run results into jobs.db
 ./ingest.sh --dry-run        # show pending run counts without fetching or writing
@@ -151,7 +152,10 @@ UPDATE_SNAPSHOTS=1 ./run_tests.sh  # regenerate HTML goldens incl. tests/snapsho
 
 Port is **5001** by default because macOS AirPlay Receiver squats on 5000.
 
-Typical cron line chains ingest then rescore:
+**The app runs ingest and rescore itself** while it is up (`lib/scheduler.py`, `[scheduler]`
+— see "The in-app scheduler" below), so cron is now the alternative for a machine where the
+app isn't always running, with `[scheduler] enabled = false`. The cron line chains ingest then
+rescore:
 ```
 0 1,5,9,13,17,21 * * * /path/ingest.sh >> /path/ingest.log 2>&1 && /path/rescore_viability.sh >> /path/viability.log 2>&1
 ```
@@ -189,8 +193,11 @@ Typical cron line chains ingest then rescore:
 | `tools/reprice.py` | Recomputes `spend_ledger.cost_usd` from stored tokens at the rate effective at each row's `ts` (the payoff of the temporal pricing table). Takes the writer lock; refuses rather than half-reprice. |
 | `lib/pricing_check.py` | Fetches Anthropic's public pricing page (24h disk cache) and diffs it against the shipped table (fatal) and any local overrides (advisory); drives the network-tolerant drift test. |
 | `lib/fx_rates.py` | Fetches USD-based FX rates from a free public endpoint (24h disk cache, fail-soft) for the display-only USD-equivalent salary hover on non-USD figures. Pure parse/convert helpers unit-tested hermetically; `app.get_fx_rates()` memoizes it per process and the test suite stubs that to stay offline. |
-| `lib/runlock.py` | `acquire_run_lock()` — single shared writer lock serializing ingest vs. rescore. |
-| `lib/templates/base.html`, `jobs.html` | Layout/navbar/offcanvas preview; main jobs table. |
+| `lib/runlock.py` | `acquire_run_lock()` — single shared writer lock serializing ingest vs. rescore. Also `release_write_lock(conn)`, called before every network call (see "Never hold SQLite's write lock"). |
+| `lib/cronexpr.py` | `next_fire(expr, tz, after)` for an Apify schedule's five-field cron, in the schedule's own timezone. Pure. Refuses what it doesn't understand (names, `L`, `W`, `#`) with `CronError` rather than guessing; the scheduler then falls back to its interval. Written here rather than pulling in `croniter` because it's small and testable to the DST edge. |
+| `lib/scheduler.py` | The in-app scheduler. The pure half (`watched_schedules`, `next_due`) decides when to fetch from the Apify schedule details; `Runner` launches/watches/aborts the ingest and rescore child processes and records each in `scheduler_runs`; `Scheduler` is the 30-second tick thread, one per database by flock. Also `rescore_argv` (the Runs page's options form → whitelisted CLI flags) and the log rotation/slicing. |
+| `lib/templates/runs.html` | The Runs page: status, Stop/Pause/Resume, the two run-now buttons and the priced rescore-options dialog, run history, and a log viewer that follows a live run. The butter bar and its poller live in `base.html`. |
+| `lib/templates/base.html`, `jobs.html` | Layout/navbar/offcanvas preview (plus the run butter bar, the cron notice and `postRetryingBusy`); main jobs table. |
 | `lib/templates/report_weekly.html` | Printable weekly job-hunt-contact report (Sun→Sat, local time), grouped by employer. |
 | `docs/configuration.md`, `docs/features.md` | Full config and feature reference. Keep in sync with behavior changes. |
 
@@ -356,6 +363,57 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     contract. The suite's own ambient config was COMPLETED (a token and one feed) so the
     whole-page screenshot golden keeps rendering a working install rather than this notice.
 - **Live config reload — read config through `current_config()`.** `app.py` does **not** hold a frozen config global anymore; `current_config()` reloads `config.toml` (+ per-search files) on any mtime change, fail-soft (a malformed/half-saved file keeps the last-good config and retries), and snapshots per request via `flask.g`. So display/scoring config (search names, labels, viability prompts, feeds, aliases, AI settings) takes effect on the next request with **no restart**. Any new config read in `app.py` must go through `current_config()` (or the `_label_names()`/`_valid_search_ids()`/`_lens_colors()`/`_viability_hashes()` helpers that wrap it) — never cache config in a module global, or your read goes stale. **The deliberate exceptions are `_PINNED_CONFIG_FIELDS` (`db_path`, `uploads_dir`)**: captured once at startup (they bind the open DB/WAL/writer-lock and the attachments dir), so editing one needs a restart — `config_drift()` drives a sticky, app-wide banner saying so (env-sourced values, e.g. `JOBSEARCH_DB`, never "drift" since the file value is inert). Keep that pinned list tiny; a field *not* on it is live by default (the safe direction). Batch entry points (`ingest.py`, `rescore_viability.py`) are separate short-lived processes that load config fresh per run, so none of this applies to them.
+- **The in-app scheduler: ONE launch path, children that outlive the app, and the cursor.**
+  `lib/scheduler.py` + `[scheduler]` + the `/runs` routes. The app launches `ingest.py` and
+  `rescore_viability.py` as child processes on the Apify schedules' timing, and the Runs
+  page's buttons launch them on demand. Things that are load-bearing:
+  * **Every launch goes through `Runner.launch`**, scheduled or manual, under one in-process
+    slot. A manual run while the slot is busy is REFUSED, never queued (a click that spends
+    money twenty minutes later is a surprise); a scheduled one that falls due while busy is
+    deferred, not dropped. The writer lock stays the cross-process backstop for a cron line
+    or a hand-run script — `launch` probes it first and records `skipped` rather than starting
+    a process that will only exit.
+  * **The scheduler only starts when `JOBSEARCH_SCHEDULER=1`** (exported by `run_app.sh`),
+    from a `before_request` hook, never in setup mode, and only in the process that wins the
+    leader flock (`*.scheduler.lock`, keyed like the writer lock). Tests, tools and `flask`
+    shells therefore never spawn anything; a test wanting the page without the thread sets
+    `app._scheduler` to a non-None value. It also refuses to launch when
+    `realpath(cfg.db_path) != realpath(DB_PATH)` — the scripts don't read `JOBSEARCH_DB`, so
+    an env-pinned app would otherwise launch children against a different database.
+  * **Children run in their own session (`start_new_session=True`)**, so the debug reloader —
+    which restarts the app on every save under `lib/` — doesn't kill a fetch mid-transaction.
+    The consequence is that the process that sees a run END is usually not its parent and
+    can't `wait()` for it. So each command runs inside a tiny `sh` wrapper (`_WRAPPER`) that
+    writes the exit code to `exit_path_for(db, run_id)` beside the locks; `adopt_orphans` and
+    `_watch_orphan` read it. Without it every run that straddled a restart was recorded
+    `unknown`, and the bar reported a fetch that finished fine as "didn't finish". A killed
+    run writes nothing, which correctly stays `aborted`/`unknown`.
+    For the same reason **anything the end of a run needs must be on its ROW, not in the
+    launching process's memory**: the "then score" intent is `scheduler_runs.chain` (Stop
+    clears it there too), and both endings — `_wait` for our own child, `_watch_orphan` for an
+    adopted one — go through one `_ended`. When the intent lived only in memory, every fetch
+    that straddled a restart ended without its scoring run, silently.
+  * **The cursor is the newest of "last fetch finished" and "last fetch STARTED".** It begins
+    at `max(ingest_state.last_synced_at)` (so a cron or hand-run fetch counts too), and every
+    fetch launch, skip, or ADOPTED still-running fetch moves it to that fetch's start. A fetch
+    covers every due time at or before its own start. Miss the adopted case and a restart
+    mid-fetch fetches again seconds after the first one ends (it did). Advancing on a skip is
+    what stops a held lock from writing a `skipped` row every 30 seconds.
+  * **The tick compares the wall clock every 30s; it never sleeps until the due time**, so a
+    laptop that slept through a schedule catches up on wake with ONE fetch. Resume after a
+    pause does the same — missed due times are never replayed.
+  * **Abort only signals a run the database says is live, whose pid is alive, while the
+    writer lock is held**, and signals the process GROUP. Anything less risks a recycled pid.
+    `_wait` reads the LIVE chain flag, which abort clears, so a stopped fetch can't chain a
+    rescore when its script traps SIGTERM and exits 0.
+  * **The rescore options go through `rescore_argv`, a whitelist validated with the CLI's own
+    argparse types**; nothing from the form reaches the command line as text. The plan's count
+    comes from `rescore_viability.count_selection`, the same selection the run will make, and
+    its price from `spend.viability_cost_per_job` (None, not a guess). The options dialog needs
+    an explicit `plain: true` to skip the plan, so a dialog submitted unchanged can't launch.
+  * **The cron notice reads `crontab -l`**, ignores commented-out lines, and re-reads every
+    5 minutes (`CRON_RECHECK_SECONDS`; fresh on `/runs`). `conftest.py` stubs `_read_crontab`
+    autouse — the suite must never read the developer's real crontab.
 - **Serialized writers, and the lock path must not read the environment.** ingest and rescore both call `acquire_run_lock()` and hold it for the process lifetime; a non-cron caller wanting the same lock uses `try_acquire_run_lock()`, which returns None instead of exiting (the settings page's database move holds it). If one is running, the other skips rather than waiting/duplicating. Don't add a second writer path without taking this lock — and don't move the lock file somewhere environment-derived. Both halves of its identity have now failed in production the same way (two runs computing different paths, so `flock` never contends and both write `jobs.db`): the filename used `abspath`, which doesn't resolve the `~/src` symlink; the directory used `tempfile.gettempdir()`, which on macOS is `/var/folders/…/T` in a login shell and `/tmp` under cron, so a hand-started `./ingest.sh` and the hourly cron ingest ran concurrently. It lives in `~/.cache/jobsearch/` now — `HOME` is the one thing cron and a shell agree on. Not `XDG_CACHE_HOME`, not `TMPDIR`: reading any env var reintroduces this. `lock_path_for` is pure (`acquire_run_lock` does the `mkdir`), and `test_second_holder_in_a_differently_TMPDIRd_process_is_refused` pins it across real processes.
 - **Never hold SQLite's write lock across a network call — call `runlock.release_write_lock(conn)`
   first.** There is ONE write lock per database, and Python's sqlite3 takes it at the first

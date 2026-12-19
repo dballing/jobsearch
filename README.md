@@ -8,56 +8,58 @@ A personal tool for ingesting job search results from multiple sources (via Apif
 
 ## How it works
 
-1. You configure one or more Apify Actor tasks using either:
-   - **[fantastic-jobs/advanced-linkedin-job-search-api](https://apify.com/fantastic-jobs/advanced-linkedin-job-search-api)** — LinkedIn job postings (default)
+1. Job postings come from two scrapers on [Apify](https://apify.com), each run as a saved
+   **task** on a **schedule** in your Apify account:
+   - **[fantastic-jobs/advanced-linkedin-job-search-api](https://apify.com/fantastic-jobs/advanced-linkedin-job-search-api)** — LinkedIn job postings
    - **[fantastic-jobs/career-site-job-listing-api](https://apify.com/fantastic-jobs/career-site-job-listing-api)** — career-site postings from 54+ ATS platforms (Greenhouse, Lever, Workday, Ashby, etc.)
-2. A cron job runs `ingest.sh` on a schedule, fetching the latest results and inserting new jobs into a local SQLite database. If AI viability scoring is enabled, the same cron line also runs `rescore_viability.sh` so freshly ingested jobs get scored.
-3. You run the Flask app locally to browse, filter, sort, and track your application status for each job.
+
+   The app creates those tasks and schedules for you from its settings page. You don't need
+   to configure anything on Apify's site.
+2. While the app is running, it fetches each schedule's results a few minutes after it fires,
+   dedupes them into a local SQLite database, and (with an Anthropic key) rates each new
+   posting against your criteria.
+3. You browse, filter, sort, and track your application status in the web UI.
 
 ---
 
 ## Prerequisites
 
 - Python 3.11 or later (3.11 introduced `tomllib`). Python 3.12+ recommended.
-- An [Apify](https://apify.com) account (free tier is sufficient for personal use)
+- An **Apify** account with an API token (below).
+- Optionally, an **Anthropic** API key, for rating postings and tidying their descriptions.
+  Without one, everything else works and postings arrive unrated.
 
 > **Linux note:** On Debian/Ubuntu, `python3-venv` is a separate package and may not be installed by default. If `python3 -m venv .venv` fails, run `sudo apt install python3-venv` first.
 
 ---
 
-## Apify setup
+## Accounts and keys
 
-### 1. Create an Apify account
+Setting up these two accounts is the only work you do outside the app.
 
-Sign up at [apify.com](https://apify.com). The free tier includes enough monthly compute to run several searches multiple times per day.
+### Apify
 
-### 2. Find your API token
+1. Sign up at [apify.com](https://apify.com). The free plan includes $5 of usage a month.
+2. In the Apify Console, go to **Settings → Integrations → API tokens** and copy your personal
+   API token. The setup page asks for it and checks it.
 
-In the Apify Console, go to **Settings → Integrations → API tokens**. Copy your personal API token — you'll need it in `config.toml`.
+The token needs to be able to create and update tasks and schedules, because that's how the
+app sets up your searches. A personal token can.
 
-### 3. Set up the Actor(s)
+**What it costs.** Both scrapers charge per job they return. LinkedIn starts at $1.50 per
+1,000 jobs and career sites at $4.00 per 1,000. The total depends on how broad your searches
+are and how often they run. Before the app creates a task, it shows the most jobs that task
+can return in a day, so you can price it before confirming. Actual spend appears on the stats
+page.
 
-Navigate to the Actor(s) you want to use in the Apify Store and click **Try for free**:
+### Anthropic (optional)
 
-- **[fantastic-jobs/advanced-linkedin-job-search-api](https://apify.com/fantastic-jobs/advanced-linkedin-job-search-api)** — LinkedIn postings
-- **[fantastic-jobs/career-site-job-listing-api](https://apify.com/fantastic-jobs/career-site-job-listing-api)** — career-site postings across ATS platforms
+1. Sign up at [console.anthropic.com](https://console.anthropic.com) and add credit under
+   **Billing**. The API is billed separately from a Claude.ai subscription and doesn't work
+   with no credit.
+2. Under **API keys**, create a key. The setup page asks for it.
 
-### 4. Create a Task for each search
-
-Rather than running the Actor directly, create a **Task** for each search so you can save your parameters and schedule runs.
-
-1. In the Actor page, click **Create new Task**.
-2. Give the task a descriptive name, e.g. `my-job-search-dc-dmv`.
-3. Configure your search parameters (keywords, location, date range, job type, etc.).
-4. Save the task. Repeat for each additional search.
-
-> **Note on date range:** Both actors support four windows: **1h**, **24h**, **7d**, and **6m** (all active jobs). The first three return full job descriptions; the 6-month window does not.
-
-> **Note:** Use the short task name (e.g. `my-job-search-dc-dmv`) in `config.toml` — the ingestion script adds `username~` automatically.
-
-### 5. Schedule each task
-
-In each task's **Schedules** tab, create a schedule. `0 1,5,9,13,17,21 * * *` runs every 4 hours.
+Rating costs a fraction of a cent per posting. Every call is recorded on the stats page.
 
 ---
 
@@ -84,14 +86,21 @@ pip install -r requirements.txt
 ./run_app.sh
 ```
 
-With no `config.toml`, the app opens on a four-step setup page instead of the jobs list: your
-Apify token (checked against Apify, which also fills in your username), an optional Anthropic
-key for rating postings, and your first search. It writes `config.toml` and
-`searches/<id>.toml` for you and then comes live without a restart — stop half way and it
-picks up where you left off, since the config file is the only progress record there is.
+Open [http://127.0.0.1:5001](http://127.0.0.1:5001). (Port 5001 by default, because macOS
+AirPlay Receiver occupies 5000. Use `./run_app.sh --port N` to change it.)
+
+With no `config.toml`, the app opens on a four-step setup page instead of the jobs list. It
+asks for:
+- your Apify token, which it checks against Apify (this also fills in your username);
+- an optional Anthropic key;
+- your first search.
+
+It writes `config.toml` and `searches/<id>.toml` for you and then goes live without a restart.
+If you stop halfway, it picks up where you left off, because the config file is the only
+progress record there is.
 
 Everything it writes is editable afterwards from the settings page, and so is everything it
-does not ask about.
+doesn't ask about.
 
 <details>
 <summary>Or write the files by hand</summary>
@@ -128,6 +137,9 @@ name  = "my-job-search-dc-dmv"
 label = "dc"
 ```
 
+The task named in `[[tasks]]` must exist in your Apify account. The settings page's Apify
+tab can create it.
+
 Add as many `[[searches]]` entries as you have distinct searches; each is scored under its own
 criteria and the UI switches between them.
 
@@ -138,29 +150,50 @@ an older install whose `config.toml` holds everything in one file? Run
 `./ingest.sh --splitlenses <search_id>` — it splits the files and carries your existing jobs
 and their statuses over.
 
-### 4. Run the first ingestion
+### 4. Create your Apify task
 
-```bash
-./ingest.sh
-```
+If you don't have a task yet, leave the setup page's task field blank. Then open
+**Settings → Apify**, describe the search (keywords, locations, how often), and confirm. The
+app creates the task and its schedule in your Apify account and adds the feed to your search.
+That tab also lists tasks you already have, and offers fixes for settings on them that would
+miss jobs or bill more than they need to.
 
-### 5. Browse what arrived
+### 5. Let it run
 
-Open [http://127.0.0.1:5001](http://127.0.0.1:5001) — it has been running since step 3, and
-auto-reloads. (Port 5001 by default: macOS AirPlay Receiver occupies 5000. Override with
-`./run_app.sh --port N`.)
+That's all. While the app runs, it:
+- fetches once at start if a schedule has fired since the last fetch;
+- then fetches a few minutes after each of your schedules fires;
+- rates whatever arrived.
+
+A bar at the top of the page shows a run while it happens. The **Runs** page (the
+circular-arrows button in the navbar) shows each run's output and lets you pause, stop a run, or start
+a fetch or re-rating by hand.
+
+A newly created task has produced nothing yet, so the list stays empty until its schedule has
+run once.
 
 ---
 
-## Scheduled ingestion (cron)
+## Running without the app open
+
+The app only fetches while it's running. If you close it, the next start catches up with one
+fetch, so a laptop that's closed overnight loses nothing.
+
+For a machine where the app isn't always running (or a headless box), you can use cron
+instead. Set `enabled = false` under `[scheduler]` in `config.toml`, and add:
 
 ```
 0 1,5,9,13,17,21 * * * /path/to/jobsearch/ingest.sh >> /path/to/jobsearch/ingest.log 2>&1 && /path/to/jobsearch/rescore_viability.sh >> /path/to/jobsearch/viability.log 2>&1
 ```
 
-Use the absolute path to `ingest.sh`. The script changes into its own directory, so relative paths in `config.toml` work correctly.
+Use absolute paths, and quote them if they contain spaces. Each script changes into its own
+directory, so relative paths in `config.toml` work. `rescore_viability.sh` only runs when
+`ingest.sh` succeeds, and it scores every configured search. If you're not using AI scoring,
+drop the part from `&&` onwards.
 
-The `&& …/rescore_viability.sh` chained onto the end is what AI-scores newly ingested jobs for viability. Keep it if you've enabled AI scoring (most setups have) — without it, new jobs land in the database unscored and stay that way until you run a scoring pass by hand. `rescore_viability.sh` only runs when `ingest.sh` succeeds, and it scores every configured search. If you're not using AI scoring, drop that half and cron just `ingest.sh`.
+If a cron line and the app's scheduler both run, nothing breaks: they share a lock, so one
+skips. But the app shows a notice naming the cron line to remove, because two things are
+doing one job.
 
 ---
 
@@ -175,8 +208,8 @@ The `&& …/rescore_viability.sh` chained onto the end is what AI-scores newly i
 
 ```
 jobsearch/
-├── ingest.sh                # venv wrapper for lib/ingest.py (this is what cron calls)
-├── rescore_viability.sh     # venv wrapper for lib/rescore_viability.py (cron calls this too)
+├── ingest.sh                # venv wrapper for lib/ingest.py (the app runs it; or cron)
+├── rescore_viability.sh     # venv wrapper for lib/rescore_viability.py (runs after each fetch)
 ├── run_app.sh               # venv wrapper for Flask
 ├── run_tests.sh             # hermetic pytest suite (run before committing)
 ├── model_pricing.json       # per-model API rates (+ optional model_pricing.local.json override)
@@ -194,9 +227,12 @@ jobsearch/
 │   ├── pricing_check.py     # pricing-page drift check (drives the live pricing test)
 │   ├── fx_rates.py          # FX rates for the display-only USD-equivalent salary hover
 │   ├── runlock.py           # single shared writer lock (serializes ingest vs. rescore)
+│   ├── scheduler.py         # in-app scheduler: when to fetch, launching and watching runs
+│   ├── cronexpr.py          # next fire time of an Apify schedule's cron expression
 │   └── templates/           # Flask templates (here because Flask looks beside app.py)
 │       ├── base.html        # base layout, navbar, offcanvas preview, stats modal
 │       ├── jobs.html        # main jobs table with filters and column picker
+│       ├── runs.html        # the Runs page: run history, live logs, pause/stop/run-now
 │       └── report_weekly.html   # printable weekly job-hunt-contact report
 ├── tools/                   # occasional one-offs, each with its own venv wrapper
 │   ├── compare_scoring.py/.sh  # before/after scoring-stability check (run before a prompt edit)

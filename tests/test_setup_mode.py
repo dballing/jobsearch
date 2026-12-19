@@ -841,7 +841,7 @@ def test_the_done_pages_cron_line_survives_a_path_with_spaces_in_it(tmp_path):
     out = _probe(config_path, """
 app.app.config['TESTING'] = True
 out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=True)
-""")
+""", env_extra={"JOBSEARCH_SCHEDULER": "0"})     # the cron line is the no-scheduler page
     line = next((l for l in out["html"].splitlines() if "1,5,9,13,17,21" in l), "")
     assert line, "the cron line is not on the done page any more"
     command = re.sub(r"</?(pre|code)[^>]*>", "", line).strip()
@@ -851,6 +851,36 @@ out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=
     words = shlex.split(command)
     assert str(_REPO / "ingest.sh") in words, words
     assert str(_REPO / "rescore_viability.sh") in words, words
+
+
+def test_the_done_page_drops_the_cron_line_only_when_this_app_will_fetch_by_itself(tmp_path):
+    """With the scheduler running, "add this cron line" would be advice to run every fetch
+    twice. But the page may only say "nothing to do" when it is TRUE of this process: started
+    without `run_app.sh`'s request, or with `[scheduler] enabled = false`, the commands are
+    still the instructions."""
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    body = '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n' \
+           'search_name = "One"\nsearch_config_file = "searches/one.toml"\n'
+    # A non-None scheduler makes `_ensure_scheduler` return at once: the page is what's under
+    # test, and a real one would start a fetch.
+    probe = """
+app.app.config['TESTING'] = True
+app._scheduler = object()
+out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=True)
+"""
+    cron = "1,5,9,13,17,21"
+    config_path.write_text(body, encoding="utf-8")
+    auto = _probe(config_path, probe, env_extra={"JOBSEARCH_SCHEDULER": "1"})["html"]
+    assert cron not in auto and "automatic while the app runs" in auto
+    assert 'href="/runs"' in auto
+    manual = _probe(config_path, probe, env_extra={"JOBSEARCH_SCHEDULER": "0"})["html"]
+    assert cron in manual
+    config_path.write_text(body + "\n[scheduler]\nenabled = false\n", encoding="utf-8")
+    off = _probe(config_path, probe, env_extra={"JOBSEARCH_SCHEDULER": "1"})["html"]
+    assert cron in off
 
 
 # ── The install that loads but can never ingest ───────────────────────────────────────────

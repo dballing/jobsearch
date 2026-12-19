@@ -353,3 +353,13 @@ values the code already used) and pinned by
 `test_shipping_the_file_cannot_change_a_scoring_hash`.
 
 Discussed: 2026-12-18.
+
+## Tidy `~/.cache/jobsearch/`
+
+Every database ever opened leaves a `<hash>.lock` (and, with the in-app scheduler, a
+`.scheduler.lock`) there, keyed by the database's realpath, so the test suite's throwaway
+databases accumulate hundreds of empty lock files. Harmless, but a sweep of lock files whose
+database no longer exists (or a test fixture that points `HOME` somewhere disposable for the
+runlock tests that don't already) would keep it readable. Per-run `.exit` files are consumed
+when read, so they only linger for a run no process ever looked at again. Discussed:
+2026-12-19.

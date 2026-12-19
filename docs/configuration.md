@@ -47,8 +47,10 @@ serve. The steps are:
    ticked writes `[viability].model` into that search's own file, so it changes scoring only.
    Unticking it leaves the search to inherit `[ai].model`. The offer is not shown if the
    inherited model is already at or above the recommendation.
-4. **What happens next** — the commands that actually fetch and rate postings, and the cron line
-   that runs them for you.
+4. **What happens next.** Started by `./run_app.sh`, the app fetches and rates postings by
+   itself from here, starting at once (see [Running ingest and scoring](#running-ingest-and-scoring-scheduler)),
+   and this page says where to watch. Started any other way, or with the scheduler turned off,
+   it gives the commands and the cron line that would do it instead.
 
 Two things are worth knowing about how it works, because both are visible:
 

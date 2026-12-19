@@ -4,8 +4,11 @@
 
 Started with no `config.toml`, the app serves a four-step setup page rather than refusing to
 start: your Apify token (verified, and your username read back from it), an optional Anthropic
-key for rating postings, your first search, and a page saying what to run next. It writes both
-config files for you and comes live without a restart.
+key for rating postings, your first search, and a page saying what happens next. It writes both
+config files for you and comes live without a restart. Started by `./run_app.sh`, the app then
+fetches straight away and on every schedule after that (see
+[Fetching and scoring](#fetching-and-scoring-the-runs-page)); started any other way, the last
+page gives the commands and a cron line instead.
 
 There is no progress marker anywhere — the config file *is* the progress, written credentials
 first and search last, so "the config loads" means "setup finished" and stopping half way and
@@ -642,6 +645,71 @@ The settings catalog lives in `lib/settings_schema.py`; a test keeps it in step 
 missing from this page.
 
 
+## Fetching and scoring (the Runs page)
+
+While the app is running, it fetches new postings and scores them itself. It used to take a
+cron line running `ingest.sh` and then `rescore_viability.sh`.
+
+**When.** The app reads your Apify schedules and fetches a few minutes after each one fires
+(`settle_minutes`, default 10). Only schedules that are enabled and run a task one of your
+feeds reads count. Schedules that fire within five minutes of each other share a fetch. If the
+schedules can't be read (no token, Apify unreachable, a cron the app doesn't understand), it
+fetches every `fallback_minutes` instead. Scoring runs after every fetch that succeeds.
+
+**Starting up.** The app fetches at once only if a schedule has fired since the last fetch
+finished, however that fetch was run. A laptop that slept overnight catches up with one fetch;
+a restart a minute after a fetch does nothing.
+
+**Restarts don't interrupt a run.** Fetches and scoring runs as separate processes, so
+restarting the app (including the automatic reload when a file changes) doesn't stop one. The
+restarted app picks the run up, shows it as still going, and records how it really ended.
+
+**The bar.** While a fetch or scoring is running, a bar under the navbar says so on every
+page: "Fetching new jobs", "Scoring jobs", or "Fetching new jobs, then scoring them". It shows
+how long the run has been going and has a link to its output. When the run ends, the bar shows the result once (for a
+fetch, how many new jobs arrived). It updates on its own, without reloading the page. While
+scheduled runs are paused, a quieter bar says so.
+
+**The Runs page** (the circular-arrows button in the navbar) has:
+- what's running now, or when the next fetch is due and why;
+- **Stop**, for the run in progress. The posting being worked on is rolled back; everything
+  already saved stays. A fetch that's stopped part-way picks up the rest next time.
+- **Pause** / **Resume** for scheduled runs. A pause survives restarts. Resuming doesn't
+  replay every missed schedule: one fetch collects what arrived while paused.
+- **Run full ingestion now**: the same fetch-then-score a schedule runs.
+- **Run rescore now**: scores what a scheduled run would (new and changed postings, every
+  search).
+  **Options…** opens the rescore command's other switches: one search, a status scope
+  (early-stage, auto-skipped, one status, or everything), a current rating, a date range, and
+  *force*. Before anything runs, it shows how many jobs that choice would rate in each search
+  and, where there's a measured rate, roughly what it would cost. The switches that can be
+  expensive or surprising come with a warning. A large run's button names the spend
+  ("Score 1,840 jobs, about $23.00") instead of saying OK.
+- the last 50 runs, each with its output. A running one's output follows live.
+
+Only one run happens at a time. Both buttons are refused while something is
+running, rather than queued. A scheduled fetch that falls due during a run happens when the run
+ends, unless that run was itself a fetch that already covered it.
+
+**Changing a job's status during a run.** Fetching and scoring release the database
+between postings, and never hold it during a call to Apify or Anthropic, so the jobs list
+stays usable. If a save does meet a busy database, the page quietly retries it.
+
+**Output** goes to `ingest.log` and `viability.log` beside your config, the same files the
+README's cron line used, so older output stays in one place. Each log starts over at
+`log_max_mb`, keeping the previous one as `<name>.1`. See
+[Configuration → Running ingest and scoring](configuration.md#running-ingest-and-scoring-scheduler).
+
+**Using cron instead.** The app only fetches while it is running. For a machine where it
+isn't always running, set `[scheduler] enabled = false` and keep a cron line. If the app sees
+a crontab line running `ingest.sh` while its own scheduler is on, it shows a notice naming
+that line, so nothing ends up fetching twice. If both do run, they share a lock, so one simply
+skips. Commented-out lines don't count, and removing the line clears the notice within a few
+minutes.
+
+**One scheduler per database.** If two copies of the app are open on the same database, only
+the first schedules. The other one's Runs page says so, and its buttons are disabled.
+
 ## Re-ingestion behavior
 
 When a job already exists in the database and appears again in a subsequent ingest run:
@@ -763,7 +831,9 @@ Add a `[viability]` section to `config.toml` — see [Configuration → Viabilit
 ./rescore_viability.sh
 ```
 
-Or chain after ingestion in cron:
+While the app is running, this happens after every fetch, and the Runs page can start one by
+hand (with these switches behind **Options…**). See [Fetching and scoring](#fetching-and-scoring-the-runs-page).
+For cron instead, chain it after ingestion:
 ```
 0 1,5,9,13,17,21 * * * /path/to/jobsearch/ingest.sh >> /path/to/jobsearch/ingest.log 2>&1 && /path/to/jobsearch/rescore_viability.sh >> /path/to/jobsearch/viability.log 2>&1
 ```

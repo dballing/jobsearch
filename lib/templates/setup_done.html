@@ -1,17 +1,65 @@
 {# Step 4: what happens next.
 
-   Not a redirect to the jobs list, deliberately: nothing appears there until `./ingest.sh`
-   runs, and an empty table with no explanation reads as a broken install — the dead end that
-   deferring this whole piece of work was meant to avoid. #}
+   Not a redirect to the jobs list, deliberately: nothing appears there until a fetch runs, and
+   an empty table with no explanation reads as a broken install — the dead end that deferring
+   this whole piece of work was meant to avoid.
+
+   Two versions. With the scheduler running (`auto`), the app fetches by itself — a fresh
+   install has never fetched, so the catch-up rule fires on the very next request — and the
+   page's job is to say so and where to watch. Without it, the commands and the cron line are
+   still the instructions. #}
 {% extends "setup_base.html" %}
 {% block title %}Set up jobsearch — done{% endblock %}
 {% block heading %}That’s it — here’s what happens next{% endblock %}
 {% block step_body %}
 
+{% if auto %}
+<p class="card-text">
+  <i class="bi bi-check-circle-fill text-success"></i>
+  <code>config.toml</code> is written and the app is running against it. From here it
+  <strong>fetches and rates postings by itself</strong> while it runs: once straight away, then
+  a few minutes after each of your Apify schedules fires.
+</p>
+
+<h3 class="h6 mt-4">Watch it work</h3>
+<p class="small text-body-secondary">
+  A bar at the top of every page shows a fetch or a rating run while it happens. The
+  <a href="{{ url_for('runs_page') }}">Runs page</a> has each run’s output, a pause switch, and
+  buttons to fetch or re-rate now.
+</p>
+<p class="small text-body-secondary">
+  {% if has_token %}
+    {% if feeds %}The first fetch collects what your Apify task has already produced. A task
+    created minutes ago has produced nothing yet, so expect an empty list until its schedule
+    has run once.
+    {% else %}You have no feeds configured yet, so there is nothing to fetch. The
+    <a href="{{ url_for('settings') }}#apify">Apify tab</a> in settings can create a task and
+    its schedule and add the feed to your search; a task you already have is added on your
+    search’s own tab.
+    {% endif %}
+  {% else %}
+    No Apify token is saved, so there is nothing to fetch from. Paste one on the settings page,
+    or add postings by hand from the jobs list.
+  {% endif %}
+</p>
+{% if not has_ai %}
+<p class="small text-body-secondary">
+  No Anthropic key was saved, so postings arrive unrated. Add one on the settings page whenever
+  you like — nothing else has to change.
+</p>
+{% endif %}
+<p class="small text-body-secondary">
+  It only runs while the app does. Closing it for the night is fine: the next start catches up
+  with one fetch.
+</p>
+
+{% else %}
 <p class="card-text">
   <i class="bi bi-check-circle-fill text-success"></i>
   <code>config.toml</code> is written and the app is running against it. The jobs list is
-  <strong>empty until something fetches postings</strong>, which does not happen on its own.
+  <strong>empty until something fetches postings</strong>, and this app was not started with
+  its scheduler (use <code>./run_app.sh</code>, or check <code>[scheduler] enabled</code>), so
+  that is up to you.
 </p>
 
 <h3 class="h6 mt-4">1. Fetch some jobs</h3>
@@ -53,6 +101,7 @@
 <p class="small text-body-secondary">
   Both scripts take a lock, so they never collide with each other or with a hand-started run.
 </p>
+{% endif %}
 
 <div class="d-flex gap-2 mt-4">
   <a href="{{ url_for('index') }}" class="btn btn-primary">Open the jobs list</a>
@@ -70,6 +119,7 @@
       <li>{{ feeds }} feed{{ '' if feeds == 1 else 's' }}</li>
       <li>Apify: {{ 'connected' if has_token else 'not set up' }}</li>
       <li>Rating: {{ 'on' if has_ai else 'off' }}</li>
+      <li>Fetching: {{ 'automatic while the app runs' if auto else 'by hand or cron' }}</li>
     </ul>
     <p class="small text-body-secondary mt-2 mb-0">
       Every other setting is on its shipped default and is editable from the settings page —
