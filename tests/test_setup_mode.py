@@ -868,9 +868,12 @@ def test_the_done_page_drops_the_cron_line_only_when_this_app_will_fetch_by_itse
            'search_name = "One"\nsearch_config_file = "searches/one.toml"\n'
     # A non-None scheduler makes `_ensure_scheduler` return at once: the page is what's under
     # test, and a real one would start a fetch.
+    # POSIX pinned: this is about auto vs manual. Windows has no cron line either way, which
+    # test_on_windows_the_done_page_names_the_cmd_launchers_… covers.
     probe = """
 app.app.config['TESTING'] = True
 app._scheduler = object()
+app.osdeps.WINDOWS = False
 out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=True)
 """
     cron = "1,5,9,13,17,21"
