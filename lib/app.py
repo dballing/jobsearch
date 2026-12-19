@@ -60,6 +60,8 @@ from config import set_keys as config_set_keys
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
 from runlock import release_write_lock, try_acquire_run_lock
 import resume_store
+import scheduler
+import threading
 import requests
 import ingest
 from ingest import (adopt_legacy, append_history, backfill_description_truncated, seed_task,
@@ -1153,6 +1155,84 @@ def complete_setup() -> bool:
         _repoint_pinned(field, getattr(_active_config, field))
     _init_db()
     return True
+
+
+# ── The in-app scheduler ─────────────────────────────────────────────────────────────────
+# The app fetches and scores on its own while it runs (scheduler.py); this is the glue. It is
+# started from a request hook rather than at import so that the test suite, the tools and a
+# bare `flask shell` never start a thread that spawns ingests: only `run_app.sh` sets
+# JOBSEARCH_SCHEDULER=1. Under the debug reloader only the CHILD serves requests, so the
+# reloader's parent never starts one either.
+_scheduler: "scheduler.Scheduler | None" = None
+_scheduler_guard = threading.Lock()
+# Why this process isn't scheduling, when it isn't (another instance leads), and when it last
+# tried — a second instance retries leadership once a minute, so closing the first hands over.
+_scheduler_note: "str | None" = None
+_scheduler_retry_at = 0.0
+
+
+def _scheduler_config():
+    """The config for the scheduler's thread, or None while there isn't one yet."""
+    if in_setup_mode():
+        return None
+    try:
+        return current_config()
+    except ConfigError:
+        return None
+
+
+def _scheduler_watch(cfg) -> "scheduler.Watchlist | None":
+    """The schedules worth fetching after, or None (→ the fallback interval) when the account
+    can't be read. Fail-soft by construction: a scheduler that died on an Apify outage would
+    stop fetching precisely when the fallback exists to keep it going."""
+    try:
+        details = apify_catalog.load_details(cfg.api_token, get_apify_catalog())
+    except Exception:
+        return None
+    if details is None:
+        return None
+    return scheduler.watched_schedules(details, _apify_feeds(cfg))
+
+
+def _scheduler_blocker() -> "str | None":
+    """Why no run may start: the scripts would write a different database than the app reads.
+
+    The scripts take the database from the config; the app from DB_PATH, which is pinned at
+    startup and may come from JOBSEARCH_DB, which the scripts don't read. If those differ, the
+    runs would be recorded in one database and fetch into another, and the writer lock (keyed
+    on the database file) wouldn't serialise them against anything this app does.
+    """
+    cfg = _scheduler_config()
+    if cfg is None:
+        return "There's no usable configuration yet."
+    if os.path.realpath(cfg.db_path) == os.path.realpath(DB_PATH):
+        return None
+    why = ("JOBSEARCH_DB points this app elsewhere, and the scripts don't read it"
+           if "JOBSEARCH_DB" in os.environ else
+           "db_path was changed in the config since the app started — restart it")
+    return (f"Not starting a run: the scripts would write {cfg.db_path}, but this app is "
+            f"reading {DB_PATH} ({why}).")
+
+
+@app.before_request
+def _ensure_scheduler():
+    """Start this process's scheduler on its first request, when asked to and once there is a
+    config. Registered AFTER `_require_setup`, so a config that has just arrived is live first."""
+    global _scheduler, _scheduler_note, _scheduler_retry_at
+    if (_scheduler is not None or os.environ.get("JOBSEARCH_SCHEDULER") != "1"
+            or in_setup_mode() or time.time() < _scheduler_retry_at):
+        return
+    with _scheduler_guard:
+        if _scheduler is not None:
+            return
+        s = scheduler.Scheduler(DB_PATH, str(_config_path), config=_scheduler_config,
+                                watch=_scheduler_watch, precheck=_scheduler_blocker)
+        if s.start():
+            _scheduler, _scheduler_note = s, None
+        else:
+            _scheduler_note = ("Another copy of this app, using the same database, is running "
+                               "the scheduler. Its Runs page has the controls.")
+            _scheduler_retry_at = time.time() + 60
 
 
 # ── The first-run wizard ──────────────────────────────────────────────────────────────────
@@ -3569,6 +3649,11 @@ def _repoint_pinned(field: str, value: str) -> None:
     global DB_PATH, UPLOADS_DIR
     if field == "db_path":
         DB_PATH = value
+        # The scheduler records its runs, and probes the writer lock, against the database;
+        # follow the move. (Its leader lock stays keyed on the old path until a restart, which
+        # only matters if a second app instance is started against the new path meanwhile.)
+        if _scheduler is not None:
+            _scheduler.db_path = _scheduler.runner.db_path = value
     else:
         UPLOADS_DIR = value
     _PINNED_STARTUP[field] = (value, _PINNED_STARTUP[field][1])

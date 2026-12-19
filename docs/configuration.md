@@ -507,6 +507,43 @@ Reload the tab to see which way it went.
 The token needs permission to create and update tasks and schedules. A token Apify rejects
 outright, and one it accepts but won't let do this, get different messages.
 
+## Running ingest and scoring (`[scheduler]`)
+
+While the app is running, it fetches new jobs and scores them itself. That's what a cron line
+running `ingest.sh` and then `rescore_viability.sh` used to do.
+
+**When it fetches.** The app reads your Apify schedules (the same ones the Apify tab shows)
+and fetches `settle_minutes` after each one fires. It only watches schedules that are enabled
+and that run a task one of your feeds reads. If a feed has a `schedule_name`, only the
+schedules it lists count. Schedules that fire within five minutes of each other share one
+fetch. If the schedules can't be read at all, the app fetches every `fallback_minutes`
+instead. That happens with no Apify key, with Apify unreachable, or with a schedule written
+in a form the app doesn't understand (names like `MON`, or `L`).
+
+Ingest only collects runs Apify reports as finished. A fetch that comes too early misses that
+run, and the next fetch collects it. So the timing doesn't need to be exact, and
+`settle_minutes` only has to be long enough that it usually isn't early.
+
+**Catching up.** When the app starts, it fetches at once if a schedule fired since the last
+fetch finished, however that fetch was run. A laptop that slept overnight catches up in one
+fetch, not one per missed schedule. A restart a few minutes after a fetch does nothing. A
+pause works the same way: everything missed while paused is collected by one fetch when you
+resume.
+
+**Scoring** runs after every fetch that succeeds, as the cron line's `&&` did.
+
+**If you keep a cron line,** set `enabled = false`. If both run, one of them simply finds the
+other already running and skips, so nothing breaks, but two things are doing one job.
+
+| Key | Default | |
+|-----|---------|---|
+| `enabled` | `true` | Fetch and score automatically while the app runs. |
+| `settle_minutes` | `10` | Minutes after a schedule fires before fetching (1–120). |
+| `fallback_minutes` | `60` | Minutes between fetches when the schedules can't be read (15–1440). |
+| `ingest_log` | `"ingest.log"` | Where each fetch's output goes. Relative to the config file's folder. |
+| `viability_log` | `"viability.log"` | Where each scoring run's output goes. Same anchoring. |
+| `log_max_mb` | `10` | When a log passes this size, a new one starts; the old one is kept as `<name>.1`. |
+
 ## Global keys
 
 These live under `[basics]` in `config.toml` (not inside `[[tasks]]`; bare top-level placement is still accepted but deprecated — see the top of this doc). Per-task overrides where noted.

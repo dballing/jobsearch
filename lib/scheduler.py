@@ -145,3 +145,457 @@ def next_due(watch: "Watchlist | None", cursor: datetime, *, settle: timedelta,
     first = candidates[0][0]
     group = [(t, n) for t, n in candidates if t - first <= COALESCE]
     return Due(max(t for t, _ in group), tuple(sorted({n for _, n in group})))
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════
+# The thread: launching runs, and the one slot they share
+# ════════════════════════════════════════════════════════════════════════════════════════
+#
+# Everything below acts. Three rules it exists to keep:
+#
+# * ONE launch path. Scheduled, startup and manual runs all go through `Runner.launch`, under
+#   one mutex, into one current-run SLOT. The buttons never start a process themselves —
+#   otherwise a manual fetch and a scheduled one are two schedulers again.
+# * The children outlive us. `start_new_session=True` puts each in its own process group, so
+#   a debug-reloader restart (every code save) or a Ctrl-C of the app lets a fetch finish
+#   instead of killing it mid-item. A later instance ADOPTS a run it finds still going.
+# * Never signal a process we can't prove is ours. Abort checks the row is the live one, the
+#   pid is alive, and the writer lock is held — a pid can be recycled, a lock can't lie.
+
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time as _time
+from datetime import timezone
+
+import runlock
+
+UTC = timezone.utc
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = {"ingest": os.path.join(REPO_ROOT, "lib", "ingest.py"),
+           "rescore": os.path.join(REPO_ROOT, "lib", "rescore_viability.py")}
+TICK_SECONDS = 30
+# Before the first fetch ever, the cursor sits this far back so the first tick runs one.
+_NEVER = timedelta(days=30)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse(ts: "str | None") -> "datetime | None":
+    if not ts:
+        return None
+    try:
+        t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def _connect(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def last_ingest_finished(conn) -> "datetime | None":
+    """When a fetch last finished, by ANY route — this app, cron, or a hand-run ./ingest.sh.
+
+    Read from `ingest_state.last_synced_at` (stamped per task as ingest finishes each one)
+    rather than from `scheduler_runs`, which knows only what this app launched: starting the
+    cursor from the app's own history would make the first start after switching from cron
+    refetch for no reason.
+    """
+    row = conn.execute("SELECT MAX(last_synced_at) FROM ingest_state").fetchone()
+    return _parse(row[0]) if row else None
+
+
+def is_paused(conn) -> bool:
+    row = conn.execute("SELECT paused FROM scheduler_state WHERE id = 1").fetchone()
+    return bool(row and row[0])
+
+
+def set_paused(conn, paused: bool, *, now: "datetime | None" = None) -> None:
+    conn.execute(
+        "INSERT INTO scheduler_state (id, paused, paused_at) VALUES (1, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET paused = excluded.paused, paused_at = excluded.paused_at",
+        (1 if paused else 0, _stamp(now or _now()) if paused else None))
+    conn.commit()
+
+
+def _pid_alive(pid: "int | None") -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _writer_lock_held(db_path: str) -> bool:
+    """Is some process holding the ingest/rescore writer lock right now?"""
+    fh = runlock.try_acquire_run_lock(db_path)
+    if fh is None:
+        return True
+    fh.close()
+    return False
+
+
+def open_log(path: str, max_bytes: int):
+    """Open `path` for appending, rotating it to `<path>.1` first if it has grown past
+    `max_bytes`. Returns (file, inode, start offset)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    try:
+        if os.path.getsize(path) > max_bytes:
+            os.replace(path, path + ".1")
+    except FileNotFoundError:
+        pass
+    fh = open(path, "ab")
+    st = os.fstat(fh.fileno())
+    return fh, st.st_ino, st.st_size
+
+
+def read_log_slice(path: str, inode: "int | None", start: int, end: "int | None",
+                   offset: int = 0, limit: int = 256 * 1024) -> "tuple[bytes, int, bool] | None":
+    """Bytes of one run's output from `start + offset`, up to `end` (None = still being
+    written) and `limit`. Returns (data, next offset, finished?) or None when the file that
+    held this range has rotated away entirely. The inode decides WHICH file: the current one,
+    or its `.1` predecessor — a byte range from the old file read out of the new one would be
+    someone else's output, presented as this run's."""
+    for candidate in (path, path + ".1"):
+        try:
+            if inode is not None and os.stat(candidate).st_ino != inode:
+                continue
+            with open(candidate, "rb") as fh:
+                fh.seek(start + offset)
+                want = limit if end is None else max(0, min(limit, end - start - offset))
+                data = fh.read(want)
+        except FileNotFoundError:
+            continue
+        nxt = offset + len(data)
+        done = end is not None and start + nxt >= end
+        return data, nxt, done
+    return None
+
+
+@dataclass
+class Launch:
+    """What `Runner.launch` did: started a run (`run_id`), recorded a skip, or refused."""
+    run_id: "int | None" = None
+    refused: "str | None" = None
+    skipped: bool = False
+
+
+class Runner:
+    """The one slot, and the only code that starts or stops an ingest/rescore process."""
+
+    def __init__(self, db_path: str, config_path: str, *, settings=None,
+                 spawn=subprocess.Popen, now=_now, on_ingest_launch=None, precheck=None):
+        self.db_path = db_path
+        self.config_path = os.path.abspath(config_path)
+        # () -> the [scheduler] dict (log paths, size). A callable so an edit applies to the
+        # next launch with no restart, like every other non-pinned setting.
+        self._settings = settings or (lambda: {})
+        self._spawn = spawn
+        self._now = now
+        self._on_ingest_launch = on_ingest_launch
+        # () -> None, or why nothing may launch right now. The app's answer is "the scripts
+        # would write a different database than this process reads" (see app._scheduler_blocker).
+        self._precheck = precheck or (lambda: None)
+        self._lock = threading.RLock()
+        self.current: "dict | None" = None      # {"id", "kind", "pid", "proc"?, "chain"}
+
+    # ── state ─────────────────────────────────────────────────────────────────────────
+    def busy(self) -> bool:
+        with self._lock:
+            return self.current is not None
+
+    def adopt_orphans(self) -> None:
+        """Rows a previous instance left without an end. A run whose pid is alive while the
+        writer lock is held is still going: watch it and report it like our own. Otherwise it
+        ended while nobody was looking — record that, honestly, as 'unknown'."""
+        conn = _connect(self.db_path)
+        try:
+            rows = conn.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NULL "
+                                "ORDER BY id").fetchall()
+            for r in rows:
+                if (self.current is None and _pid_alive(r["pid"])
+                        and _writer_lock_held(self.db_path)):
+                    self.current = {"id": r["id"], "kind": r["kind"], "pid": r["pid"],
+                                    "chain": False}
+                    threading.Thread(target=self._watch_orphan, args=(r["id"], r["pid"]),
+                                     daemon=True).start()
+                else:
+                    self._finish(conn, r["id"], None, "unknown")
+        finally:
+            conn.close()
+
+    # ── launching ─────────────────────────────────────────────────────────────────────
+    def launch(self, kind: str, trigger: str, *, flags=(), reason: "str | None" = None,
+               chain: bool = False, chain_id: "int | None" = None) -> Launch:
+        """Start `kind` ("ingest" | "rescore") unless something already holds the slot.
+
+        `chain` = when this ingest exits 0, start the default rescore in the same slot (the
+        cron line's `&&`), without ever freeing it in between — a manual click must not slip
+        into that gap. `flags` follow `--config` verbatim: callers build them from a
+        whitelist (`rescore_argv`), never from a client string.
+        """
+        with self._lock:
+            if self.current is not None:
+                return Launch(refused=f"A {self.current['kind']} run is already going.")
+            blocker = self._precheck()
+            if blocker:
+                return Launch(refused=blocker)
+            started = self._now()
+            if _writer_lock_held(self.db_path):
+                conn = _connect(self.db_path)
+                try:
+                    cur = conn.execute(
+                        "INSERT INTO scheduler_runs (kind, trigger, reason, argv, started_at, "
+                        "ended_at, outcome, chain_id) VALUES (?, ?, ?, ?, ?, ?, 'skipped', ?)",
+                        (kind, trigger, "another run (cron, or a hand-run script) is in "
+                         "progress", json.dumps(list(flags)), _stamp(started), _stamp(started),
+                         chain_id))
+                    conn.commit()
+                finally:
+                    conn.close()
+                # Whoever holds the lock is fetching (or scoring a fetch) right now, so this due
+                # time is covered: advancing the cursor is what stops a skip being re-recorded
+                # every tick for as long as a cron ingest runs.
+                if kind == "ingest" and self._on_ingest_launch:
+                    self._on_ingest_launch(started)
+                return Launch(run_id=cur.lastrowid, skipped=True)
+            settings = self._settings() or {}
+            log_key = "ingest_log" if kind == "ingest" else "viability_log"
+            log_path = settings.get(log_key) or os.path.join(
+                os.path.dirname(self.config_path), f"{kind}.log")
+            max_bytes = int(float(settings.get("log_max_mb") or 10) * 1024 * 1024)
+            fh, inode, start = open_log(log_path, max_bytes)
+            argv = [sys.executable, SCRIPTS[kind], "--config", self.config_path, *flags]
+            try:
+                fh.write(f"\n=== {kind} ({trigger}) started {_stamp(started)} ===\n".encode())
+                fh.flush()
+                proc = self._spawn(argv, stdout=fh, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, cwd=REPO_ROOT,
+                                   env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                                   start_new_session=True)
+            finally:
+                fh.close()           # the child has its own copy of the descriptor
+            conn = _connect(self.db_path)
+            try:
+                cur = conn.execute(
+                    "INSERT INTO scheduler_runs (kind, trigger, reason, argv, pid, started_at, "
+                    "log_path, log_inode, log_start, chain_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (kind, trigger, reason, json.dumps(list(flags)), proc.pid, _stamp(started),
+                     log_path, inode, start, chain_id))
+                conn.commit()
+            finally:
+                conn.close()
+            run_id = cur.lastrowid
+            self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "chain": chain}
+            if kind == "ingest" and self._on_ingest_launch:
+                self._on_ingest_launch(started)
+            threading.Thread(target=self._wait, args=(run_id, proc, trigger, chain),
+                             daemon=True).start()
+            return Launch(run_id=run_id)
+
+    def _wait(self, run_id: int, proc, trigger: str, chain: bool) -> None:
+        code = proc.wait()
+        with self._lock:
+            aborted = bool(self.current and self.current["id"] == run_id
+                           and self.current.get("aborted"))
+        conn = _connect(self.db_path)
+        try:
+            # Asked to stop is "aborted" whatever the exit code: a script that handles SIGTERM
+            # and exits 0 was still stopped, and calling that "ok" would hide it.
+            outcome = ("aborted" if aborted or (code is not None and code < 0)
+                       else "ok" if code == 0 else "failed")
+            self._finish(conn, run_id, code, outcome)
+        finally:
+            conn.close()
+        with self._lock:
+            # Read the LIVE flag, not the one this run launched with: abort clears it.
+            chain = bool(self.current and self.current["id"] == run_id and self.current["chain"])
+            self.current = None
+            if chain and code == 0:
+                self.launch("rescore", trigger, reason="after the fetch", chain_id=run_id)
+
+    def _watch_orphan(self, run_id: int, pid: int) -> None:
+        while _pid_alive(pid):
+            _time.sleep(5)
+        conn = _connect(self.db_path)
+        try:
+            self._finish(conn, run_id, None, "unknown")
+        finally:
+            conn.close()
+        with self._lock:
+            if self.current and self.current["id"] == run_id:
+                self.current = None
+
+    def _finish(self, conn, run_id: int, code, outcome: str) -> None:
+        row = conn.execute("SELECT log_path, log_inode FROM scheduler_runs WHERE id = ?",
+                           (run_id,)).fetchone()
+        end = None
+        if row and row["log_path"]:
+            try:
+                st = os.stat(row["log_path"])
+                if row["log_inode"] is None or st.st_ino == row["log_inode"]:
+                    end = st.st_size
+            except FileNotFoundError:
+                pass
+        conn.execute("UPDATE scheduler_runs SET ended_at = ?, exit_code = ?, outcome = ?, "
+                     "log_end = COALESCE(?, log_end) WHERE id = ? AND ended_at IS NULL",
+                     (_stamp(self._now()), code, outcome, end, run_id))
+        conn.commit()
+
+    # ── stopping ──────────────────────────────────────────────────────────────────────
+    def abort(self, run_id: int) -> "str | None":
+        """SIGTERM the run's process group. Returns None on success, else why not.
+
+        The checks are the point: the row must be the live slot, its pid alive, and the
+        writer lock held. A pid alone can be recycled by the OS into something unrelated;
+        all three together cannot be a coincidence.
+        """
+        with self._lock:
+            cur = self.current
+            if cur is None or cur["id"] != run_id:
+                return "That run isn't the one going now."
+            if not _pid_alive(cur["pid"]):
+                return "That run's process has already ended."
+            if not _writer_lock_held(self.db_path):
+                return ("That run's process isn't holding the database, so it may not be ours "
+                        "any more. Not stopping it.")
+            # The chained scoring run must not start after an abort; a nonzero exit already
+            # prevents it, but say so rather than rely on how SIGTERM maps to a code.
+            cur["chain"] = False
+            cur["aborted"] = True
+            try:
+                os.killpg(cur["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                return "That run's process has already ended."
+        return None
+
+
+def last_runs(conn, limit: int = 50) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+class Scheduler:
+    """The ticking half: owns the cursor, asks `next_due`, and launches through the Runner.
+
+    `config` returns the current AppConfig (or None in setup mode); `watch` maps it to a
+    Watchlist or None (it reads the Apify details, which can touch the network, which is one
+    reason this runs on its own thread rather than in a request).
+    """
+
+    def __init__(self, db_path: str, config_path: str, *, config, watch, spawn=subprocess.Popen,
+                 now=_now, precheck=None):
+        self.db_path = db_path
+        self._config = config
+        self._watch = watch
+        self._now = now
+        self._started = False
+        self._ticked = False
+        self._leader_fh = None
+        self.cursor: "datetime | None" = None
+        self.last_due: "Due | None" = None
+        self.last_problem: "str | None" = None
+        self.runner = Runner(db_path, config_path, settings=self._settings, spawn=spawn,
+                             now=now, on_ingest_launch=self._advance, precheck=precheck)
+
+    def _settings(self) -> dict:
+        cfg = self._config()
+        return dict(cfg.shared.get("scheduler") or {}) if cfg is not None else {}
+
+    def _advance(self, started: datetime) -> None:
+        """An ingest launched at `started` covers every due time up to then (it fetches every
+        run that has finished), whoever launched it."""
+        if self.cursor is None or started > self.cursor:
+            self.cursor = started
+
+    # ── leadership ────────────────────────────────────────────────────────────────────
+    def take_leadership(self) -> bool:
+        """One scheduler per database. A second app instance on the same file (two ports)
+        must not schedule too, and must not offer buttons whose slot it doesn't own."""
+        import fcntl
+        path = leader_lock_path(self.db_path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fh = open(path, "a+")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            return False
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()))
+        fh.flush()
+        self._leader_fh = fh
+        return True
+
+    # ── the loop ──────────────────────────────────────────────────────────────────────
+    def start(self) -> bool:
+        if self._started:
+            return True
+        if not self.take_leadership():
+            return False
+        self._started = True
+        self.runner.adopt_orphans()
+        threading.Thread(target=self._loop, daemon=True, name="jobsearch-scheduler").start()
+        return True
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self.tick()
+            except Exception as exc:          # never let one bad tick end scheduling
+                self.last_problem = f"{type(exc).__name__}: {exc}"
+            # Short, fixed sleeps against the wall clock, never one long sleep until the due
+            # time: a laptop that sleeps through a due time must notice on waking.
+            _time.sleep(TICK_SECONDS)
+
+    def tick(self) -> "Launch | None":
+        cfg = self._config()
+        if cfg is None:
+            return None
+        settings = dict(cfg.shared.get("scheduler") or {})
+        now = self._now()
+        conn = _connect(self.db_path)
+        try:
+            if self.cursor is None:
+                self.cursor = last_ingest_finished(conn) or (now - _NEVER)
+            paused = is_paused(conn)
+        finally:
+            conn.close()
+        due = next_due(self._watch(cfg), self.cursor,
+                       settle=timedelta(minutes=float(settings.get("settle_minutes", 10))),
+                       fallback=timedelta(minutes=float(settings.get("fallback_minutes", 60))))
+        self.last_due = due
+        first, self._ticked = not self._ticked, True
+        if not settings.get("enabled", True) or paused or due.at > now:
+            return None
+        if self.runner.busy():
+            return None          # stays due: runs when the slot frees (see the cursor rule)
+        # "startup" only for a catch-up found on the very first look; anything later is the
+        # schedule doing its job.
+        return self.runner.launch("ingest", "startup" if first else "scheduled",
+                                  reason=due.reason(), chain=True)
+
+
+def leader_lock_path(db_path: str) -> str:
+    """Beside the writer lock, keyed the same way, so it names the same database."""
+    return runlock.lock_path_for(db_path).replace(".lock", ".scheduler.lock")

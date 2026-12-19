@@ -175,6 +175,38 @@ CREATE TABLE IF NOT EXISTS job_search_state (
     PRIMARY KEY (job_id, search_id)
 );
 CREATE INDEX IF NOT EXISTS idx_jss_search ON job_search_state(search_id, status);
+
+-- The in-app scheduler's record of every fetch and scoring run it launched (scheduler.py).
+-- One log FILE serves many runs, so a run's output is the byte range [log_start, log_end) of
+-- log_path; log_inode tells a range in the current file from one that rotated into <log>.1.
+-- chain_id is the fetch whose success launched this scoring run, so "fetching, then
+-- scoring" can be shown as one thing. Ingests run by cron or by hand never appear here, which
+-- is why "when did a fetch last finish" is read from ingest_state instead.
+CREATE TABLE IF NOT EXISTS scheduler_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,              -- ingest | rescore
+    trigger     TEXT NOT NULL,              -- scheduled | startup | manual
+    reason      TEXT,
+    argv        TEXT NOT NULL DEFAULT '[]', -- JSON: the flags it ran with, after --config
+    pid         INTEGER,
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT,
+    exit_code   INTEGER,
+    outcome     TEXT,                       -- ok | failed | skipped | aborted | unknown
+    log_path    TEXT,
+    log_inode   INTEGER,
+    log_start   INTEGER,
+    log_end     INTEGER,
+    chain_id    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_scheduler_runs_started ON scheduler_runs(started_at);
+-- One row: whether scheduled runs are paused. In the database, not in memory, because the
+-- debug reloader restarts the app on every code save and a pause must survive that.
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    paused    INTEGER NOT NULL DEFAULT 0,
+    paused_at TEXT
+);
 """ + SPEND_SCHEMA + RESUMES_SCHEMA
 # Per-call AI cost ledger + the resume library. Both DDLs are owned by the module that reads
 # them (spend.py / resume_store.py), and both arrive here because `ensure_schema` runs on every

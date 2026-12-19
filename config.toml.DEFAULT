@@ -167,3 +167,32 @@ effort = "low"
 
 # Anthropic key for tidying — unset, this inherits [ai].api_key. Rarely needed.
 # api_key = "sk-ant-…"
+
+
+[scheduler]
+
+# Run ingest and scoring from the app — when on, the running app fetches new jobs a short
+# while after each of your Apify schedules fires, then scores them, which is everything the
+# old cron line did. It only runs while the app is running: when it starts it catches up on
+# anything it missed. Turn it off if you'd rather keep a cron line (for a machine where the
+# app isn't left running), so the two don't both try.
+enabled = true
+
+# Where each run's output goes. A relative path is anchored to this config file's folder,
+# like the database's. These are the names the old cron line used, so an existing log
+# simply carries on.
+ingest_log = "ingest.log"
+viability_log = "viability.log"
+
+# Minutes to wait after a schedule fires before fetching. Apify needs a few minutes to
+# finish a run, and a run still going is simply collected next time — so this only has to
+# be long enough that it usually isn't.
+settle_minutes = 10
+
+# Minutes between fetches when your Apify schedules can't be read (no Apify key, Apify
+# unreachable, or a schedule written in a form the app doesn't understand).
+fallback_minutes = 60
+
+# Start a fresh log when one grows past this many megabytes; the previous one is kept
+# beside it as <name>.1.
+log_max_mb = 10

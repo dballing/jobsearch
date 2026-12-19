@@ -83,9 +83,11 @@ _BARE_GLOBAL_KEYS = (
 SEARCH_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 SYSTEM_STANZAS = frozenset({
-    "basics", "ai", "descriptions", "company_aliases", "searches",
+    "basics", "ai", "descriptions", "company_aliases", "searches", "scheduler",
 })
 SEARCH_STANZAS = frozenset({"viability", "tasks", "labels"})
+# `[scheduler]` keys naming a file, resolved against the config file's folder at load.
+SCHEDULER_LOG_KEYS = ("ingest_log", "viability_log")
 
 # The aggregator list's two files, both sitting next to the canonical config.
 #
@@ -303,6 +305,31 @@ def parse_aggregators(raw: object, where: str) -> tuple[Aggregator, ...]:
             rules.append(ExtractRule(host=host, patterns=patterns))
         aggs.append(Aggregator(name=name, extracts=tuple(rules)))
     return tuple(aggs)
+
+
+def resolve_relative_paths(shared: dict, config_dir) -> dict:
+    """Anchor every path-valued key of the effective system config to the config's folder.
+
+    In place (and returned). One function, not a loop at each call site, because there are two
+    callers — `load_config` and anything that rebuilds an effective config by hand (the split
+    migrator's equivalence test) — and a rule added to one and not the other is a comparison
+    that fails for a reason nobody was looking at.
+
+    * `db_path` / `uploads_dir`: see `resolve_pinned_path` for why the anchor is the config.
+    * `[scheduler]` log files, for the same reason: the app launches ingest with its own cwd,
+      and a log that landed wherever the process happened to start is a log nobody finds. Not
+      pinned (each run reads them afresh), just anchored.
+    """
+    for _k in PINNED_PATH_KEYS:
+        if _k in shared:
+            shared[_k] = resolve_pinned_path(shared[_k], config_dir)
+    if isinstance(shared.get("scheduler"), dict):
+        shared["scheduler"] = dict(shared["scheduler"])
+        for _k in SCHEDULER_LOG_KEYS:
+            if shared["scheduler"].get(_k):
+                shared["scheduler"][_k] = resolve_pinned_path(shared["scheduler"][_k],
+                                                              config_dir)
+    return shared
 
 
 def resolve_pinned_path(value: str, config_dir) -> str:
@@ -713,12 +740,9 @@ def load_config(path, candidates: "dict[Path, str] | None" = None) -> AppConfig:
     shipped_defaults = load_shipped_defaults(path.parent)
     shared = overlay_defaults(_flatten_basics(shipped_defaults, path),
                               _flatten_basics(canonical, path))
-    # A relative data path is resolved HERE, once, against the config file's own directory —
-    # never against the process's cwd. See `resolve_pinned_path` for why the anchor is the
-    # config rather than the code.
-    for _k in PINNED_PATH_KEYS:
-        if _k in shared:
-            shared[_k] = resolve_pinned_path(shared[_k], path.parent)
+    # Relative paths are resolved HERE, once, against the config file's own directory — never
+    # against the process's cwd. See `resolve_relative_paths`.
+    resolve_relative_paths(shared, path.parent)
     # The per-search equivalent, applied inside the loop below. Loaded once here rather than
     # per search: it is the same file for all of them, and loading it up front means a broken
     # one is reported before any lens is parsed.

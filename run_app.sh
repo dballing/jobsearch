@@ -25,5 +25,11 @@ DEBUG_FLAG="--debug"
 # scripts, so nothing puts lib/ on sys.path implicitly — say it explicitly.
 export PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}"
 
+# Ask the app to run the fetch-and-score scheduler (lib/scheduler.py). Set here, not
+# defaulted in the app, so tests, tools and a bare `flask shell` never start a thread that
+# spawns ingests. [scheduler] enabled = false in config.toml turns the scheduling off while
+# keeping the Runs page's buttons.
+export JOBSEARCH_SCHEDULER=1
+
 export FLASK_RUN_PORT="${FLASK_RUN_PORT:-5001}"
 flask --app app run $DEBUG_FLAG "$@"

@@ -273,6 +273,33 @@ FIELDS: tuple[Field, ...] = (
           "When two titles carry different requisition numbers, treat them as different jobs "
           "even if the text matches.",
           "bool", advanced=True, doc_anchor="global-keys"),
+
+    # ── Running ingest and scoring ────────────────────────────────────────────────────
+    Field(("scheduler", "enabled"), GLOBAL, "Fetch and score automatically",
+          "When on, the app fetches new jobs a few minutes after each of your Apify "
+          "schedules fires, then scores them — what a cron line used to do. It only runs "
+          "while the app does, and catches up when it starts. Turn it off to keep using cron.",
+          "bool", doc_anchor="running-ingest-and-scoring-scheduler"),
+    Field(("scheduler", "settle_minutes"), GLOBAL, "Minutes to wait after a schedule fires",
+          "Apify needs a few minutes to finish a run. A run still going is simply collected "
+          "next time.",
+          "number", advanced=True, bounds=(1, 120),
+          doc_anchor="running-ingest-and-scoring-scheduler"),
+    Field(("scheduler", "fallback_minutes"), GLOBAL, "Minutes between fetches without schedules",
+          "Used when your Apify schedules can't be read — no Apify key, Apify unreachable, or "
+          "a schedule the app can't interpret.",
+          "number", advanced=True, bounds=(15, 1440),
+          doc_anchor="running-ingest-and-scoring-scheduler"),
+    Field(("scheduler", "ingest_log"), GLOBAL, "Fetch log",
+          "Where each fetch's output is written. Relative to the config file's folder.",
+          "path", advanced=True, doc_anchor="running-ingest-and-scoring-scheduler"),
+    Field(("scheduler", "viability_log"), GLOBAL, "Scoring log",
+          "Where each scoring run's output is written. Relative to the config file's folder.",
+          "path", advanced=True, doc_anchor="running-ingest-and-scoring-scheduler"),
+    Field(("scheduler", "log_max_mb"), GLOBAL, "Largest log before starting a new one (MB)",
+          "The previous log is kept beside the new one as <name>.1.",
+          "number", advanced=True, bounds=(1, 1000),
+          doc_anchor="running-ingest-and-scoring-scheduler"),
 )
 
 
@@ -342,6 +369,12 @@ SECTIONS: tuple[Section, ...] = (
     # Ghosting earns its own card. Buried among the dedup thresholds it read as plumbing,
     # but "stop waiting after 60 days" is a decision about how you run your search, and it
     # silently rewrites job statuses — the one setting here that changes data on its own.
+    # Its own card, not a tweak: whether the app fetches on its own (or leaves it to cron) is
+    # the first thing someone upgrading from cron needs to find.
+    Section("scheduler", "Fetching and scoring on a schedule",
+            "The app runs the fetch and the scoring itself, timed from your Apify schedules. "
+            "The Runs page shows what ran, its output, and lets you run one now.",
+            GLOBAL, ("scheduler",)),
     Section("ghosting", "When an application goes quiet",
             "An application nobody ever answers shouldn't sit in your list looking live. "
             "These decide when the app gives up on one and marks it ghosted.",

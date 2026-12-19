@@ -103,9 +103,7 @@ def test_the_result_loads_and_is_settings_neutral(pre_split):
     # (lens stanzas in the canonical) — which means it also skips the data-path resolution
     # `load_config` does, so apply it here or the comparison fails on a difference the split
     # had nothing to do with.
-    for _k in config.PINNED_PATH_KEYS:
-        if _k in before:
-            before[_k] = config.resolve_pinned_path(before[_k], pre_split.parent)
+    config.resolve_relative_paths(before, pre_split.parent)
     assert split_lenses(pre_split, "tpm", "TPM roles")[0]
 
     cfg = load_config(pre_split)

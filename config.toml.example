@@ -55,6 +55,14 @@ username  = "your-apify-username"
 # [descriptions]
 # use_ai_on_descriptions = true
 
+# ── Fetching and scoring on a schedule ────────────────────────────────────────
+# On by default: while the app is running, it fetches new jobs a few minutes after each
+# Apify schedule fires, then scores them. Turn it off only if you'd rather keep a cron
+# line (see the README). Log locations and timing have shipped defaults; see
+# config.toml.DEFAULT.
+# [scheduler]
+# enabled = false
+
 # ── Company-name normalization (optional) ─────────────────────────────────────
 # Job feeds spell the same employer inconsistently (e.g. "Sirius XM" vs
 # "Sirius XM Radio"). List each variant on the left and the canonical name to
