@@ -1588,6 +1588,13 @@ def _write_setup_keys(changes: "dict[tuple[str, str], str | None]") -> "str | No
 _MISSING = object()
 
 
+# The one `_apify_username` failure that is NOT a bad token: Apify said yes and just didn't
+# name the account. The wizard stops on it (it has no username otherwise); the settings page
+# saves the token and keeps the username it already has.
+APIFY_NO_USERNAME = ("Apify accepted the token but did not say which account it belongs to. "
+                     "You can continue without it and set `username` by hand later.")
+
+
 def _apify_username(token: str) -> tuple["str | None", "str | None"]:
     """`(username, error)` for a pasted Apify token. One read; creates nothing on the account.
 
@@ -1611,8 +1618,7 @@ def _apify_username(token: str) -> tuple["str | None", "str | None"]:
                       f"with the token — nothing has been saved, so just try again.")
     name = ((resp.json() or {}).get("data") or {}).get("username")
     if not name:
-        return None, ("Apify accepted the token but did not say which account it belongs to. "
-                      "You can continue without it and set `username` by hand later.")
+        return None, APIFY_NO_USERNAME
     return str(name), None
 
 
@@ -3937,6 +3943,27 @@ def save_settings():
             if problem := _anthropic_key_problem(value):
                 return jsonify(error="key rejected", message=problem,
                                problems=[f"{stanza}.{key}: {problem}"]), 400
+    # A new Apify token is checked the way the wizard checks it, and it brings its USERNAME
+    # with it. The two are one fact — ingest addresses every task as `username~task` — so a
+    # token for a different account with the old name left beside it fetches nothing, with
+    # no error anywhere but a 404 in a log. Apify's answer wins over a username typed in the
+    # same save: it is the account the token actually opens.
+    account_note = ""
+    new_token = plan.get(("basics", "api_token"))
+    if isinstance(new_token, str):
+        username, problem = _apify_username(new_token)
+        if problem and problem != APIFY_NO_USERNAME:
+            return jsonify(error="key rejected", message=problem.rstrip(".") +
+                           (". Nothing was saved." if "nothing" not in problem else "."),
+                           problems=[f"basics.api_token: {problem}"]), 400
+        current = plan.get(("basics", "username"), cfg.username)
+        if username and username != current:
+            plan[("basics", "username")] = username
+            account_note = (f" Apify says that token belongs to “{username}”, so the username "
+                            f"was set to match.")
+        elif not username:
+            account_note = (" Apify accepted the token but didn't name its account, so the "
+                            "username was left as it was.")
 
     try:
         original = path.read_text(encoding="utf-8")
@@ -3973,9 +4000,16 @@ def save_settings():
 
     if err := write_config_atomically(path, candidate):
         return jsonify(error="write", message=err), 500
+    if isinstance(new_token, str):
+        # The page's task list was read with the OLD token; this process would keep serving it
+        # for the memo's lifetime. (The disk cache is keyed by token, so it needs nothing.)
+        _apify_memo.update(catalog=None, loaded_at=0.0)
     return jsonify(ok=True, changed=len(plan), mtime=path.stat().st_mtime,
                    rescored=sorted(drift),
-                   message=_saved_message(len(plan), label, path.name))
+                   message=_saved_message(len(plan), label, path.name) + account_note,
+                   # Said separately too: the page reloads 600ms after a save, which is too
+                   # quick to read "your username changed" in the status line.
+                   notice=account_note.strip() or None)
 
 
 def _repoint_pinned(field: str, value: str) -> None:

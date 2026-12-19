@@ -149,6 +149,10 @@ def _no_anthropic_key_check(monkeypatch):
     failure at the same seam."""
     import app
     monkeypatch.setattr(app, "_anthropic_models_probe", lambda key: None)
+    # Same for a new Apify token saved from the settings page: it asks Apify whose it is.
+    # Here every token belongs to "testuser"; a test about the check supplies its own answer.
+    # (The wizard's tests run in child processes and stub `ingest.apify_get` themselves.)
+    monkeypatch.setattr(app, "_apify_username", lambda token: ("testuser", None))
 
 
 @pytest.fixture(autouse=True)

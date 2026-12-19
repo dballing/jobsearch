@@ -1741,6 +1741,9 @@ async function saveSettings(btn) {
     status.textContent = data.message || 'Saved.';
     if (data.changed) {
       leavingDeliberately = true;
+      // Something the save did that you didn't ask for (a new token brought its account's
+      // username with it): say it in a way the reload can't wipe.
+      if (data.notice) alert(data.notice);
       setTimeout(() => location.reload(), 600);
     } else {
       btn.disabled = false;

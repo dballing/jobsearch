@@ -35,7 +35,9 @@ serve. The steps are:
    `username` is filled in for you — both halves are needed (a task is addressed as
    `username~task_name`) and looking yours up by hand is a chore. A rejected token and an
    unreachable Apify are reported as different problems. Skippable: without it nothing is
-   fetched, but the app runs and you can add postings by hand.
+   fetched, but the app runs and you can add postings by hand. A new token pasted on the
+   settings page later is checked the same way, and if it belongs to a different Apify
+   account, `username` is updated to match (the page tells you when it does).
 2. **An Anthropic API key, optional.** With one, each posting is rated against your criteria;
    without one, postings arrive unrated and everything else works. The key is checked with
    Anthropic before it's saved (a free request that lists models), and a rejected key and an

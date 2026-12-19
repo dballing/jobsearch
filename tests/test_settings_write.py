@@ -509,3 +509,99 @@ def test_only_a_new_key_costs_a_check(saveable, client, monkeypatch):
     _save(client, canonical, {"ai.api_key": "", "basics.auto_ghost_days": "90"})
     _save(client, canonical, {"ai.api_key": None})
     assert seen == []
+
+
+# ── a NEW Apify token is checked, and brings its account's username with it ──────────────
+def _apify_says(monkeypatch, answer):
+    seen = []
+    def fake(token):
+        seen.append(token)
+        return answer
+    monkeypatch.setattr(app, "_apify_username", fake)
+    return seen
+
+
+def test_a_rejected_apify_token_is_not_written(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    before = canonical.read_text()
+    _apify_says(monkeypatch, (None, "Apify rejected that token. Check you copied it."))
+    status, data = _save(client, canonical, {"basics.api_token": "apify_api_MISTYPED"})
+    assert status == 400 and "rejected" in data["message"]
+    assert "Nothing was saved" in data["message"]
+    assert canonical.read_text() == before
+
+
+def test_an_unreachable_apify_writes_nothing_either(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    before = canonical.read_text()
+    _apify_says(monkeypatch, (None, "Could not reach Apify (x). That is a network problem, "
+                                    "not a problem with the token — nothing has been saved, "
+                                    "so just try again."))
+    status, data = _save(client, canonical, {"basics.api_token": "apify_api_FINE"})
+    assert status == 400 and data["message"].count("saved") == 1   # not said twice
+    assert canonical.read_text() == before
+
+
+def test_a_token_for_another_account_brings_its_username(saveable, client, monkeypatch):
+    """Token and username are one fact: ingest addresses tasks as `username~task`, so a new
+    account's token beside the old name fetches nothing and says so only in a log."""
+    canonical, _lens = saveable
+    _apify_says(monkeypatch, ("newaccount", None))
+    status, data = _save(client, canonical, {"basics.api_token": "apify_api_NEW"})
+    assert status == 200 and data["changed"] == 2
+    basics = tomllib.loads(canonical.read_text())["basics"]
+    assert basics["api_token"] == "apify_api_NEW" and basics["username"] == "newaccount"
+    assert "newaccount" in data["notice"]
+
+
+def test_apify_wins_over_a_username_typed_in_the_same_save(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    _apify_says(monkeypatch, ("realname", None))
+    _save(client, canonical, {"basics.api_token": "apify_api_NEW", "basics.username": "typo"})
+    assert tomllib.loads(canonical.read_text())["basics"]["username"] == "realname"
+
+
+def test_a_token_for_the_same_account_changes_only_the_token(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    _save(client, canonical, {"basics.username": "same"})
+    _apify_says(monkeypatch, ("same", None))
+    status, data = _save(client, canonical, {"basics.api_token": "apify_api_ROTATED"})
+    assert status == 200 and data["changed"] == 1 and data["notice"] is None
+
+
+def test_a_token_whose_account_apify_doesnt_name_is_still_saved(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    _save(client, canonical, {"basics.username": "kept"})
+    _apify_says(monkeypatch, (None, app.APIFY_NO_USERNAME))
+    status, data = _save(client, canonical, {"basics.api_token": "apify_api_NEW"})
+    assert status == 200
+    basics = tomllib.loads(canonical.read_text())["basics"]
+    assert basics["api_token"] == "apify_api_NEW" and basics["username"] == "kept"
+    assert "left as it was" in data["notice"]
+
+
+def test_saving_a_token_forgets_the_task_list_read_with_the_old_one(saveable, client,
+                                                                    monkeypatch):
+    canonical, _lens = saveable
+    monkeypatch.setitem(app._apify_memo, "catalog", "the old account's tasks")
+    monkeypatch.setitem(app._apify_memo, "loaded_at", 1e12)
+    _save(client, canonical, {"basics.api_token": "apify_api_NEW"})
+    assert app._apify_memo["catalog"] is None and app._apify_memo["loaded_at"] == 0.0
+
+
+def test_an_untouched_token_box_costs_no_check(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    seen = _apify_says(monkeypatch, ("x", None))
+    _save(client, canonical, {"basics.api_token": "", "basics.auto_ghost_days": "90"})
+    _save(client, canonical, {"basics.api_token": None})
+    assert seen == []
+
+
+def test_a_username_typed_to_match_the_token_needs_no_notice(saveable, client, monkeypatch):
+    """Someone updating both fields correctly has nothing to be told."""
+    canonical, _lens = saveable
+    _apify_says(monkeypatch, ("both", None))
+    status, data = _save(client, canonical,
+                         {"basics.api_token": "apify_api_NEW", "basics.username": "both"})
+    assert status == 200 and data["notice"] is None
+    assert tomllib.loads(canonical.read_text())["basics"]["username"] == "both"

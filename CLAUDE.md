@@ -436,7 +436,12 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   distinguishes it from an unreachable API. The network call is `_anthropic_models_probe`,
   stubbed autouse in `conftest.py` (and in `test_setup_mode`'s child-process stub) so the suite
   never sends a key anywhere. It can't see credit — that needs a billed call, and validating a
-  form shouldn't spend money.
+  form shouldn't spend money. A new Apify token on the settings page gets the wizard's `_apify_username` check
+  too, and REWRITES `basics.username` to the account Apify names (winning over a username typed
+  in the same save) — token and username are one fact, since ingest addresses tasks as
+  `username~task`, and a new account's token beside the old name fetches nothing with nothing
+  but a 404 in a log to say so. `APIFY_NO_USERNAME` is the one non-fatal answer there: saved,
+  username left alone. conftest stubs `app._apify_username` autouse for the same reason.
 - **`[viability].model` is deliberately NOT a shipped default, and "just ship a sensible value"
   is the regression.** All three of the author's lenses pin Sonnet, which looks like strong
   evidence for putting it in `search.toml.DEFAULT` — and doing so breaks the cascade the key
