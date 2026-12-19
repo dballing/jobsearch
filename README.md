@@ -24,12 +24,16 @@ A personal tool for ingesting job search results from multiple sources (via Apif
 
 ## Prerequisites
 
+- macOS, Linux or Windows. The test suite runs on all three on every push.
 - Python 3.11 or later (3.11 introduced `tomllib`). Python 3.12+ recommended.
 - An **Apify** account with an API token (below).
 - Optionally, an **Anthropic** API key, for rating postings and tidying their descriptions.
   Without one, everything else works and postings arrive unrated.
 
 > **Linux note:** On Debian/Ubuntu, `python3-venv` is a separate package and may not be installed by default. If `python3 -m venv .venv` fails, run `sudo apt install python3-venv` first.
+
+> **Windows note:** Each `.sh` command below has a `.cmd` twin (`run_app.cmd`, `ingest.cmd`, …).
+> See [Windows](#windows) for the few differences.
 
 ---
 
@@ -80,13 +84,21 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+On Windows, in a Command Prompt:
+
+```bat
+py -m venv .venv
+.venv\Scripts\activate.bat
+pip install -r requirements.txt
+```
+
 ### 3. Start it and follow the page
 
 ```bash
 ./run_app.sh
 ```
 
-Open [http://127.0.0.1:5001](http://127.0.0.1:5001). (Port 5001 by default, because macOS
+(On Windows: `run_app.cmd`.) Open [http://127.0.0.1:5001](http://127.0.0.1:5001). (Port 5001 by default, because macOS
 AirPlay Receiver occupies 5000. Use `./run_app.sh --port N` to change it.)
 
 With no `config.toml`, the app opens on a four-step setup page instead of the jobs list. It
@@ -195,6 +207,33 @@ If a cron line and the app's scheduler both run, nothing breaks: they share a lo
 skips. But the app shows a notice naming the cron line to remove, because two things are
 doing one job.
 
+Windows has no cron, so there the app is the way to fetch unattended: leave `run_app.cmd`
+running.
+
+---
+
+## Windows
+
+It runs natively; no WSL needed. What's different:
+
+- **Install Python from [python.org](https://www.python.org/downloads/windows/)**, not the
+  Microsoft Store. The Store version redirects some of its files into a private folder, which
+  makes where the database and logs end up hard to predict.
+- **Use the `.cmd` launchers**: `run_app.cmd`, `ingest.cmd`, `rescore_viability.cmd`,
+  `run_tests.cmd`. They're Command Prompt scripts rather than PowerShell ones, because
+  PowerShell refuses to run unsigned scripts by default. From PowerShell, run them as
+  `.\run_app.cmd`.
+- **No cron.** Fetching unattended means leaving the app running. Closing its window stops the
+  app. A fetch already in progress carries on to the end, and the next start picks it up.
+- **Antivirus and Dropbox** can briefly lock a file the app is about to replace. It waits a
+  moment and retries, which covers the usual case; if a save still fails with a permissions
+  error, try again.
+
+Support is new. Every push runs the full test suite on Windows and starts the app there,
+which proves the parts that differ between systems: file locking, starting and stopping runs,
+text encoding. But nobody has used it on a Windows laptop day to day yet. If something
+misbehaves, please [open an issue](../../issues).
+
 ---
 
 ## Documentation
@@ -212,6 +251,7 @@ jobsearch/
 ├── rescore_viability.sh     # venv wrapper for lib/rescore_viability.py (runs after each fetch)
 ├── run_app.sh               # venv wrapper for Flask
 ├── run_tests.sh             # hermetic pytest suite (run before committing)
+├── *.cmd                    # Windows twins of the four .sh scripts above
 ├── model_pricing.json       # per-model API rates (+ optional model_pricing.local.json override)
 ├── lib/                     # the application itself — imported flat (`import config`), see CLAUDE.md
 │   ├── app.py               # Flask web application (routes, schema migration, stats)

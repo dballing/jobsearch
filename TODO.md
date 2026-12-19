@@ -364,14 +364,15 @@ runlock tests that don't already) would keep it readable. Per-run `.exit` files 
 when read, so they only linger for a run no process ever looked at again. Discussed:
 2026-12-19.
 
-## Native Windows support (in progress)
+## Native Windows support (done, untried by a real user)
 
 The suite passes on Windows in CI as of 2026-12-19 (Python 3.11 and 3.14; 22 tests skipped
 as POSIX by nature — signals, zombies, chmod, cron, and `time.tzset`, so the weekly report's
 timezone bucketing is exercised on macOS/Linux only). What the code-level work changed:
 `lib/osdeps.py` (file lock, process liveness with start time, tree-stop, detached spawn, via
 `psutil`), the Python run wrapper, UTF-8 throughout, portable `strftime`, `tzdata` on
-Windows, forward-slash paths in config. Still to do: `.cmd` twins of the `.sh` entry points,
-the setup wizard's done page without a cron line on Windows, and a README section. Beyond
-that, CI proves the mechanisms but not the experience — the first real Windows user is the
-final test. Discussed: 2026-12-19.
+Windows, forward-slash paths in config. Plus `.cmd` twins of the entry points (CI builds a
+`.venv` and starts `run_app.cmd` on a Windows runner), a done page without the cron line, and
+a README section. What's left is what CI can't reach: the experience of a person on a Windows
+laptop (the first real Windows user is the final test), and Task Scheduler as a cron
+alternative if anyone asks for one. Discussed: 2026-12-19.
