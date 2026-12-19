@@ -197,7 +197,11 @@ CREATE TABLE IF NOT EXISTS scheduler_runs (
     log_inode   INTEGER,
     log_start   INTEGER,
     log_end     INTEGER,
-    chain_id    INTEGER
+    chain_id    INTEGER,
+    -- 1 = start the default rescore if this ingest exits 0. On the ROW, not only in the
+    -- launching process's memory, because a reloader restart mid-fetch hands the run to a new
+    -- process that has to know (it didn't, and the rescore silently never ran). Stop clears it.
+    chain       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_scheduler_runs_started ON scheduler_runs(started_at);
 -- One row: whether scheduled runs are paused. In the database, not in memory, because the

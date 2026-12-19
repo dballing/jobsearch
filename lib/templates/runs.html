@@ -318,7 +318,7 @@ async function runsShowLog(row) {
   const id = row.dataset.runId;
   pre.textContent = '';
   clearTimeout(logTimer);
-  let offset = 0;
+  let offset = 0, wasLive = false;
   const pull = async () => {
     const resp = await fetch(`/runs/${id}/log?from=${offset}`);
     if (!resp.ok) { pre.textContent = 'Could not read this run\'s output.'; return; }
@@ -330,7 +330,11 @@ async function runsShowLog(row) {
     pre.textContent += d.text;
     if (atBottom) pre.scrollTop = pre.scrollHeight;
     offset = d.next;
-    if (!d.done) logTimer = setTimeout(pull, d.text ? 300 : 2000);
+    if (!d.done) { wasLive = true; logTimer = setTimeout(pull, d.text ? 300 : 2000); }
+    // The run we were following just ended: the status card, the history row and the
+    // buttons are all server-rendered and now wrong, and the scoring a fetch chains has
+    // started as a NEW row. Reloading shows all of that and opens the newest run's output.
+    else if (wasLive) setTimeout(() => location.reload(), 1500);
   };
   pull();
 }

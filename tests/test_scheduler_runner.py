@@ -251,6 +251,8 @@ def test_abort_signals_the_process_group(env):
     row = rows(env.db)[0]
     assert row["outcome"] == "aborted"
     assert len(rows(env.db)) == 1                          # and no scoring chained after it
+    # Cleared on the row too: a restart before the run ends must not revive the chain.
+    assert row["chain"] == 0
 
 
 def test_abort_refuses_a_run_that_is_not_the_live_one(env):
@@ -486,11 +488,11 @@ def test_a_run_records_its_own_exit_code(env):
     assert not os.path.exists(scheduler.exit_path_for(env.db, res.run_id))
 
 
-def open_row(env, pid, kind="ingest", started="2026-12-19T10:00:00Z"):
+def open_row(env, pid, kind="ingest", started="2026-12-19T10:00:00Z", chain=0):
     """A run the database still thinks is going — what a restarted app finds."""
     c = sqlite3.connect(env.db)
-    cur = c.execute("INSERT INTO scheduler_runs (kind, trigger, pid, started_at) "
-                    "VALUES (?, 'scheduled', ?, ?)", (kind, pid, started))
+    cur = c.execute("INSERT INTO scheduler_runs (kind, trigger, pid, started_at, chain) "
+                    "VALUES (?, 'scheduled', ?, ?, ?)", (kind, pid, started, chain))
     c.commit()
     c.close()
     os.makedirs(os.path.dirname(scheduler.exit_path_for(env.db, 0)), exist_ok=True)
@@ -529,6 +531,45 @@ def test_an_adopted_run_that_ends_later_reports_its_real_outcome(env):
     assert rows(env.db)[0]["outcome"] == "failed" and rows(env.db)[0]["exit_code"] == 2
 
 
+def adopt_then_end(env, monkeypatch, *, chain, code):
+    """A fetch launched (chain or not) by the process before a restart, adopted while still
+    running, then ending with `code` while the new process watches. Returns the new spawner."""
+    rid = open_row(env, os.getpid(), chain=chain)            # "alive" at adoption
+    watch = scheduler.Runner._watch_orphan
+    monkeypatch.setattr(scheduler.Runner, "_watch_orphan", lambda self, rid, pid: None)
+    monkeypatch.setattr(scheduler, "_writer_lock_held", lambda db: True)
+    sp = Spawner()
+    r = runner(env, sp)
+    r.adopt_orphans()
+    assert r.busy()
+    with open(scheduler.exit_path_for(env.db, rid), "w") as fh:
+        fh.write(str(code))
+    monkeypatch.setattr(scheduler, "_writer_lock_held", lambda db: False)   # the fetch let go
+    monkeypatch.setattr(scheduler, "_pid_alive", lambda pid: False)
+    watch(r, rid, os.getpid())
+    wait_idle(r)
+    return sp
+
+
+def test_an_adopted_fetch_still_chains_its_scoring(env, monkeypatch):
+    """The bug as reported: a fetch straddled a reloader restart, ended fine, and the scoring
+    it was supposed to start never ran — the new process had the chain as False."""
+    sp = adopt_then_end(env, monkeypatch, chain=1, code=0)
+    assert [cmd(c[0])[1] for c in sp.calls] == [scheduler.SCRIPTS["rescore"]]
+    first, second = rows(env.db)
+    assert first["outcome"] == "ok"
+    assert second["kind"] == "rescore" and second["chain_id"] == first["id"]
+    assert second["trigger"] == "scheduled"                  # inherits the fetch's trigger
+
+
+def test_an_adopted_fetch_that_failed_or_was_stopped_does_not_chain(env, monkeypatch):
+    assert adopt_then_end(env, monkeypatch, chain=1, code=1).calls == []
+
+
+def test_an_adopted_fetch_launched_without_a_chain_stays_without_one(env, monkeypatch):
+    assert adopt_then_end(env, monkeypatch, chain=0, code=0).calls == []
+
+
 def test_without_an_exit_file_it_is_honestly_unknown(env):
     open_row(env, 999999)
     runner(env, Spawner()).adopt_orphans()
@@ -553,3 +594,18 @@ def test_an_adopted_fetch_covers_the_schedule_so_it_is_not_fetched_twice(env, mo
     assert s.cursor == at(9, 20)                              # not 09:00
     s.runner.current = None                                   # the adopted fetch ends
     assert s.tick() is None                                   # 09:16 was covered by it
+
+
+def test_a_launch_records_its_chain_on_the_row(env):
+    """What a restarted process reads to know the fetch it adopted should be followed by
+    scoring (see test_an_adopted_fetch_still_chains_its_scoring)."""
+    sp = Spawner(hold=True)
+    r = runner(env, sp)
+    r.launch("ingest", "manual", chain=True)
+    assert rows(env.db)[0]["chain"] == 1
+    sp.hold = False
+    sp.procs[0].done.set()
+    wait_idle(r)
+    r.launch("ingest", "manual")
+    wait_idle(r)
+    assert rows(env.db)[-1]["chain"] == 0

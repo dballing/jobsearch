@@ -376,8 +376,9 @@ class Runner:
             for r in rows:
                 if (self.current is None and _pid_alive(r["pid"])
                         and _writer_lock_held(self.db_path)):
+                    # The chain intent comes from the ROW: this process didn't launch it.
                     self.current = {"id": r["id"], "kind": r["kind"], "pid": r["pid"],
-                                    "chain": False}
+                                    "chain": bool(r["chain"]), "trigger": r["trigger"]}
                     # A fetch still going covers every due time up to its start, exactly as
                     # one we launched would. Without this, the new instance's first tick saw
                     # the schedule as due, waited for the slot, and fetched AGAIN seconds after
@@ -439,9 +440,10 @@ class Runner:
             try:
                 cur = conn.execute(
                     "INSERT INTO scheduler_runs (kind, trigger, reason, argv, started_at, "
-                    "log_path, log_inode, log_start, chain_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "log_path, log_inode, log_start, chain_id, chain) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (kind, trigger, reason, json.dumps(list(flags)), _stamp(started),
-                     log_path, inode, start, chain_id))
+                     log_path, inode, start, chain_id, int(bool(chain))))
                 conn.commit()
             finally:
                 conn.close()
@@ -475,7 +477,8 @@ class Runner:
                 conn.commit()
             finally:
                 conn.close()
-            self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "chain": chain}
+            self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "chain": chain,
+                            "trigger": trigger}
             if kind == "ingest" and self._on_ingest_launch:
                 self._on_ingest_launch(started)
             threading.Thread(target=self._wait, args=(run_id, proc, trigger, chain),
@@ -485,40 +488,37 @@ class Runner:
     def _wait(self, run_id: int, proc, trigger: str, chain: bool) -> None:
         code = proc.wait()
         read_exit(self.db_path, run_id)   # we're the parent and have the code; tidy the file
+        self._ended(run_id, code)
+
+    def _watch_orphan(self, run_id: int, pid: int) -> None:
+        """A run some earlier process of ours launched (the reloader restarted us mid-run).
+        We can't wait() on it, so poll, then read the code it wrote for itself."""
+        while _pid_alive(pid):
+            _time.sleep(5)
+        self._ended(run_id, read_exit(self.db_path, run_id))
+
+    def _ended(self, run_id: int, code: "int | None") -> None:
+        """ONE ending for a run whoever launched it, so an adopted fetch is recorded AND
+        chained exactly as our own would be. (They were two paths once, and the adopted one
+        never chained: the scoring after a fetch that straddled a restart silently didn't run.)"""
         with self._lock:
-            aborted = bool(self.current and self.current["id"] == run_id
-                           and self.current.get("aborted"))
+            cur = self.current if self.current and self.current["id"] == run_id else None
+            aborted = bool(cur and cur.get("aborted"))
         conn = _connect(self.db_path)
         try:
             # Asked to stop is "aborted" whatever the exit code: a script that handles SIGTERM
             # and exits 0 was still stopped, and calling that "ok" would hide it.
-            outcome = ("aborted" if aborted or (code is not None and code < 0)
-                       else "ok" if code == 0 else "failed")
-            self._finish(conn, run_id, code, outcome)
-        finally:
-            conn.close()
-        with self._lock:
-            # Read the LIVE flag, not the one this run launched with: abort clears it.
-            chain = bool(self.current and self.current["id"] == run_id and self.current["chain"])
-            self.current = None
-            if chain and code == 0:
-                self.launch("rescore", trigger, reason="after the fetch", chain_id=run_id)
-
-    def _watch_orphan(self, run_id: int, pid: int) -> None:
-        while _pid_alive(pid):
-            _time.sleep(5)
-        code = read_exit(self.db_path, run_id)
-        with self._lock:
-            aborted = bool(self.current and self.current["id"] == run_id
-                           and self.current.get("aborted"))
-        conn = _connect(self.db_path)
-        try:
             self._finish(conn, run_id, code, "aborted" if aborted else _outcome(code))
         finally:
             conn.close()
         with self._lock:
-            if self.current and self.current["id"] == run_id:
+            # Read the LIVE flag, not the one this run launched with: abort clears it.
+            chain = bool(cur and self.current is cur and cur["chain"])
+            if self.current is cur:
                 self.current = None
+            if chain and code == 0:
+                self.launch("rescore", cur.get("trigger") or "scheduled",
+                            reason="after the fetch", chain_id=run_id)
 
     def _finish(self, conn, run_id: int, code, outcome: str) -> None:
         row = conn.execute("SELECT log_path, log_inode FROM scheduler_runs WHERE id = ?",
@@ -557,6 +557,13 @@ class Runner:
             # prevents it, but say so rather than rely on how SIGTERM maps to a code.
             cur["chain"] = False
             cur["aborted"] = True
+            # And on the row, so a restart between here and the run ending can't revive it.
+            conn = _connect(self.db_path)
+            try:
+                conn.execute("UPDATE scheduler_runs SET chain = 0 WHERE id = ?", (run_id,))
+                conn.commit()
+            finally:
+                conn.close()
             try:
                 os.killpg(cur["pid"], signal.SIGTERM)
             except ProcessLookupError:

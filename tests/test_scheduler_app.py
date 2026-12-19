@@ -95,3 +95,27 @@ def test_the_scheduler_settings_cannot_move_a_scoring_hash(lens_config):
     without = {k: v for k, v in cfg.items() if k != "scheduler"}
     assert "scheduler" in cfg
     assert viability.scoring_hash_for_config(cfg) == viability.scoring_hash_for_config(without)
+
+
+def test_an_older_runs_table_gains_the_chain_column(tmp_path):
+    """The table shipped a commit before `chain` did, so a live database has the old shape and
+    `CREATE TABLE IF NOT EXISTS` won't touch it: `_migrate` must add the column."""
+    import sqlite3
+    import ingest
+    db = str(tmp_path / "old.db")
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE scheduler_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT "
+              "NOT NULL, trigger TEXT NOT NULL, reason TEXT, argv TEXT NOT NULL DEFAULT '[]', "
+              "pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, exit_code INTEGER, "
+              "outcome TEXT, log_path TEXT, log_inode INTEGER, log_start INTEGER, "
+              "log_end INTEGER, chain_id INTEGER)")
+    c.execute("INSERT INTO scheduler_runs (kind, trigger, started_at) "
+              "VALUES ('ingest', 'manual', '2026-12-19T10:00:00Z')")
+    c.commit()
+    c.row_factory = sqlite3.Row
+    ingest.ensure_schema(c)
+    app._migrate(c)
+    c.commit()
+    row = c.execute("SELECT * FROM scheduler_runs").fetchone()
+    assert row["chain"] == 0                       # an old row: no chain recorded, none run
+    c.close()

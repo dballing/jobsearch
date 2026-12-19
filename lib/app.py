@@ -853,6 +853,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     On an already-migrated DB this performs no writes: column guards short-circuit,
     CREATE … IF NOT EXISTS no-ops, and the data fix is gated behind a SELECT.
     """
+    run_cols = [row[1] for row in conn.execute("PRAGMA table_info(scheduler_runs)").fetchall()]
+    if run_cols and "chain" not in run_cols:
+        # A fetch's "then score" intent, moved out of process memory (see ingest.SCHEMA).
+        conn.execute("ALTER TABLE scheduler_runs ADD COLUMN chain INTEGER NOT NULL DEFAULT 0")
     cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
     if "regions" in cols and "labels" not in cols:
         conn.execute("ALTER TABLE jobs RENAME COLUMN regions TO labels")
@@ -1825,9 +1829,13 @@ def _verify_create_during_setup(canonical, candidates, search_id, lens_text):
 def initial_setup_done():
     """Step 4 of 4: what happens next.
 
-    Not a redirect to the jobs list, deliberately. Nothing appears there until `./ingest.sh`
-    runs, and an empty table with no explanation reads as a broken install — which is exactly
-    the dead end deferring this work was supposed to avoid in the first place.
+    Not a redirect to the jobs list, deliberately. Nothing appears there until a fetch runs,
+    and an empty table with no explanation reads as a broken install — which is exactly the
+    dead end deferring this work was supposed to avoid in the first place.
+
+    `auto` is whether THIS process will fetch on its own (`run_app.sh` asked for a scheduler
+    and the config hasn't turned it off). Only then may the page say "nothing to do"; started
+    any other way, the commands and the cron line are still the instructions.
 
     Reachable with a config that loads, unlike every other step, because that is the only
     state it is ever seen in.
@@ -1839,7 +1847,9 @@ def initial_setup_done():
                            repo=str(Path(__file__).resolve().parent.parent),
                            has_token=bool(cfg.api_token),
                            has_ai=bool((cfg.shared.get("ai") or {}).get("api_key")),
-                           feeds=sum(len(s.tasks or []) for s in cfg.searches))
+                           feeds=sum(len(s.tasks or []) for s in cfg.searches),
+                           auto=(os.environ.get("JOBSEARCH_SCHEDULER") == "1"
+                                 and (cfg.shared.get("scheduler") or {}).get("enabled", True)))
 
 
 def _setup_error(template: str, step: int, message: str):
