@@ -178,7 +178,7 @@
         {% if declared %}
         {% for e in resumes if e.usable and e.paths[lens_id] == declared %}
         <a class="btn btn-sm btn-outline-secondary py-0"
-           href="{{ url_for('download_resume', stored_name=e.stored_name) }}">View</a>
+           href="{{ url_for('download_resume', stored_name=e.stored_name) }}" download>View</a>
         <span class="text-muted" style="font-size:.75em">
           {{ '{:,}'.format(e.chars) if e.chars else '?' }} characters as the scorer reads it
         </span>
@@ -729,7 +729,7 @@
               <td class="text-end text-nowrap" style="width:1%">
                 {% if e.exists %}
                 <a class="btn btn-sm btn-outline-secondary py-0"
-                   href="{{ url_for('download_resume', stored_name=e.stored_name) }}">Download</a>
+                   href="{{ url_for('download_resume', stored_name=e.stored_name) }}" download>Download</a>
                 {% endif %}
                 <button class="btn btn-sm btn-outline-danger py-0" type="button"
                         data-stored-name="{{ e.stored_name }}"
@@ -1652,6 +1652,7 @@ function resetSetting(btn) {
   if (note) note.classList.remove('d-none');
   refreshBar(scopeOf(el));
   syncDraftGates();                 // resetting a gate turns it off, and fires no `change`
+  refreshTabDots();
 }
 
 function refreshBar(scope) {
@@ -1665,10 +1666,56 @@ function refreshBar(scope) {
   if (!n) bar.querySelector('[data-save-status]').textContent = '';
 }
 
+// A feed form has no save bar and no data-original: its controls' own defaults are what the page
+// rendered (which is also what makes Cancel's form.reset() work).
+function feedFormsDirty(root) {
+  return Array.from(root.querySelectorAll('[data-feed-form] input, [data-feed-form] select'))
+    .some(el => el.type === 'checkbox' ? el.checked !== el.defaultChecked
+      : el.tagName === 'SELECT'
+        // With nothing marked selected, the browser's initial pick is the first option.
+        ? el.selectedIndex !== Math.max(0, Array.from(el.options).findIndex(o => o.defaultSelected))
+        : el.value !== el.defaultValue);
+}
+
+// Each tab is asked in its own terms: the new-search and Apify tabs have no save bar, because
+// nothing there is saved, it's created.
+function paneUnsaved(pane) {
+  if (pane.id === 'tab-new-search') return draftDirty();
+  if (pane.id === 'apify-pane') return apifyDraftDirty();
+  return controlsIn(pane).some(isDirty) || feedFormsDirty(pane);
+}
+
+// Every tab holding unsaved work, including ones you aren't looking at. THE definition of
+// "unsaved" for the page: the dots below show it, and leaving the page checks it.
+function unsavedTabs() {
+  return Array.from(document.querySelectorAll('#settingsTabs [data-bs-target]')).filter(btn => {
+    const pane = document.querySelector(btn.dataset.bsTarget);
+    return pane && paneUnsaved(pane);
+  });
+}
+
+// A dot on each tab with unsaved work. Switching tabs keeps your edits but hides their save
+// bar, so without this nothing on screen says they're still waiting. `data-unsaved` carries the
+// tab's name for the app window, which names the tabs when you close it (desktop.js).
+function refreshTabDots() {
+  const dirty = unsavedTabs();
+  document.querySelectorAll('#settingsTabs [data-bs-target]').forEach(btn => {
+    const dot = btn.querySelector('[data-unsaved-dot]');
+    if (dirty.includes(btn) === !!dot) return;
+    if (dot) { dot.remove(); delete btn.dataset.unsaved; return; }
+    btn.dataset.unsaved = btn.textContent.trim();
+    btn.insertAdjacentHTML('beforeend',
+      '<span data-unsaved-dot class="text-warning ms-1" title="Unsaved changes">'
+      + '<span aria-hidden="true">●</span><span class="visually-hidden">(unsaved changes)</span></span>');
+  });
+}
+
 document.addEventListener('input', (e) => {
   if (e.target.dataset && e.target.dataset.setting) refreshBar(scopeOf(e.target));
+  refreshTabDots();
 });
 document.addEventListener('change', (e) => {
+  refreshTabDots();
   if (!e.target.dataset || !e.target.dataset.setting) return;
   refreshBar(scopeOf(e.target));
   // Cheap enough to run on any change rather than matching the gate's own path here: the
@@ -1925,8 +1972,7 @@ async function uploadResume(btn) {
 // REFUSING; this one answers by skipping the reload, because there is nothing here that
 // conflicts with a pending field edit — only the table's own row is a page behind.
 function anyUnsavedAnywhere() {
-  return Array.from(document.querySelectorAll('[data-save-scope]'))
-              .some(scope => controlsIn(scope).some(isDirty));
+  return unsavedTabs().length > 0;
 }
 
 async function renameResume(input) {
@@ -2054,6 +2100,7 @@ function cancelFeed(btn) {
   if (form) form.reset();
   const panel = btn.closest('.collapse');
   if (panel) bootstrap.Collapse.getOrCreateInstance(panel).hide();
+  refreshTabDots();                 // form.reset() fires no input or change on the controls
 }
 
 async function removeFeed(btn) {
@@ -2115,7 +2162,7 @@ function draftValues(pane) {
 function draftDirty() {
   const pane = draftPane();
   if (!pane) return false;
-  if (controlsIn(pane).some(isDirty)) return true;
+  if (controlsIn(pane).some(isDirty) || feedFormsDirty(pane)) return true;
   return ['[data-newsearch-id]', '[data-newsearch-name]'].some(
     sel => (pane.querySelector(sel)?.value || '').trim() !== '');
 }
@@ -2565,9 +2612,7 @@ syncDraftGates();
 
 // Leaving with unsaved edits is almost always a mis-click on the tab bar or the navbar, and
 // a config edit is not cheap to retype — a prompt can be 5,000 characters.
-// The draft tab is checked separately because it deliberately has NO save bar — nothing is
-// saved there, it is created — so the visible-bar test the other tabs rely on would let a
-// half-written search go without a word.
+// EVERY tab is checked, not just the one showing (unsavedTabs), at the foot of this block.
 // ── The Apify tab ──────────────────────────────────────────────────────────────────────────
 // Its pane is a fragment fetched on first show (every read it makes is an Apify call), and
 // the fragment's markup carries no <script>: scripts inserted through innerHTML never run, so
@@ -2595,6 +2640,7 @@ async function loadApifyPane(force, refresh) {
     pane.innerHTML = '<div class="alert alert-warning small">Couldn\'t load your Apify '
       + 'account just now. Switch tabs and back to try again.</div>';
   }
+  refreshTabDots();                         // a re-read replaces (and so empties) the create form
 }
 
 // Discards a half-filled create form along with the cached account, so it asks first.
@@ -2721,8 +2767,7 @@ async function apifyCreate(btn) {
 
 window.addEventListener('beforeunload', (e) => {
   if (leavingDeliberately) return;
-  if (document.querySelector('[data-save-bar]:not(.d-none)') || draftDirty()
-      || apifyDraftDirty()) {
+  if (unsavedTabs().length) {
     e.preventDefault();
     e.returnValue = '';
   }

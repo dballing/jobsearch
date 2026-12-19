@@ -186,6 +186,48 @@ run once.
 
 ---
 
+## The app in its own window
+
+If you'd rather not keep the app in a browser tab, it can open in a window of its own. Install
+one extra package, once:
+
+```bash
+.venv/bin/pip install -r requirements-desktop.txt      # Windows: .venv\Scripts\pip
+```
+
+Then start it with `./run_desktop.sh` (Windows: `run_desktop.cmd`) instead of `run_app`.
+
+- **Closing the window quits the app.** A fetch already in progress still finishes, and the
+  next start catches up with one fetch. If a page has unsaved changes, it asks first.
+- **Job postings open in your normal browser,** where you're signed in to LinkedIn and the rest.
+- **Back, reload, find and zoom** are in the **Page** menu, with their shortcuts.
+- **It keeps its own preferences.** Theme and column choices made in your browser don't carry
+  over, but the window remembers its own.
+- It uses port 5002, so it can run alongside `run_app`. Set `JOBSEARCH_DESKTOP_PORT` to change it.
+
+### An icon for it, on a Mac
+
+```bash
+./tools/make_mac_app.sh
+```
+
+This builds `Jobsearch.app` in your own `Applications` folder (the one in your home folder).
+Open it from Finder or Spotlight, and drag it to the Dock to keep it there.
+
+It opens the copy of the app in this folder, so your data stays where it is and a `git pull`
+still updates it. If you quit during a fetch, the Dock shows Jobsearch running in the background
+until the fetch is done; let it finish. It only works on this Mac; if you move this folder, run the command again. If
+the app can't start, it shows you why, and the details are in `~/Library/Logs/Jobsearch.log`.
+
+### What it needs
+
+It uses the web engine your system already has. On **Windows 10** that occasionally needs
+Microsoft's free [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/);
+Windows 11 includes it. On **Linux** you also choose a toolkit: see the notes in
+`requirements-desktop.txt`. The window is untested there, and the browser always works.
+
+---
+
 ## Running without the app open
 
 The app only fetches while it's running. If you close it, the next start catches up with one
@@ -250,8 +292,10 @@ jobsearch/
 ├── ingest.sh                # venv wrapper for lib/ingest.py (the app runs it; or cron)
 ├── rescore_viability.sh     # venv wrapper for lib/rescore_viability.py (runs after each fetch)
 ├── run_app.sh               # venv wrapper for Flask
+├── run_desktop.sh           # the app in its own window (needs requirements-desktop.txt)
+├── tools/make_mac_app.sh    # build a clickable Jobsearch.app that opens it
 ├── run_tests.sh             # hermetic pytest suite (run before committing)
-├── *.cmd                    # Windows twins of the four .sh scripts above
+├── *.cmd                    # Windows twins of the .sh scripts above
 ├── model_pricing.json       # per-model API rates (+ optional model_pricing.local.json override)
 ├── lib/                     # the application itself — imported flat (`import config`), see CLAUDE.md
 │   ├── app.py               # Flask web application (routes, schema migration, stats)
@@ -268,6 +312,7 @@ jobsearch/
 │   ├── fx_rates.py          # FX rates for the display-only USD-equivalent salary hover
 │   ├── runlock.py           # single shared writer lock (serializes ingest vs. rescore)
 │   ├── scheduler.py         # in-app scheduler: when to fetch, launching and watching runs
+│   ├── desktop.py/.js       # the app's own window, and what a page needs inside one
 │   ├── cronexpr.py          # next fire time of an Apify schedule's cron expression
 │   └── templates/           # Flask templates (here because Flask looks beside app.py)
 │       ├── base.html        # base layout, navbar, offcanvas preview, stats modal

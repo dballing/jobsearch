@@ -1,0 +1,7 @@
+# Only for run_desktop (the app in its own window). Separate from requirements.txt so using an
+# ordinary browser, or a Linux server, needs none of it.
+#
+# On macOS and Windows this is all it takes. On Linux you also choose an engine:
+#   pip install "pywebview[gtk]"     (plus the apt packages pywebview's install guide lists)
+#   pip install "pywebview[qt]"      (no apt packages on most systems, but a large download)
+pywebview>=6.2,<7

@@ -2371,7 +2371,7 @@ Solid fit; re-score pending.">medium</span>
     }
     ul.innerHTML = items.map(a =>
       '<li class="list-group-item d-flex align-items-center justify-content-between py-1">'
-      + `<a href="/job/${encodeURIComponent(job.job_id)}/attachment/${encodeURIComponent(a.attachment_id)}">`
+      + `<a href="/job/${encodeURIComponent(job.job_id)}/attachment/${encodeURIComponent(a.attachment_id)}" download>`
       + `<i class="bi bi-paperclip"></i> ${escHtml(a.original_name)}</a>`
       + `<span class="d-flex align-items-center gap-2"><span class="text-muted small">${fmtSize(a.size)}</span>`
       + `<button class="btn btn-sm btn-link text-danger p-0 attach-remove" data-aid="${escHtml(a.attachment_id)}" title="Remove from this posting">&times;</button></span>`
@@ -3734,6 +3734,8 @@ Solid fit; re-score pending.">medium</span>
     if (!bar) return;
     let wasRunning = bar.querySelector('.spinner-border') !== null;
     let shownRun = null;
+    const onRunsPage = document.getElementById('runs-state') !== null;   // being watched
+    const wait = () => (wasRunning || onRunsPage) ? 5000 : 30000;
     const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;',
         '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
     function outcome(last) {
@@ -3750,6 +3752,8 @@ Solid fit; re-score pending.">medium</span>
       let s;
       try { s = await (await fetch('/runs/status')).json(); } catch (e) { s = null; }
       if (s) {
+        // The Runs page listens, so what it shows and what this bar says change together.
+        document.dispatchEvent(new CustomEvent('jobsearch:runs', {detail: s}));
         if (s.state === 'running') {
           if (shownRun !== s.run.id + s.run.label) {
             bar.innerHTML = `<div class="alert alert-primary rounded-0 border-0 border-bottom mb-0
@@ -3775,9 +3779,9 @@ Solid fit; re-score pending.">medium</span>
           }
         }
       }
-      setTimeout(poll, wasRunning ? 5000 : 30000);
+      setTimeout(poll, wait());
     }
-    setTimeout(poll, wasRunning ? 5000 : 30000);
+    setTimeout(poll, wait());
   })();
   </script>
   

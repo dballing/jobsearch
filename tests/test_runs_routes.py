@@ -5,6 +5,7 @@ routes go through the real one-slot launch path; HOME is pointed at a tmp dir so
 leader locks are throwaway. Markup isn't asserted on, except that the notices appear at all.
 """
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -150,6 +151,21 @@ def test_the_outcome_counts_the_new_jobs_and_reports_a_chain_as_one(client, db_r
         c.execute("DELETE FROM jobs")
         c.commit()
         c.close()
+
+
+@pytest.mark.parametrize("runs", [[], [dict(ended_at="x", outcome="ok")], [dict()],
+                                  [dict(ended_at="x", outcome="ok"), dict()]],
+                         ids=["never-run", "idle", "running", "running-after-one"])
+def test_the_page_and_its_poller_agree_on_the_current_state(client, db_rows, runs):
+    """The page reloads when what it was rendered with differs from what the poll reports. If
+    the two spelled one state differently it would reload for ever."""
+    for r in runs:
+        insert_run(**r)
+    seen = re.search(r'data-seen="([^"]*)"', client.get("/runs").get_data(as_text=True)).group(1)
+    s = client.get("/runs/status").get_json()
+    # The same three fields, spelled the way runs.html's listener spells them.
+    assert seen == "/".join([s["state"], str((s["run"] or {}).get("id", "")),
+                             str((s["last"] or {}).get("id", ""))])
 
 
 def test_a_skipped_run_is_not_reported_as_the_last_outcome(client, db_rows):

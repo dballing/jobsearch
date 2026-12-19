@@ -376,3 +376,25 @@ Windows, forward-slash paths in config. Plus `.cmd` twins of the entry points (C
 a README section. What's left is what CI can't reach: the experience of a person on a Windows
 laptop (the first real Windows user is the final test), and Task Scheduler as a cron
 alternative if anyone asks for one. Discussed: 2026-12-19.
+
+## Standalone installer (a downloadable app, no Python needed)
+
+`run_desktop` (2026-12-19) opens the app in its own window from the repo, as a first step. An
+installer would wrap `lib/desktop.py`. `tools/make_mac_app.sh` (same day) adds a Mac icon for the
+repo's copy; Windows has no equivalent yet (a Start menu shortcut would do). What an installer
+still needs, the first two being the large ones:
+
+- **Your data moves out of the repo folder** (config, database, searches, uploads, logs) to a
+  per-user folder, with a migration for existing installs.
+- **Updates** stop being a `git pull`.
+- **Running scripts:** fetch and rescore start as `sys.executable some_script.py`
+  (`scheduler.py`, `rescore_viability.py`). Packaged, `sys.executable` is the app itself, so it
+  needs a "run this job" mode.
+- **Shipped files:** `model_pricing.json` and the `.DEFAULT` files are read from the repo root or
+  beside the config.
+- **Offline styling:** Bootstrap and Chart.js load from a CDN.
+- **Startup errors** show in a dialog on a Mac (`desktop.run_without_terminal`); Windows needs one.
+- **Signing:** Apple's developer programme ($99 a year) and a Windows certificate, or every user
+  meets a security warning.
+
+Discussed: 2026-12-19.

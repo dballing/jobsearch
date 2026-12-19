@@ -123,6 +123,9 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
 ./run_app.sh                 # Flask UI on http://127.0.0.1:5001 (auto-reload via --debug); also
                              # exports JOBSEARCH_SCHEDULER=1, so this process runs ingest+rescore itself
 ./run_app.sh --port 5002     # override port; FLASK_NO_DEBUG=1 disables the reloader
+./run_desktop.sh             # the same app in its own window, port 5002 (needs requirements-desktop.txt); --smoke opens,
+                             # checks a page loads and closes. It STEALS FOCUS: don't run it unasked on the user's machine
+./tools/make_mac_app.sh      # build ~/Applications/Jobsearch.app, an icon that opens this repo's window (--dest DIR)
 ./ingest.sh                  # fetch new Apify run results into jobs.db
 ./ingest.sh --dry-run        # show pending run counts without fetching or writing
 ./ingest.sh --fixbasics      # migrate a config's bare top-level keys under [basics] and exit
@@ -195,6 +198,8 @@ rescore:
 | `lib/fx_rates.py` | Fetches USD-based FX rates from a free public endpoint (24h disk cache, fail-soft) for the display-only USD-equivalent salary hover on non-USD figures. Pure parse/convert helpers unit-tested hermetically; `app.get_fx_rates()` memoizes it per process and the test suite stubs that to stay offline. |
 | `lib/runlock.py` | `acquire_run_lock()` — single shared writer lock serializing ingest vs. rescore. Also `release_write_lock(conn)`, called before every network call (see "Never hold SQLite's write lock"). |
 | `lib/osdeps.py` | The few things that genuinely differ by OS, in one place: `replace`/`move` that wait out a Windows sharing violation, `batch_stdio` (line-buffered UTF-8 output for the batch scripts), `try_lock` (flock / msvcrt, the latter at a far byte offset because Windows locks are mandatory and would hide the leader pid), `pid_alive` + `process_created` (psutil, never `os.kill(pid, 0)`, which TERMINATES on Windows; the start time stored as `scheduler_runs.pid_created` catches a recycled pid), `stop_tree`, `detached_spawn_kwargs`. See "Portability". |
+| `lib/desktop.py`, `lib/desktop.js` | The app in its own window (`run_desktop`): serves the same Flask app from a thread, shows it through pywebview. The JS is run on every page load (shortcuts, find, zoom, `unsaved()`), so no template knows the window exists. See "The app window". |
+| `tools/make_mac_app.py`, `lib/icon.png` | Builds the clickable `Jobsearch.app`: icon, name and a bash launcher pointing at this repo and its `.venv`. Not an installer. |
 | `lib/runwrap.py` | The scheduler's run wrapper: runs one command, writes its exit code to `$JOBSEARCH_EXIT_FILE`, exits with it. Dependency-free on purpose. |
 | `lib/cronexpr.py` | `next_fire(expr, tz, after)` for an Apify schedule's five-field cron, in the schedule's own timezone. Pure. Refuses what it doesn't understand (names, `L`, `W`, `#`) with `CronError` rather than guessing; the scheduler then falls back to its interval. Written here rather than pulling in `croniter` because it's small and testable to the DST edge. |
 | `lib/scheduler.py` | The in-app scheduler. The pure half (`watched_schedules`, `next_due`) decides when to fetch from the Apify schedule details; `Runner` launches/watches/aborts the ingest and rescore child processes and records each in `scheduler_runs`; `Scheduler` is the 30-second tick thread, one per database by flock. Also `rescore_argv` (the Runs page's options form → whitelisted CLI flags) and the log rotation/slicing. |
@@ -395,7 +400,9 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     For the same reason **anything the end of a run needs must be on its ROW, not in the
     launching process's memory**: the "then score" intent is `scheduler_runs.chain` (Stop
     clears it there too), and both endings — `_wait` for our own child, `_watch_orphan` for an
-    adopted one — go through one `_ended`. When the intent lived only in memory, every fetch
+    adopted one — go through one `_ended`. A fetch that ended with NO app open (closing the app
+    window quits it) reaches neither, so `adopt_orphans` starts the scoring it is owed
+    (`_scoring_owed`: newest fetch only, exit 0, no scoring since). When the intent lived only in memory, every fetch
     that straddled a restart ended without its scoring run, silently.
   * **The cursor is the newest of "last fetch finished" and "last fetch STARTED".** It begins
     at `max(ingest_state.last_synced_at)` (so a cron or hand-run fetch counts too), and every
@@ -418,6 +425,38 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   * **The cron notice reads `crontab -l`**, ignores commented-out lines, and re-reads every
     5 minutes (`CRON_RECHECK_SECONDS`; fresh on `/runs`). `conftest.py` stubs `_read_crontab`
     autouse — the suite must never read the developer's real crontab.
+- **The app window (`lib/desktop.py`) is an optional shell round the unchanged app.** `webview`
+  is imported inside functions only: it's optional, and the suite must import the module
+  without it. Load-bearing:
+  * **Fixed port and `private_mode=False`.** localStorage belongs to the origin, port included,
+    and pywebview's default wipes it at every start. Either one forgets theme and columns.
+  * **Unsaved changes have ONE definition, the page's `beforeunload`.** `settings.html`'s
+    `unsavedTabs()` feeds it and the dots on the tabs, and covers every tab, not only the one
+    showing. `desktop.js` fires a synthetic `beforeunload` to ask. Leaving a page on macOS needs
+    `install_macos_leave_prompt`: pywebview doesn't implement WebKit's (private) hook, and
+    WebKit then drops the edits silently. Link interception isn't a substitute, because the
+    search picker navigates by script.
+  * **Never call `evaluate_js` from the `closing` handler.** It runs on macOS's main thread, which
+    the answer needs: a deadlock. `CloseGuard` refuses the close, asks from a thread with a
+    timeout, then destroys the window.
+  * **Never pass pywebview a position on macOS.** It reports desktop coordinates but accepts
+    screen-relative ones, so a second monitor gets the wrong place or a crash. The native frame
+    is read and set directly (`from_cocoa`/`to_cocoa`).
+  * **A link to a file needs the `download` attribute.** WebKit here ignores
+    `Content-Disposition` for anything it can display, so a PDF replaces the app.
+  * **The Mac app carries a copy of Python's app stub**, because the Dock names a process after
+    the bundle its executable sits in. The launcher re-copies it when it differs from the
+    installed one: it names its library by exact version, which `brew upgrade` deletes.
+    `__PYVENV_LAUNCHER__` is what keeps `sys.executable` the `.venv`'s, so runs spawn normally.
+  * **That app must stay validly SIGNED (ad hoc), or quitting it kills the fetch.** macOS ends
+    everything a quitting app started unless its background-task service can identify the app;
+    for an unsigned one it can't (-67062), and the answer is no. `start_new_session` doesn't
+    help, nor does a launchd job (both tried live; the latter is unloaded too). So anything that
+    edits the bundle re-signs it. To diagnose: `log show`, category `quitsupport`.
+  * **Opened from the icon there is no terminal**, so `run_without_terminal` puts whatever a
+    failed start wrote to stderr in a dialog. A new startup failure must explain itself there.
+  * WebKit keeps localStorage per BUNDLE ID, so changing `BUNDLE_ID` forgets theme and columns.
+  * Ask whether the port is busy by CONNECTING: on Windows a second bind to it succeeds.
 - **Portability: ONE code path wherever possible, `osdeps.py` where not, CI for the rest.**
   Nobody working on this has a Windows (or Linux) machine, so `.github/workflows/tests.yml`
   runs the suite on macOS, Ubuntu and Windows (Python 3.11 + 3.14) on every push — free for a

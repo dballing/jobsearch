@@ -50,6 +50,19 @@ jobs:
           # lean on it, because tests/test_portability.py fails any file open in lib/ or
           # tools/ that doesn't say utf-8 — on every OS, not just this one.
           PYTHONUTF8: "1"
+      # The app's own window, for real: open it, load a page, close. The suite fakes the window
+      # (pywebview is an optional install). macOS and Windows only — Linux needs a GUI toolkit
+      # of the user's choosing. Opened twice, because the second start is the one that reads
+      # back what the first one left. desktop.py gives up after 90s rather than hanging.
+      - name: Open the app window
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -m pip install -q -r requirements-desktop.txt
+          python lib/desktop.py --smoke
+          python lib/desktop.py --smoke
       # The .cmd launchers, on Windows only: pytest can't reach them (they need a .venv, which
       # the suite deliberately doesn't build). This is the README's own install, then each
       # launcher, then the app actually serving a page — a fresh checkout has no config.toml,
@@ -63,6 +76,8 @@ jobs:
           cmd /c ingest.cmd --help
           if ($LASTEXITCODE) { exit 1 }
           cmd /c rescore_viability.cmd --help
+          if ($LASTEXITCODE) { exit 1 }
+          cmd /c run_desktop.cmd --help
           if ($LASTEXITCODE) { exit 1 }
           $env:FLASK_NO_DEBUG = "1"
           $app = Start-Process cmd -ArgumentList '/c', 'run_app.cmd' -PassThru -NoNewWindow

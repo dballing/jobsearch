@@ -37,7 +37,8 @@
   <div class="card mb-4">
     <div class="card-body">
       <div class="d-flex flex-wrap align-items-center gap-3">
-        <div class="flex-grow-1" id="runs-state">
+        <div class="flex-grow-1" id="runs-state"
+             data-seen="{{ status.state }}/{{ status.run.id if status.run else '' }}/{{ status.last.id if status.last else '' }}">
           {% if status.state == 'running' %}
             <span class="spinner-border spinner-border-sm text-primary me-1"></span>
             <strong>{{ status.run.label }}…</strong>
@@ -338,6 +339,15 @@ async function runsShowLog(row) {
   };
   pull();
 }
+// Everything above is server-rendered, so when a run starts, ends or is paused from elsewhere,
+// load it again. Not over an open dialog: its choices would be lost. The next poll retries.
+document.addEventListener('jobsearch:runs', e => {
+  const s = e.detail;
+  const now = `${s.state}/${s.run ? s.run.id : ''}/${s.last ? s.last.id : ''}`;
+  if (now !== document.getElementById('runs-state').dataset.seen
+      && !document.querySelector('.modal.show')) location.reload();
+});
+
 // Open the live run's output straight away, or the most recent one.
 (() => {
   const first = document.querySelector('.run-row');
