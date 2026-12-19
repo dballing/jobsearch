@@ -261,7 +261,7 @@ def test_a_failure_part_way_through_puts_back_what_moved(tmp_path, monkeypatch):
             raise OSError("disk went away")
         return real_move(src, dst)
 
-    monkeypatch.setattr(relocate.shutil, "move", flaky)
+    monkeypatch.setattr(relocate.osdeps, "move", flaky)      # the one move seam
     moved, err = relocate.move_uploads(sqlite3.connect(db), old, new)
     assert moved == 0 and "Nothing was moved" in err
     assert sorted(p.name for p in old.glob("*.pdf")) == ["one.pdf", "two.pdf"]

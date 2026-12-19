@@ -209,7 +209,7 @@ def _normalize_when(when: "str | None") -> str:
 def _read_pricing_file(path: str, *, required: bool) -> "dict[str, dict]":
     """Parse one pricing file into {model: raw entry}. Missing + optional ⇒ {}."""
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         if required:

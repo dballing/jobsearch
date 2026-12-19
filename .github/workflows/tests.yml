@@ -47,3 +47,9 @@ jobs:
       # pytest directly, not ./run_tests.sh: that's bash, and Windows has none. pytest.ini
       # carries testpaths and pythonpath, so a bare run is the same suite.
       - run: python -m pytest -q -ra
+        env:
+          # UTF-8 mode, which is how the app's own launchers run it (and Python's default
+          # from 3.15). It spares ~300 test fixtures an encoding= each; the APP's code can't
+          # lean on it, because tests/test_portability.py fails any file open in lib/ or
+          # tools/ that doesn't say utf-8 — on every OS, not just this one.
+          PYTHONUTF8: "1"

@@ -194,6 +194,8 @@ rescore:
 | `lib/pricing_check.py` | Fetches Anthropic's public pricing page (24h disk cache) and diffs it against the shipped table (fatal) and any local overrides (advisory); drives the network-tolerant drift test. |
 | `lib/fx_rates.py` | Fetches USD-based FX rates from a free public endpoint (24h disk cache, fail-soft) for the display-only USD-equivalent salary hover on non-USD figures. Pure parse/convert helpers unit-tested hermetically; `app.get_fx_rates()` memoizes it per process and the test suite stubs that to stay offline. |
 | `lib/runlock.py` | `acquire_run_lock()` — single shared writer lock serializing ingest vs. rescore. Also `release_write_lock(conn)`, called before every network call (see "Never hold SQLite's write lock"). |
+| `lib/osdeps.py` | The few things that genuinely differ by OS, in one place: `replace`/`move` that wait out a Windows sharing violation, `batch_stdio` (line-buffered UTF-8 output for the batch scripts). Grows the file lock, process liveness and tree-stop as Windows support lands. See "Portability". |
+| `lib/runwrap.py` | The scheduler's run wrapper: runs one command, writes its exit code to `$JOBSEARCH_EXIT_FILE`, exits with it. Dependency-free on purpose. |
 | `lib/cronexpr.py` | `next_fire(expr, tz, after)` for an Apify schedule's five-field cron, in the schedule's own timezone. Pure. Refuses what it doesn't understand (names, `L`, `W`, `#`) with `CronError` rather than guessing; the scheduler then falls back to its interval. Written here rather than pulling in `croniter` because it's small and testable to the DST edge. |
 | `lib/scheduler.py` | The in-app scheduler. The pure half (`watched_schedules`, `next_due`) decides when to fetch from the Apify schedule details; `Runner` launches/watches/aborts the ingest and rescore child processes and records each in `scheduler_runs`; `Scheduler` is the 30-second tick thread, one per database by flock. Also `rescore_argv` (the Runs page's options form → whitelisted CLI flags) and the log rotation/slicing. |
 | `lib/templates/runs.html` | The Runs page: status, Stop/Pause/Resume, the two run-now buttons and the priced rescore-options dialog, run history, and a log viewer that follows a live run. The butter bar and its poller live in `base.html`. |
@@ -383,9 +385,11 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   * **Children run in their own session (`start_new_session=True`)**, so the debug reloader —
     which restarts the app on every save under `lib/` — doesn't kill a fetch mid-transaction.
     The consequence is that the process that sees a run END is usually not its parent and
-    can't `wait()` for it. So each command runs inside a tiny `sh` wrapper (`_WRAPPER`) that
-    writes the exit code to `exit_path_for(db, run_id)` beside the locks; `adopt_orphans` and
-    `_watch_orphan` read it. Without it every run that straddled a restart was recorded
+    can't `wait()` for it. So each command runs inside `lib/runwrap.py`, which writes the
+    exit code to `exit_path_for(db, run_id)` beside the locks; `adopt_orphans` and
+    `_watch_orphan` read it, and even `_wait` prefers it to the wrapper's own status (a command
+    killed by a signal records −N = aborted, where the wrapper can only exit 128+N = "failed").
+    The wrapper is Python, not `sh`, so it is one code path on every OS — see "Portability". Without it every run that straddled a restart was recorded
     `unknown`, and the bar reported a fetch that finished fine as "didn't finish". A killed
     run writes nothing, which correctly stays `aborted`/`unknown`.
     For the same reason **anything the end of a run needs must be on its ROW, not in the
@@ -414,6 +418,31 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   * **The cron notice reads `crontab -l`**, ignores commented-out lines, and re-reads every
     5 minutes (`CRON_RECHECK_SECONDS`; fresh on `/runs`). `conftest.py` stubs `_read_crontab`
     autouse — the suite must never read the developer's real crontab.
+- **Portability: ONE code path wherever possible, `osdeps.py` where not, CI for the rest.**
+  Nobody working on this has a Windows (or Linux) machine, so `.github/workflows/tests.yml`
+  runs the suite on macOS, Ubuntu and Windows (Python 3.11 + 3.14) on every push — free for a
+  public repo, no secrets, read-only. A red Windows job is the to-do list while support is
+  being built (`continue-on-error`; see TODO.md). Rules that hold on every OS, so the macOS
+  suite enforces them daily:
+  * **Every text-mode file open in `lib/` and `tools/` says `encoding="utf-8"`.**
+    `tests/test_portability.py` scans the AST and fails otherwise. Without it Windows uses
+    cp1252, where an em-dash in a prompt or an accented employer reads back wrong or fails to
+    write. Tests are exempt — CI runs them under `PYTHONUTF8=1` — which is exactly why the app
+    code needs the scan rather than the env var.
+  * **Batch scripts call `osdeps.batch_stdio()` first**, and the scheduler runs children with
+    `PYTHONUTF8=1`: on Windows, output redirected to a log is encoded in the console code page,
+    and the first job title with an emoji in it raised `UnicodeEncodeError` mid-fetch.
+  * **Renames and moves go through `osdeps.replace` / `osdeps.move`**, which retry a
+    `PermissionError` for ~1.5s on Windows only (another process — the app's own reload, an
+    antivirus scanner, Dropbox — briefly holding the file) and re-raise at once elsewhere.
+  * **The lock key is `normcase(realpath(db))`** — identity off Windows, so upgrading renames
+    no running install's lock file.
+  * **Search ids can't be Windows device names** (`con`, `nul`, `com1`…), on any OS.
+  * **No POSIX binaries in tests** (`sh`, `sleep`): use `sys.executable -c …`. A test that is
+    POSIX by nature (a SIGTERM handler, `sh -n` on the cron line) is `skipif(os.name == "nt")`
+    with the reason stated.
+  * `.gitattributes` keeps every checkout LF (the HTML goldens and `.sh` files break as CRLF),
+    and `.cmd` files CRLF.
 - **Serialized writers, and the lock path must not read the environment.** ingest and rescore both call `acquire_run_lock()` and hold it for the process lifetime; a non-cron caller wanting the same lock uses `try_acquire_run_lock()`, which returns None instead of exiting (the settings page's database move holds it). If one is running, the other skips rather than waiting/duplicating. Don't add a second writer path without taking this lock — and don't move the lock file somewhere environment-derived. Both halves of its identity have now failed in production the same way (two runs computing different paths, so `flock` never contends and both write `jobs.db`): the filename used `abspath`, which doesn't resolve the `~/src` symlink; the directory used `tempfile.gettempdir()`, which on macOS is `/var/folders/…/T` in a login shell and `/tmp` under cron, so a hand-started `./ingest.sh` and the hourly cron ingest ran concurrently. It lives in `~/.cache/jobsearch/` now — `HOME` is the one thing cron and a shell agree on. Not `XDG_CACHE_HOME`, not `TMPDIR`: reading any env var reintroduces this. `lock_path_for` is pure (`acquire_run_lock` does the `mkdir`), and `test_second_holder_in_a_differently_TMPDIRd_process_is_refused` pins it across real processes.
 - **Never hold SQLite's write lock across a network call — call `runlock.release_write_lock(conn)`
   first.** There is ONE write lock per database, and Python's sqlite3 takes it at the first

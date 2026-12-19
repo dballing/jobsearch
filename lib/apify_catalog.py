@@ -223,7 +223,7 @@ def load_catalog(api_token: "str | None", *, cache_path: "str | None" = None,
     path = cache_path or cache_path_for(api_token)
     cached = None
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             cached = json.load(fh)
     except (OSError, ValueError):
         cached = None
@@ -257,7 +257,7 @@ def load_catalog(api_token: "str | None", *, cache_path: "str | None" = None,
                            fetched_at=float(cached.get("fetched_at") or 0), stale=True)
         return None
     try:
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump({"fetched_at": now, "tasks": raw_tasks, "schedules": raw_schedules}, fh)
     except OSError:
         pass                                     # an uncacheable answer is still an answer
@@ -300,7 +300,7 @@ def load_details(api_token: "str | None", catalog: "Catalog | None", *,
     now = time.time() if now is None else now
     path = cache_path or details_path_for(api_token)
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             cached = json.load(fh)
     except (OSError, ValueError):
         cached = None
@@ -319,7 +319,7 @@ def load_details(api_token: "str | None", catalog: "Catalog | None", *,
                            float(cached.get("fetched_at") or 0))
         return None
     try:
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump({"fetched_at": now, "tasks": tasks, "schedules": schedules}, fh)
     except OSError:
         pass

@@ -1,0 +1,11 @@
+# Line endings are LF in the repository and in every checkout, on every OS.
+#
+# Without this, git on Windows (core.autocrlf, its installer's default) checks text files out
+# with CRLF: the committed HTML snapshot goldens then differ from what the app renders, and a
+# bash script with CRLF endings fails with "bad interpreter". The app writes config files in
+# whatever ending each file already has, so a config created on Windows is unaffected.
+* text=auto eol=lf
+
+# cmd.exe mis-parses some constructs (labels, goto, multi-line blocks) in LF-only batch files.
+*.cmd text eol=crlf
+*.bat text eol=crlf

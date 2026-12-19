@@ -95,7 +95,7 @@ def load_rates(cache_path: str = _DEFAULT_CACHE, ttl: int = CACHE_TTL_SECONDS,
     network. Fail-soft by design: the caller treats None as 'omit the USD tooltip'."""
     now = time.time() if now is None else now
     try:
-        with open(cache_path) as f:
+        with open(cache_path, encoding="utf-8") as f:
             cached = json.load(f)
     except (OSError, ValueError):
         cached = None
@@ -112,7 +112,7 @@ def load_rates(cache_path: str = _DEFAULT_CACHE, ttl: int = CACHE_TTL_SECONDS,
         # known-good rates over showing nothing; only None when we also have no cache.
         return cached["rates"] if cached else None
     try:
-        with open(cache_path, "w") as f:
+        with open(cache_path, "w", encoding="utf-8") as f:
             json.dump({"fetched_at": now, "rates": rates}, f)
     except OSError:
         pass                             # caching is best-effort; a write failure just re-fetches

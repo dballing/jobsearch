@@ -230,7 +230,7 @@ def load_pricing_markdown(cache_path: str = _DEFAULT_CACHE, ttl: int = CACHE_TTL
     injectable so the cache/fallback logic is unit-testable without the clock or the network."""
     now = time.time() if now is None else now
     try:
-        with open(cache_path) as f:
+        with open(cache_path, encoding="utf-8") as f:
             cached = json.load(f)
     except (OSError, ValueError):
         cached = None
@@ -261,7 +261,7 @@ def load_pricing_markdown(cache_path: str = _DEFAULT_CACHE, ttl: int = CACHE_TTL
             "still worked, but update pricing_check.PRICING_URL before the old URL is retired.",
             stacklevel=2)
     try:
-        with open(cache_path, "w") as f:
+        with open(cache_path, "w", encoding="utf-8") as f:
             json.dump({"fetched_at": now, "markdown": markdown}, f)
     except OSError:
         pass                             # caching is best-effort; a write failure just re-fetches

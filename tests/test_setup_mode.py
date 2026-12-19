@@ -820,6 +820,7 @@ out['setup'] = app.in_setup_mode()
     assert not declared.get("searches"), "the manifest entry was written past a refusal"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="cron and /bin/sh: there is no cron line on Windows")
 def test_the_done_pages_cron_line_survives_a_path_with_spaces_in_it(tmp_path):
     """It is copy-paste text whose entire value is that it works unedited.
 

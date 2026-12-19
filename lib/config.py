@@ -49,6 +49,7 @@ from dataclasses import dataclass, field, replace as dataclass_replace
 from datetime import date
 from pathlib import Path
 
+import osdeps
 from resume import ResumeError, extract_resume_text
 from viability import compose_candidate_prompt, normalize_org
 
@@ -910,7 +911,7 @@ def migrate_config_to_basics(path) -> tuple[bool, str]:
     tmp = path.with_name(path.name + ".tmp")
     try:
         tmp.write_text(new_text, encoding="utf-8")
-        os.replace(tmp, path)
+        osdeps.replace(tmp, path)
     except OSError as e:
         # Mirrors the alias writer in app.py: temp-then-rename leaves the live config intact on a
         # failed write (ENOSPC raises at flush/close, before the rename), but the half-written
@@ -1056,7 +1057,7 @@ def split_lenses(path, search_id: str, search_name: str | None = None,
     try:
         lens_path.write_text(lens_text, encoding="utf-8")
         tmp.write_text(new_canonical, encoding="utf-8")
-        os.replace(tmp, path)
+        osdeps.replace(tmp, path)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1151,7 +1152,7 @@ def drop_inline_aggregators(config_path) -> tuple[bool, str]:
     tmp = config_path.with_name(config_path.name + ".tmp")
     try:
         tmp.write_text(kept_text, encoding="utf-8")
-        os.replace(tmp, config_path)
+        osdeps.replace(tmp, config_path)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1237,7 +1238,7 @@ def fork_aggregators(config_path) -> tuple[bool, str]:
     try:
         local.write_text(fork_text, encoding="utf-8")
         tmp.write_text(kept_text, encoding="utf-8")
-        os.replace(tmp, config_path)
+        osdeps.replace(tmp, config_path)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1332,7 +1333,7 @@ def trim_defaults(config_path) -> tuple[bool, str]:
     try:
         backup.write_text(original, encoding="utf-8")
         tmp.write_text(trimmed, encoding="utf-8")
-        os.replace(tmp, config_path)
+        osdeps.replace(tmp, config_path)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1766,7 +1767,7 @@ def write_config_atomically(path, text: str) -> "str | None":
             path.with_name(path.name + ".backup").write_text(
                 path.read_text(encoding="utf-8"), encoding="utf-8")
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        osdeps.replace(tmp, path)
     except OSError as e:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1930,6 +1931,13 @@ def new_canonical_text(config_dir, nl: str = "\n") -> str:
 # half-created search is not a state that exists.
 
 
+# Names Windows reserves for devices: `con.toml` can't be created there, whatever the
+# extension. Checked on every OS so a config written on a Mac still works when copied to one.
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+     *(f"lpt{i}" for i in range(1, 10))})
+
+
 def validate_new_search_id(search_id: str, existing: "set[str] | frozenset[str]") -> "str | None":
     """Why this id can't be used, or None. Pure, so every refusal is testable as a sentence.
 
@@ -1947,6 +1955,10 @@ def validate_new_search_id(search_id: str, existing: "set[str] | frozenset[str]"
                 f"becomes a filename, a web address and a database key.")
     if search_id == DEFAULT_SEARCH_ID:
         return f"{DEFAULT_SEARCH_ID!r} is reserved for jobs that predate per-search tracking."
+    if search_id.lower() in WINDOWS_RESERVED_NAMES:
+        return (f"{search_id!r} won't do: Windows reserves that name for a device, so its "
+                f"file couldn't be created there. Refused everywhere, so a config can move "
+                f"between machines.")
     if search_id in existing:
         return f"You already have a search called {search_id!r}."
     return None

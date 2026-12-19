@@ -7,6 +7,7 @@ dir so the writer and leader locks never touch the real ~/.cache/jobsearch.
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -78,7 +79,7 @@ class Spawner:
 
 
 def cmd(argv):
-    """The real command inside the exit-code wrapper (`sh -c … jobsearch-run <command>`)."""
+    """The real command inside the exit-code wrapper (`python runwrap.py <command>`)."""
     return argv[argv.index(scheduler.WRAPPER_MARK) + 1:]
 
 
@@ -235,8 +236,9 @@ def test_nothing_can_slip_in_between_a_fetch_and_its_scoring(env):
 # ── abort ─────────────────────────────────────────────────────────────────────────────────
 def real_spawn(argv, **kw):
     """Start something that runs until killed, the way the Runner starts things."""
-    return subprocess.Popen(["sleep", "30"], stdout=kw["stdout"], stderr=kw["stderr"],
-                            start_new_session=True)
+    # Python, not `sleep`: Windows has no such binary.
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            stdout=kw["stdout"], stderr=kw["stderr"], start_new_session=True)
 
 
 def test_abort_signals_the_process_group(env):
@@ -447,6 +449,8 @@ def test_a_precheck_refusal_launches_nothing(env):
     assert sp.calls == [] and rows(env.db) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a SIGTERM handler is a POSIX notion: Windows' "
+                    "Stop is TerminateProcess, which nothing can catch and exit 0 from")
 def test_an_aborted_fetch_that_exits_cleanly_still_does_not_chain_scoring(env):
     """A script that handles SIGTERM and exits 0 must not have its chained scoring started
     behind it: "stop" means stop, whatever exit code the stopping produced."""
@@ -480,7 +484,7 @@ def wrapped_spawn(command):
 
 
 def test_a_run_records_its_own_exit_code(env):
-    r = runner(env, wrapped_spawn(["sh", "-c", "exit 3"]))
+    r = runner(env, wrapped_spawn(exits(3)))
     res = r.launch("ingest", "manual")
     wait_idle(r)
     assert rows(env.db)[0]["exit_code"] == 3 and rows(env.db)[0]["outcome"] == "failed"
@@ -499,15 +503,40 @@ def open_row(env, pid, kind="ingest", started="2026-12-19T10:00:00Z", chain=0):
     return cur.lastrowid
 
 
+def exits(n):
+    """A command that exits with `n`, on any OS (no `sh`)."""
+    return [sys.executable, "-c", f"import sys; sys.exit({n})"]
+
+
 def test_the_wrapper_writes_the_commands_exit_code(env, monkeypatch):
     """The file is written by the run itself, which is the whole point: it outlives the app."""
     path = scheduler.exit_path_for(env.db, 7)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["/bin/sh", "-c", scheduler._WRAPPER, scheduler.WRAPPER_MARK,
-                    "sh", "-c", "exit 5"], env={**os.environ, "JOBSEARCH_EXIT_FILE": path})
+    done = subprocess.run([sys.executable, scheduler.WRAPPER, *exits(5)],
+                          env={**os.environ, "JOBSEARCH_EXIT_FILE": path})
+    assert done.returncode == 5                          # and passes the code through
     assert scheduler.read_exit(env.db, 7) == 5
     assert not os.path.exists(path)                      # consumed
     assert scheduler.read_exit(env.db, 7) is None
+
+
+def test_the_wrapper_records_nothing_without_somewhere_to_record_it(env):
+    env_ = {k: v for k, v in os.environ.items() if k != "JOBSEARCH_EXIT_FILE"}
+    assert subprocess.run([sys.executable, scheduler.WRAPPER, *exits(0)],
+                          env=env_).returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="death by signal is a POSIX notion")
+def test_a_command_killed_by_a_signal_is_recorded_as_such(env):
+    """Recorded negative (so `_outcome` says aborted), exited positive (a process can't exit
+    negative): the shell convention, 128 + signal."""
+    path = scheduler.exit_path_for(env.db, 8)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    killed = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+    done = subprocess.run([sys.executable, scheduler.WRAPPER, *killed],
+                          env={**os.environ, "JOBSEARCH_EXIT_FILE": path})
+    assert done.returncode == 128 + 15
+    assert scheduler.read_exit(env.db, 8) == -15
 
 
 def test_a_run_that_ended_unseen_reports_its_real_outcome(env):
@@ -609,3 +638,45 @@ def test_a_launch_records_its_chain_on_the_row(env):
     r.launch("ingest", "manual")
     wait_idle(r)
     assert rows(env.db)[-1]["chain"] == 0
+
+
+def test_a_run_writes_its_log_in_utf_8_on_every_os(env):
+    """Its output goes to a file, and Windows would otherwise encode it in the console code
+    page — where the first job title with an emoji raises UnicodeEncodeError mid-fetch."""
+    sp = Spawner()
+    r = runner(env, sp)
+    r.launch("ingest", "manual")
+    wait_idle(r)
+    assert sp.calls[0][1]["env"]["PYTHONUTF8"] == "1"
+
+
+def test_a_title_the_console_code_page_cannot_encode_survives_the_log(env):
+    """What the batch scripts do first (`osdeps.batch_stdio`), under the worst case Windows
+    can produce: stdout redirected to a file and its encoding forced to cp1252, with UTF-8
+    mode on — PYTHONIOENCODING outranks it. Before the fix this printed nothing past the
+    title and exited 1: the first emoji in a job title ended the fetch."""
+    log = os.path.join(os.path.dirname(env.db), "out.log")
+    script = ("import osdeps; osdeps.batch_stdio(); "
+              "print('Staff Engineer \\U0001F680 Zürich'); print('next line')")
+    with open(log, "wb") as fh:
+        done = subprocess.run([sys.executable, "-c", script], stdout=fh,
+                              stderr=subprocess.STDOUT, cwd=scheduler.REPO_ROOT,
+                              env={**os.environ, "PYTHONIOENCODING": "cp1252",
+                                   "PYTHONPATH": os.path.join(scheduler.REPO_ROOT, "lib")})
+    with open(log, encoding="utf-8") as fh:
+        out = fh.read()
+    assert done.returncode == 0, out
+    assert out.splitlines() == ["Staff Engineer \U0001F680 Zürich", "next line"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="death by signal is a POSIX notion")
+def test_a_run_whose_command_was_killed_reads_as_aborted_not_failed(env):
+    """The wrapper outlives a command killed by a signal and exits 128+N, which alone reads as
+    an ordinary failure. The code the command recorded (-N) is the truth, and says aborted."""
+    killed = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+    r = runner(env, wrapped_spawn(killed))
+    r.launch("ingest", "manual", chain=True)
+    wait_idle(r)
+    row = rows(env.db)[0]
+    assert row["exit_code"] == -15 and row["outcome"] == "aborted"
+    assert len(rows(env.db)) == 1                         # and nothing chained after it

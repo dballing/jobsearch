@@ -26,6 +26,7 @@ from pathlib import Path
 import requests
 
 import inert
+import osdeps
 from viability import (build_reject_domain_set, build_reject_set, canonical_rank)
 from config import (DEFAULTS_SHIPPED, ConfigError, drop_inline_aggregators,
                     fork_aggregators, load_config, materialize_pinned_paths,
@@ -2337,10 +2338,8 @@ def main() -> None:
     # Line-buffer stdout so each line is flushed on its newline. When output is
     # redirected to a file (e.g. cron `>> ingest.log`), Python block-buffers stdout,
     # which hides progress from a `tail -f` until the buffer fills or the run ends.
-    try:
-        sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
+    # And UTF-8, which is a Windows fix: see osdeps.batch_stdio.
+    osdeps.batch_stdio()
 
     config_path = Path(args.config)
     try:

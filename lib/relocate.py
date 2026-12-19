@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import sqlite3
 from pathlib import Path
+
+import osdeps
 
 # SQLite's companions. `-wal` holds committed transactions not yet folded into the main file,
 # so moving `jobs.db` without it is data loss — and a *successful* move of the db plus a
@@ -84,8 +85,9 @@ def move_database(old_path, new_path) -> "str | None":
     """Move the database to ``new_path``. Returns an error message, or None on success.
 
     The caller must be holding the writer lock for the old path. Order matters: check the
-    destination, flush the WAL into the main file, then one `shutil.move`. A failure at any
-    point leaves the database exactly where it was.
+    destination, flush the WAL into the main file, then one move (`osdeps.move`: `shutil.move`,
+    tolerating Windows briefly holding the file open). A failure at any point leaves the
+    database exactly where it was.
     """
     old_path, new_path = Path(old_path), Path(new_path)
     if not old_path.exists():
@@ -95,7 +97,7 @@ def move_database(old_path, new_path) -> "str | None":
     if err := checkpoint_and_close(old_path):
         return err
     try:
-        shutil.move(str(old_path), str(new_path))
+        osdeps.move(str(old_path), str(new_path))
     except OSError as e:
         return f"could not move the database ({e}); it is still at {old_path}."
     # A sidecar surviving the checkpoint means another process has the old database open,
@@ -173,12 +175,12 @@ def move_uploads(conn: sqlite3.Connection, old_dir, new_dir) -> tuple[int, "str 
     done: list[str] = []
     for name in present:
         try:
-            shutil.move(str(old_dir / name), str(new_dir / name))
+            osdeps.move(str(old_dir / name), str(new_dir / name))
             done.append(name)
         except OSError as e:
             for undo in done:              # put back what we managed, then report
                 with contextlib.suppress(OSError):
-                    shutil.move(str(new_dir / undo), str(old_dir / undo))
+                    osdeps.move(str(new_dir / undo), str(old_dir / undo))
             return 0, f"could not move {name} ({e}). Nothing was moved."
     return len(done), None
 

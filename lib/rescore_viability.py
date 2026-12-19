@@ -62,6 +62,7 @@ from pathlib import Path
 import anthropic
 
 import inert
+import osdeps
 from config import (DEFAULTS_SHIPPED, ConfigError, load_config,
                     materialize_pinned_paths)
 from ai_config import (UnpricedModelError, base_model_id, describe_model_change,
@@ -670,10 +671,8 @@ def main() -> None:
     # redirected to a file (e.g. cron `>> viability.log`), Python block-buffers
     # stdout, which hides the startup banner and per-job progress from a `tail -f`
     # until the buffer fills or the run ends. Mirrors the same fix in ingest.py.
-    try:
-        sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
-        pass
+    # And UTF-8, which is a Windows fix: see osdeps.batch_stdio.
+    osdeps.batch_stdio()
 
     config_path = Path(args.config)
     try:

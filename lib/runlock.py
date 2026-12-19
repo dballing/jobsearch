@@ -65,8 +65,14 @@ def lock_path_for(db_path: str) -> str:
     produced a jobs.job_id UNIQUE-constraint crash mid-ingest). realpath collapses both
     to the same key. Hashed to keep the filename short and free of path separators;
     lives in lock_dir() (deliberately NOT next to the DB, which sits in a Dropbox-synced
-    folder we don't want a churning lock file syncing around)."""
-    key = hashlib.sha256(os.path.realpath(db_path).encode()).hexdigest()[:16]
+    folder we don't want a churning lock file syncing around).
+
+    `normcase` after `realpath` for the same failure on Windows, where paths are
+    case-insensitive: `C:\\Users\\…` and `c:\\users\\…` name one file but would hash to two
+    keys and never contend. On macOS and Linux `normcase` is the identity, so existing lock
+    files keep their names — an upgrade can't split a running cron from the app."""
+    key = hashlib.sha256(
+        os.path.normcase(os.path.realpath(db_path)).encode()).hexdigest()[:16]
     return os.path.join(lock_dir(), f"jobsearch-{key}.lock")
 
 
@@ -117,7 +123,7 @@ def try_acquire_run_lock(db_path: str):
     # lock_dir() is ours and may not exist yet (first run, or a cleared cache). Create it
     # here rather than in lock_path_for, which callers use to *ask* about the path.
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-    fh = open(lock_path, "w")
+    fh = open(lock_path, "w", encoding="utf-8")
     try:
         # LOCK_NB → fail immediately instead of blocking if another run holds it.
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)

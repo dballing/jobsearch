@@ -32,6 +32,7 @@ import apify_catalog
 import apify_tasks
 import apify_write
 import inert
+import osdeps
 import relocate
 import settings_schema
 import settings_write
@@ -5370,7 +5371,7 @@ def remove_search():
     if not payload.get("keep_file", True) and search.path and Path(search.path).exists():
         aside = Path(search.path).with_name(Path(search.path).name + ".backup")
         try:
-            os.replace(search.path, aside)
+            osdeps.replace(search.path, aside)
             moved_to = aside.name
         except OSError as e:
             # The search IS removed — the config write already succeeded — so this cannot be
@@ -6299,7 +6300,7 @@ def _rewrite_alias_block(original: str, mutate, *, expected: dict,
     tmp = _config_path.with_name(_config_path.name + ".tmp")
     try:
         tmp.write_text(new_text, encoding="utf-8")
-        os.replace(tmp, _config_path)
+        osdeps.replace(tmp, _config_path)
     except OSError as e:
         # temp-then-rename already protects config.toml itself: ENOSPC surfaces at flush/close,
         # so the rename never happens and the live file is untouched. What it doesn't do is clean

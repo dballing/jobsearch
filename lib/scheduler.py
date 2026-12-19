@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import cronexpr
+import osdeps
 
 
 # Due times this close together share one ingest: two schedules on :06 and :08 would
@@ -262,9 +263,11 @@ def _writer_lock_held(db_path: str) -> bool:
 # that later sees it end is usually NOT its parent, and could only record "unknown" — which the
 # butter bar then reported as "didn't finish" for a fetch that finished fine. The file is the
 # exit status, written by the run itself, readable by anyone. A run that is killed (Stop)
-# never writes it: the shell dies with its child, which correctly leaves "aborted"/"unknown".
-_WRAPPER = '"$@"; rc=$?; printf %s "$rc" > "$JOBSEARCH_EXIT_FILE"; exit $rc'
-WRAPPER_MARK = "jobsearch-run"      # $0 of the wrapper shell; the command follows it
+# never writes it: the wrapper dies with its child, which correctly leaves "aborted"/"unknown".
+# The wrapper is `runwrap.py` — Python, so it's the same on every OS (it was `/bin/sh` once,
+# which Windows doesn't have). The command follows its path in the argv.
+WRAPPER = os.path.join(REPO_ROOT, "lib", "runwrap.py")
+WRAPPER_MARK = WRAPPER
 
 
 def exit_path_for(db_path: str, run_id: int) -> str:
@@ -278,7 +281,7 @@ def read_exit(db_path: str, run_id: int) -> "int | None":
     """The code a run recorded for itself, consumed (the file is removed), or None."""
     path = exit_path_for(db_path, run_id)
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             code = int(fh.read().strip())
     except (OSError, ValueError):
         return None
@@ -301,7 +304,7 @@ def open_log(path: str, max_bytes: int):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     try:
         if os.path.getsize(path) > max_bytes:
-            os.replace(path, path + ".1")
+            osdeps.replace(path, path + ".1")
     except FileNotFoundError:
         pass
     fh = open(path, "ab")
@@ -449,7 +452,7 @@ class Runner:
                 conn.close()
             run_id = cur.lastrowid
             command = [sys.executable, SCRIPTS[kind], "--config", self.config_path, *flags]
-            argv = ["/bin/sh", "-c", _WRAPPER, WRAPPER_MARK, *command]
+            argv = [sys.executable, WRAPPER, *command]
             exit_file = exit_path_for(self.db_path, run_id)
             try:
                 # The precheck's lock probe normally made this already; don't depend on it,
@@ -460,6 +463,11 @@ class Runner:
                 proc = self._spawn(argv, stdout=fh, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, cwd=REPO_ROOT,
                                    env={**os.environ, "PYTHONUNBUFFERED": "1",
+                                        # UTF-8 mode: output goes to a log file, and without
+                                        # this Windows writes it in the console code page —
+                                        # where the first job title with an emoji in it
+                                        # raises UnicodeEncodeError and kills the fetch.
+                                        "PYTHONUTF8": "1",
                                         "JOBSEARCH_EXIT_FILE": exit_file},
                                    start_new_session=True)
             except Exception:
@@ -486,9 +494,13 @@ class Runner:
             return Launch(run_id=run_id)
 
     def _wait(self, run_id: int, proc, trigger: str, chain: bool) -> None:
-        code = proc.wait()
-        read_exit(self.db_path, run_id)   # we're the parent and have the code; tidy the file
-        self._ended(run_id, code)
+        wrapper_code = proc.wait()
+        # The COMMAND's own code, from the file, over the wrapper's: they agree when it exited
+        # normally, but a command killed by a signal is a negative code in the file and only
+        # an encoded positive one from the wrapper. No file means the wrapper itself was
+        # killed (Stop signals the whole group), and then the wrapper's code is the truth.
+        code = read_exit(self.db_path, run_id)
+        self._ended(run_id, wrapper_code if code is None else code)
 
     def _watch_orphan(self, run_id: int, pid: int) -> None:
         """A run some earlier process of ours launched (the reloader restarted us mid-run).
@@ -617,7 +629,7 @@ class Scheduler:
         import fcntl
         path = leader_lock_path(self.db_path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fh = open(path, "a+")
+        fh = open(path, "a+", encoding="utf-8")
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
