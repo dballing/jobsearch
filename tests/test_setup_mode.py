@@ -387,6 +387,7 @@ apify_catalog.load_catalog = lambda *a, **k: apify_catalog.Catalog(
                               title='LinkedIn UK'),),
     schedules=(), fetched_at=0)
 app._apify_memo.update(catalog=None, loaded_at=0)
+app._anthropic_models_probe = lambda key: None     # a probe is a child process: no conftest
 app.app.config['TESTING'] = True
 client = app.app.test_client()
 """
@@ -985,3 +986,22 @@ out['index'] = app.app.test_client().get('/').get_data(as_text=True)
 """)
     assert out["notes"] == []
     assert "Nothing will arrive yet" not in out["index"]
+
+
+def test_the_wizard_refuses_a_key_anthropic_rejects(tmp_path):
+    """Step two used to accept anything, on the grounds that AI is fail-soft — which is
+    exactly why a mistyped key went unnoticed: postings arrived unrated and the reason sat in
+    a log. Now the page that took the key says so, and nothing is written."""
+    config_path = _fresh_install(tmp_path)
+    out = _probe(config_path, _STUB_APIFY + """
+import anthropic, httpx
+def _reject(key):
+    req = httpx.Request('GET', 'https://api.anthropic.com/v1/models')
+    raise anthropic.AuthenticationError('no', response=httpx.Response(401, request=req), body=None)
+app._anthropic_models_probe = _reject
+r = client.post('/initial-setup/ai', data={'api_key': 'sk-ant-api03-MISTYPED'})
+out['status'] = r.status_code
+out['html'] = r.get_data(as_text=True)
+""")
+    assert out["status"] == 400 and "rejected that key" in out["html"]
+    assert "MISTYPED" not in config_path.read_text(encoding="utf-8") if config_path.exists() else True

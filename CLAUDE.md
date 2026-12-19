@@ -429,7 +429,14 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   don't point it at a route that commits twice.
 - **A full disk is not an ordinary error: `SQLITE_FULL` aborts the whole transaction, and the next `commit()` then reports success.** The moment a write hits a full disk SQLite rolls back *everything* uncommitted on that connection — not just the failing statement — so a later `commit()` returns cleanly with nothing in it. Nothing corrupts (verified against a real full filesystem: `integrity_check` stays ok and committed rows survive), which means the only way to lose data here is to **swallow** the error: the handler reports a skipped row while the caller's already-successful work has silently been discarded, and the caller then "commits" it. That's why `spend.record_usage`/`record_apify_run` swallow **only** a missing table (`spend._is_missing_table`) and re-raise everything else — don't widen that except back out; accounting tolerance was never meant to cover storage failure. The same property is why **`conn.close()` is not a flush** — it *discards* an open transaction rather than committing it, which is how ingest silently lost every cycle's last Apify cost rows until `record_apify_run` was moved *before* `record_state` (the call that commits), making the charge and the run-consumed bookmark one transaction. `tests/test_disk_full.py` pins all of it, including the two premises above.
 - **Line-buffer stdout in long-running scripts.** ingest and rescore call `sys.stdout.reconfigure(line_buffering=True)` early in `main()` so progress streams to a `tail -f`'d log (cron redirects make stdout block-buffered otherwise). New batch scripts should do the same.
-- **AI features are optional and fail-soft.** No API key / disabled → reformatting falls back to the heuristic renderer, viability is skipped. Don't make AI a hard dependency.
+- **AI features are optional and fail-soft.** No API key / disabled → reformatting falls back to the heuristic renderer, viability is skipped. Don't make AI a hard dependency. Fail-soft is for a key that STOPS working, though, not for
+  finding out you mistyped one: a key is checked when it's ENTERED (wizard step two and any
+  new value for an `ANTHROPIC_KEY_PATHS` secret on the settings page) by
+  `app._anthropic_key_problem`, a free models-list request that refuses a rejected key and
+  distinguishes it from an unreachable API. The network call is `_anthropic_models_probe`,
+  stubbed autouse in `conftest.py` (and in `test_setup_mode`'s child-process stub) so the suite
+  never sends a key anywhere. It can't see credit — that needs a billed call, and validating a
+  form shouldn't spend money.
 - **`[viability].model` is deliberately NOT a shipped default, and "just ship a sensible value"
   is the regression.** All three of the author's lenses pin Sonnet, which looks like strong
   evidence for putting it in `search.toml.DEFAULT` — and doing so breaks the cascade the key

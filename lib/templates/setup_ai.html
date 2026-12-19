@@ -23,8 +23,9 @@
          autocomplete="new-password" spellcheck="false"
          placeholder="{{ 'paste a new key to replace it' if key_saved else 'sk-ant-…' }}">
   <div class="form-text">
-    console.anthropic.com → API keys. It is not checked here — a wrong key shows up the first
-    time something tries to use it, and the app keeps working either way.
+    console.anthropic.com → API keys. It's checked with Anthropic before it's saved (a free
+    request), so a mistyped key is caught here. Whether the account has credit only shows the
+    first time something is rated.
   </div>
 
   <div class="d-flex gap-2 mt-3">

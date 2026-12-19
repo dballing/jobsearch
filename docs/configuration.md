@@ -37,8 +37,10 @@ serve. The steps are:
    unreachable Apify are reported as different problems. Skippable: without it nothing is
    fetched, but the app runs and you can add postings by hand.
 2. **An Anthropic API key, optional.** With one, each posting is rated against your criteria;
-   without one, postings arrive unrated and everything else works. Not checked here — a wrong
-   key shows up the first time something uses it, and AI is fail-soft throughout.
+   without one, postings arrive unrated and everything else works. The key is checked with
+   Anthropic before it's saved (a free request that lists models), and a rejected key and an
+   unreachable API get different messages. The settings page checks a new key the same way.
+   It can't tell whether the account has credit: that only shows on the first billed call.
 3. **Your first search** — an id, a name, your criteria, and optionally one Apify task to read.
    If your account has no tasks yet, leave the task blank: once setup is done, the settings
    page's [Apify tab](#creating-and-adopting-apify-tasks-the-apify-tab) can create one and add

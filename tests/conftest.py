@@ -143,6 +143,15 @@ def _no_real_crontab(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_anthropic_key_check(monkeypatch):
+    """Never send a key to Anthropic. Saving one (wizard or settings) checks it with a free
+    models request; here every key is accepted, and a test about the check supplies its own
+    failure at the same seam."""
+    import app
+    monkeypatch.setattr(app, "_anthropic_models_probe", lambda key: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_fx_network(monkeypatch):
     """Keep the suite hermetic. The index/preview routes call app.get_fx_rates(), which on a cold
     cache would fetch live FX rates over the network — so force it to None (⇒ salaries render with

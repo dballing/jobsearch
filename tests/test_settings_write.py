@@ -428,3 +428,84 @@ def test_a_lens_save_writes_the_declared_prompt_not_the_resume_folded_one(
     status, _ = _save(client, lens, {"viability.auto_skip": True}, search_id=TEST_SEARCH_ID)
     assert status == 200
     assert tomllib.loads(lens.read_text())["viability"]["prompt"] == declared
+
+
+# ── a NEW Anthropic key is checked before it's written ────────────────────────────────────
+def _anthropic_error(kind, status=None):
+    """A real SDK exception, built the way the SDK builds it, so the route's except clauses
+    are exercised against the actual class hierarchy (AuthenticationError IS an
+    APIStatusError; get the order wrong and every rejection reads as 'try again')."""
+    import anthropic
+    import httpx
+    req = httpx.Request("GET", "https://api.anthropic.com/v1/models")
+    if kind is anthropic.APIConnectionError:
+        return anthropic.APIConnectionError(request=req)
+    return kind("nope", response=httpx.Response(status, request=req), body=None)
+
+
+def _probe_raising(monkeypatch, exc):
+    seen = []
+    def probe(key):
+        seen.append(key)
+        if exc is not None:
+            raise exc
+    monkeypatch.setattr(app, "_anthropic_models_probe", probe)
+    return seen
+
+
+@pytest.mark.parametrize("make, says", [
+    (lambda a: _anthropic_error(a.AuthenticationError, 401), "rejected that key"),
+    (lambda a: _anthropic_error(a.PermissionDeniedError, 403), "won't let it be used"),
+    (lambda a: _anthropic_error(a.APIConnectionError), "network problem"),
+    (lambda a: _anthropic_error(a.InternalServerError, 500), "HTTP 500"),
+])
+def test_each_way_a_key_check_fails_gets_its_own_sentence(monkeypatch, make, says):
+    import anthropic
+    _probe_raising(monkeypatch, make(anthropic))
+    assert says in app._anthropic_key_problem("sk-ant-x")
+
+
+def test_an_accepted_key_is_no_problem(monkeypatch):
+    _probe_raising(monkeypatch, None)
+    assert app._anthropic_key_problem("sk-ant-x") is None
+
+
+@pytest.mark.parametrize("path", ["ai.api_key", "descriptions.api_key"])
+def test_a_rejected_new_key_is_not_written(saveable, client, monkeypatch, path):
+    import anthropic
+    canonical, _lens = saveable
+    before = canonical.read_text()
+    seen = _probe_raising(monkeypatch, _anthropic_error(anthropic.AuthenticationError, 401))
+    status, data = _save(client, canonical, {path: "sk-ant-api03-MISTYPED"})
+    assert status == 400 and "rejected that key" in data["message"]
+    assert seen == ["sk-ant-api03-MISTYPED"]
+    assert canonical.read_text() == before
+
+
+def test_a_per_search_key_is_checked_too(saveable, client, monkeypatch):
+    import anthropic
+    _canonical, lens = saveable
+    before = lens.read_text()
+    _probe_raising(monkeypatch, _anthropic_error(anthropic.AuthenticationError, 401))
+    status, _ = _save(client, lens, {"viability.api_key": "sk-ant-api03-MISTYPED"},
+                      search_id=TEST_SEARCH_ID)
+    assert status == 400 and lens.read_text() == before
+
+
+def test_an_accepted_new_key_is_written(saveable, client, monkeypatch):
+    canonical, _lens = saveable
+    seen = _probe_raising(monkeypatch, None)
+    status, _ = _save(client, canonical, {"ai.api_key": "sk-ant-api03-NEW-FAKE"})
+    assert status == 200 and seen == ["sk-ant-api03-NEW-FAKE"]
+    assert tomllib.loads(canonical.read_text())["ai"]["api_key"] == "sk-ant-api03-NEW-FAKE"
+
+
+def test_only_a_new_key_costs_a_check(saveable, client, monkeypatch):
+    """An untouched secret box posts empty (UNCHANGED) on every save of the tab, and a reset
+    deletes the key: neither has anything to check, and checking on every save would put a
+    network round-trip in front of changing auto_ghost_days."""
+    canonical, _lens = saveable
+    seen = _probe_raising(monkeypatch, None)
+    _save(client, canonical, {"ai.api_key": "", "basics.auto_ghost_days": "90"})
+    _save(client, canonical, {"ai.api_key": None})
+    assert seen == []

@@ -1616,6 +1616,53 @@ def _apify_username(token: str) -> tuple["str | None", "str | None"]:
     return str(name), None
 
 
+# The Anthropic secrets a person can paste. A key is checked when it's ENTERED, wizard or
+# settings page alike, because the alternative — accept anything and let it fail later —
+# fails somewhere nobody is looking: a 1am scoring run's log, or descriptions quietly falling
+# back to the heuristic renderer. Fail-soft is the right behaviour for a key that STOPS
+# working; it was never meant to be how you find out you mistyped one.
+ANTHROPIC_KEY_PATHS = frozenset({("ai", "api_key"), ("viability", "api_key"),
+                                 ("descriptions", "api_key")})
+
+
+def _anthropic_models_probe(key: str) -> None:
+    """The one network call, kept apart so the suite can stub it (conftest does, autouse).
+
+    Listing models is free, needs nothing but a valid key, and is what rescore already asks
+    (`fetch_available_models`). One retry, short timeout: this runs inside a form submission.
+    """
+    import anthropic
+    anthropic.Anthropic(api_key=key, max_retries=1, timeout=15.0).models.list(limit=1)
+
+
+def _anthropic_key_problem(key: str) -> "str | None":
+    """None if Anthropic accepts `key`, else a sentence saying what's wrong.
+
+    Kept to the distinctions someone can act on, as `_apify_username` does: a rejected key
+    (re-copy it) is not an unreachable API (nothing wrong with the key — try again), and
+    collapsing them would have someone replacing a key that was fine.
+
+    What it can't tell you: whether the account has CREDIT. That only shows on a billed call,
+    and spending money to validate a form isn't something a settings page should do quietly.
+    """
+    import anthropic
+    try:
+        _anthropic_models_probe(key)
+    except anthropic.AuthenticationError:
+        return ("Anthropic rejected that key. Check you copied the whole thing from "
+                "console.anthropic.com → API keys (it starts sk-ant-). Nothing was saved.")
+    except anthropic.PermissionDeniedError:
+        return ("Anthropic recognised that key but won't let it be used (it may be disabled, "
+                "or its organisation suspended). Nothing was saved.")
+    except anthropic.APIConnectionError as e:
+        return (f"Could not reach Anthropic ({type(e).__name__}). That is a network problem, "
+                f"not a problem with the key — nothing was saved, so just try again.")
+    except anthropic.APIStatusError as e:
+        return (f"Anthropic answered with HTTP {e.status_code}. The key may be fine; nothing "
+                f"was saved, so try again.")
+    return None
+
+
 def _setup_redirect_if_done():
     """Steps one to three are meaningless once a config loads — hand those back to /settings.
 
@@ -1698,12 +1745,12 @@ def initial_setup_ai_form():
 
 @app.post(SETUP_PREFIX + "/ai")
 def initial_setup_ai():
-    """Write the Anthropic key, or skip. Deliberately NOT verified against the API.
+    """Write the Anthropic key, or skip. The key is checked first (`_anthropic_key_problem`).
 
-    A key is checked the first time something uses it, loudly enough (`require_priced_models`
-    runs before any billed work, and a bad key surfaces on the first scoring call). Spending a
-    request here to pre-check it would make the one clearly-optional step the slowest, and the
-    failure it would catch is already fail-soft by design.
+    It once wasn't, on the argument that AI is fail-soft so a bad key does no harm. True, and
+    it's exactly the problem: it does no harm *visibly*. Postings arrive unrated, the reason is
+    in a log, and a first-time user concludes the rating feature doesn't work. A free request
+    here turns that into a sentence on the page where the key was pasted.
     """
     if done := _setup_redirect_if_done():
         return done
@@ -1713,6 +1760,8 @@ def initial_setup_ai():
     if settings_write.MASK_CHAR in key:
         return _setup_error("setup_ai.html", 2,
                             "That looks like the masked display value, not a key.")
+    if problem := _anthropic_key_problem(key):
+        return _setup_error("setup_ai.html", 2, problem)
     if problem := _write_setup_keys({("ai", "api_key"): encode_toml_value(key)}):
         return _setup_error("setup_ai.html", 2, f"Could not save: {problem}")
     return redirect(url_for("initial_setup_search_form"))
@@ -3881,6 +3930,13 @@ def save_settings():
     if not plan:
         return jsonify(ok=True, changed=0, mtime=live_mtime,
                        message="Nothing to save — those values are already what the file says.")
+    # A NEW key only: deleting one (None) needs no check, and an untouched secret box never
+    # reaches the plan (UNCHANGED). Checked before the file is read, so a refusal writes nothing.
+    for (stanza, key), value in sorted(plan.items()):
+        if (stanza, key) in ANTHROPIC_KEY_PATHS and isinstance(value, str):
+            if problem := _anthropic_key_problem(value):
+                return jsonify(error="key rejected", message=problem,
+                               problems=[f"{stanza}.{key}: {problem}"]), 400
 
     try:
         original = path.read_text(encoding="utf-8")
