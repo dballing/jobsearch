@@ -137,3 +137,13 @@ def test_lens_colors_are_stable_distinct_and_cycle():
     assert colors["s0"] == colors[f"s{n}"]                         # wraps around (cycles)
     # And the real map is keyed by the configured searches (here just the single default lens).
     assert set(app._lens_colors()) == {s.id for s in app.current_config().searches}
+
+
+def test_an_idle_refresh_does_not_switch_the_lens_for_other_tabs(sample_app_db):
+    # The cookie decides which search a status change is written to, and every tab shares it. A
+    # forgotten tab reloading itself must leave it alone; opening a lens by hand still sets it.
+    client = app.app.test_client()
+    idle = client.get("/?search=default&refresh=idle")
+    assert idle.status_code == 200
+    assert "Set-Cookie" not in idle.headers
+    assert "search=default" in client.get("/?search=default").headers["Set-Cookie"]

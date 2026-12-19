@@ -1234,5 +1234,57 @@ function searchByTitle(title, btn) { searchAllByQuery(title); }
 
 // Company-cell icon: find all jobs at this employer (possible missed match).
 function searchByCompany(company, btn) { searchAllByQuery(company); }
+
+// ── Idle refresh ──
+// Left alone for ten minutes, the list reloads itself with the filters it already has, so
+// whatever was fetched or scored meanwhile is on screen when you come back.
+(() => {
+  const IDLE_MS = 10 * 60 * 1000;
+  const BAR_KEY = 'idleRefreshRunBar';
+  const bar = document.getElementById('run-bar');
+  const url = new URL(window.location.href);
+
+  if (url.searchParams.get('refresh') === 'idle') {
+    // The marker told the server nobody switched search; it must not outlive that one load,
+    // because other actions on this page copy the address.
+    url.searchParams.delete('refresh');
+    history.replaceState(history.state, '', url);
+    // How a run ended is said once, to the page that watched it. Put it back, or a fetch that
+    // failed while you were away would be wiped by the refresh before you read it.
+    try {
+      const said = sessionStorage.getItem(BAR_KEY);
+      if (said && bar && !bar.querySelector('.alert')) bar.innerHTML = said;
+    } catch {}
+  }
+  try { sessionStorage.removeItem(BAR_KEY); } catch {}
+
+  // Wall clock rather than a timer, so time spent asleep counts as idle.
+  let active = Date.now();
+  for (const type of ['pointermove', 'pointerdown', 'wheel', 'scroll', 'keydown', 'input']) {
+    window.addEventListener(type, () => { active = Date.now(); }, {capture: true, passive: true});
+  }
+
+  // Anything a reload would lose: an open dialog or preview (its notes may be half-written),
+  // or a search typed but not run. A CLOSED Add-job dialog doesn't count: it resets on opening.
+  const busy = () => document.querySelector('.modal.show, .offcanvas.show') !== null
+    || [...document.querySelectorAll('input[name="q"]')].some(el => el.value !== el.defaultValue);
+
+  // Checked on the status poll, which fires only when the server answered: with the app
+  // stopped, the list stays readable instead of becoming a connection error.
+  document.addEventListener('jobsearch:runs', () => {
+    if (Date.now() - active < IDLE_MS || busy()) return;
+    try {
+      const said = bar?.querySelector('.alert-dismissible');
+      if (said) sessionStorage.setItem(BAR_KEY, said.outerHTML);
+    } catch {}
+    const next = new URL(window.location.href);
+    // Most links here leave the search to a cookie all tabs share, so name this page's own.
+    next.searchParams.set('search', {{ current_search | tojson }});
+    next.searchParams.set('refresh', 'idle');
+    // Same entry then reload, not a navigation: keeps the scroll position and Back history.
+    history.replaceState(history.state, '', next);
+    window.location.reload();
+  });
+})();
 </script>
 {% endblock %}

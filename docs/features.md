@@ -72,6 +72,10 @@ Use the **⊞ columns** button in the filter bar to show or hide individual colu
 
 The **Per page** dropdown sets how many rows are shown per page — 25 (default), 50, 100, 200, or **All** (everything on one page; handy for Ctrl-F, slower on large result sets). When grouping by employer it counts employer sections per page. Changing it preserves your current filters and sort.
 
+### Idle refresh
+
+Leave the jobs list alone for 10 minutes and it reloads itself, keeping your search, filters, sort and page, so newly fetched jobs and scores appear without you asking. It waits while a dialog or job preview is open, or while there's text you've typed but not submitted. Expanded groups go back to their default state.
+
 ### Status reference
 
 | Status | Meaning |

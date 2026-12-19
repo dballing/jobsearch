@@ -3034,7 +3034,12 @@ def index():
     # viewed lens — including ALL_SEARCHES for the combined view. Concrete-lens writes still read it
     # back via _current_search_id; ALL_SEARCHES there safely falls to the default lens, and combined-
     # view per-row edits never rely on that (they pass an explicit valid search id).
-    resp.set_cookie("search", view_id, samesite="Lax")
+    #
+    # Not for the page's own idle refresh (jobs.html): nobody switched lens. A forgotten tab
+    # reloading itself would otherwise re-point the cookie under a tab on another lens, and that
+    # tab's next status change would be written to the wrong search.
+    if request.args.get("refresh") != "idle":
+        resp.set_cookie("search", view_id, samesite="Lax")
     return resp
 
 
