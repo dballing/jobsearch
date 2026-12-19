@@ -125,3 +125,25 @@ def try_acquire_run_lock(db_path: str):
         fh.close()
         return None
     return fh
+
+
+def release_write_lock(conn) -> None:
+    """Commit whatever this connection has pending, so no write lock is held across a slow call.
+
+    Call this immediately before any network round-trip (an AI call, an Apify fetch) made while
+    a writer might have something uncommitted. SQLite has ONE write lock per database, and
+    Python's sqlite3 opens a transaction implicitly at the first INSERT/UPDATE/DELETE and keeps
+    it, and the lock with it, until commit. So a single ledger row written before a scoring call
+    held the lock for the call's full duration: a reasoning call regularly outlasts the web
+    app's 5s `busy_timeout`, and changing a job's status mid-run answered 503 "Database busy".
+    The writers already committed per item; this closes the gap inside an item.
+
+    `in_transaction` is true only while a write is pending (sqlite3 never BEGINs for a SELECT),
+    so this is a no-op when there is nothing to release. Committing early is safe at each call
+    site because what precedes the call stands on its own: a billed call's ledger row is MORE
+    correct committed before the next call than after it, and ingest's per-item work is already
+    idempotent on a re-run (see the per-item commit in `ingest.ingest`). It is a real commit,
+    not a rollback, so the disk-full rule is unaffected: an error still raises here.
+    """
+    if conn.in_transaction:
+        conn.commit()

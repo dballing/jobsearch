@@ -58,7 +58,7 @@ from config import set_keys as config_set_keys
 # One tuple, not a second copy: the settings page must quote the same "N jobs will be
 # re-scored" figure a default `./rescore_viability.sh` run would actually act on.
 from rescore_viability import DEFAULT_RUN_EXCLUDED_STATUSES
-from runlock import try_acquire_run_lock
+from runlock import release_write_lock, try_acquire_run_lock
 import resume_store
 import requests
 import ingest
@@ -1016,6 +1016,12 @@ def register_sql_helpers(conn: sqlite3.Connection) -> sqlite3.Connection:
     return conn
 
 
+# How long a request waits for SQLite's write lock before answering 503 "Database busy". A
+# module constant, not a literal in get_db, so a test can hold the lock without waiting 5s for
+# the refusal. The page's postRetryingBusy() retries a 503 from a commit-once route on top of it.
+BUSY_TIMEOUT_MS = 5000
+
+
 def get_db() -> sqlite3.Connection:
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
@@ -1024,7 +1030,7 @@ def get_db() -> sqlite3.Connection:
         # retries briefly on write-lock contention. Migrations run once at startup
         # (_init_db), so opening a connection here never takes a write lock.
         g.db.execute("PRAGMA journal_mode=WAL")
-        g.db.execute("PRAGMA busy_timeout=5000")
+        g.db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         register_sql_helpers(g.db)
     return g.db
 
@@ -6031,6 +6037,10 @@ def _score_one_job(db: sqlite3.Connection, job_id: str) -> tuple[bool, str]:
             gnote = geo_note(fit, match)
             spend.record_usage(db, feature="location", model=geo_model, usage=gusage,
                                   search_id=sid, job_id=job_id)
+        # The location ledger row above holds the write lock until commit; release it before
+        # the scoring call, or a running ingest/rescore (and this app's other writes) wait
+        # behind a request for the call's whole duration. See runlock.release_write_lock.
+        release_write_lock(db)
         rating, reason, factors, usage = score_job(client, prompt, dict(row), model=model,
                                                    geo_note=gnote, effort=effort,
                                                    job_boards=app_cfg.aggregator_names)

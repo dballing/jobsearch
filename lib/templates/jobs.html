@@ -731,7 +731,7 @@ async function updateGroupStatus(sel) {
     // Any member resolves the whole canonical group server-side (including any
     // members filtered out of the current view), so the status, applied_at, and
     // history land on every posting in the group.
-    const resp = await fetch('/job/' + encodeURIComponent(jobIds[0]) + '/status',
+    const resp = await postRetryingBusy('/job/' + encodeURIComponent(jobIds[0]) + '/status',
       {method: 'POST', body: new URLSearchParams({status})});
     if (!resp.ok) throw new Error();
     sel.dataset.prev = status;
@@ -757,7 +757,7 @@ async function updateStatus(jobId, sel) {
     // status change targets the right (job, search) tuple; otherwise the server uses the cookie lens.
     const body = new URLSearchParams({status: sel.value});
     if (sel.dataset.search) body.set('search', sel.dataset.search);
-    const resp = await fetch('/job/' + encodeURIComponent(jobId) + '/status', {
+    const resp = await postRetryingBusy('/job/' + encodeURIComponent(jobId) + '/status', {
       method: 'POST',
       body,
     });
@@ -806,7 +806,7 @@ async function bulkSkipLow() {
   const body = new URLSearchParams({status: 'skipped'});
   ids.forEach(id => body.append('job_ids', id));
   try {
-    const resp = await fetch('/jobs/status', {method: 'POST', body});
+    const resp = await postRetryingBusy('/jobs/status', {method: 'POST', body});
     if (!resp.ok) throw new Error();
     window.location.reload();
   } catch {

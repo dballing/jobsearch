@@ -41,7 +41,7 @@ from spend import (SCHEMA as SPEND_SCHEMA, ensure_spend_ledger, record_apify_run
                    record_usage, search_spend)
 from resume_store import SCHEMA as RESUMES_SCHEMA
 from reformat import content_preserved, description_hash, reformat_description
-from runlock import acquire_run_lock
+from runlock import acquire_run_lock, release_write_lock
 
 APIFY_BASE = "https://api.apify.com/v2"
 
@@ -1601,6 +1601,10 @@ class DescriptionFormatter:
             self._cache[desc_hash] = hit[0]
             self.reused += 1
             return hit[0]
+        # The caller may have written this item's group links already (the orphan-root merge in
+        # `ingest`'s join path), and the reformat call can take seconds: release the write lock
+        # first, or the web app's status changes time out behind it. See release_write_lock.
+        release_write_lock(conn)
         md, usage = reformat_description(self.client, description, self.model, self.effort)
         if usage is not None:
             self.tok_input  += getattr(usage, "input_tokens",                0) or 0

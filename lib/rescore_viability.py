@@ -73,7 +73,7 @@ from ai_config import (UnpricedModelError, base_model_id, describe_model_change,
 from spend import ensure_spend_ledger, record_usage
 from ingest import (adopt_legacy, append_history, backfill_description_truncated,
                     ensure_job_search_state)
-from runlock import acquire_run_lock
+from runlock import acquire_run_lock, release_write_lock
 from viability import (
     REJECT_DENYABLE_STATUSES, _job_locations, _work_arrangement, assess_location_fit,
     build_reject_domain_set, build_reject_set, clamp_viability_for_geo, description_is_truncated,
@@ -989,6 +989,7 @@ def main() -> None:
             if geo_key in geo_cache:
                 fit, match = geo_cache[geo_key]
             else:
+                release_write_lock(conn)   # nothing pending today; cheap insurance before a network call
                 fit, match, gusage = assess_location_fit(
                     client, location_prompt, job, model=geo_model,
                     include_description=geo_uses_description, effort=geo_effort)
@@ -1004,6 +1005,10 @@ def main() -> None:
                     geo_read   += getattr(gusage, "cache_read_input_tokens",     0) or 0
             gnote = geo_note(fit, match)
 
+        # The location sub-call's ledger row above opened a write transaction; without this it
+        # stayed open (holding the database's ONE write lock) through the whole scoring call,
+        # which is how a status change in the web app answered "Database busy" mid-run.
+        release_write_lock(conn)
         rating, reason, factors, usage = score_job(client, viability_prompt, job, model=model,
                                                     geo_note=gnote, effort=effort,
                                                     job_boards=app_cfg.aggregator_names)
