@@ -118,4 +118,5 @@ def test_an_older_runs_table_gains_the_chain_column(tmp_path):
     c.commit()
     row = c.execute("SELECT * FROM scheduler_runs").fetchone()
     assert row["chain"] == 0                       # an old row: no chain recorded, none run
+    assert row["pid_created"] is None              # unknown start time: liveness by pid alone
     c.close()

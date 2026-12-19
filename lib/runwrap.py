@@ -35,7 +35,11 @@ def main(argv: "list[str]") -> int:
         print("runwrap: no command given", file=sys.stderr)
         return 2
     # Same stdout/stderr as us (the run's log), same environment, same working directory.
-    code = subprocess.call(argv)
+    # On Windows we were started DETACHED (no console), and a console program started from a
+    # process without one gets a brand-new visible console window — a black box flashing up
+    # on every scheduled fetch. CREATE_NO_WINDOW stops that; its output still goes to the log.
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    code = subprocess.call(argv, **kw)
     path = os.environ.get("JOBSEARCH_EXIT_FILE")
     if path:
         try:

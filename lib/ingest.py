@@ -202,7 +202,10 @@ CREATE TABLE IF NOT EXISTS scheduler_runs (
     -- 1 = start the default rescore if this ingest exits 0. On the ROW, not only in the
     -- launching process's memory, because a reloader restart mid-fetch hands the run to a new
     -- process that has to know (it didn't, and the rescore silently never ran). Stop clears it.
-    chain       INTEGER NOT NULL DEFAULT 0
+    chain       INTEGER NOT NULL DEFAULT 0,
+    -- When the process `pid` names started (osdeps.process_created). A pid alone can be
+    -- reused by an unrelated process once ours ends; the pair can't.
+    pid_created REAL
 );
 CREATE INDEX IF NOT EXISTS idx_scheduler_runs_started ON scheduler_runs(started_at);
 -- One row: whether scheduled runs are paused. In the database, not in memory, because the

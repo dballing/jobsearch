@@ -194,7 +194,7 @@ rescore:
 | `lib/pricing_check.py` | Fetches Anthropic's public pricing page (24h disk cache) and diffs it against the shipped table (fatal) and any local overrides (advisory); drives the network-tolerant drift test. |
 | `lib/fx_rates.py` | Fetches USD-based FX rates from a free public endpoint (24h disk cache, fail-soft) for the display-only USD-equivalent salary hover on non-USD figures. Pure parse/convert helpers unit-tested hermetically; `app.get_fx_rates()` memoizes it per process and the test suite stubs that to stay offline. |
 | `lib/runlock.py` | `acquire_run_lock()` — single shared writer lock serializing ingest vs. rescore. Also `release_write_lock(conn)`, called before every network call (see "Never hold SQLite's write lock"). |
-| `lib/osdeps.py` | The few things that genuinely differ by OS, in one place: `replace`/`move` that wait out a Windows sharing violation, `batch_stdio` (line-buffered UTF-8 output for the batch scripts). Grows the file lock, process liveness and tree-stop as Windows support lands. See "Portability". |
+| `lib/osdeps.py` | The few things that genuinely differ by OS, in one place: `replace`/`move` that wait out a Windows sharing violation, `batch_stdio` (line-buffered UTF-8 output for the batch scripts), `try_lock` (flock / msvcrt, the latter at a far byte offset because Windows locks are mandatory and would hide the leader pid), `pid_alive` + `process_created` (psutil, never `os.kill(pid, 0)`, which TERMINATES on Windows; the start time stored as `scheduler_runs.pid_created` catches a recycled pid), `stop_tree`, `detached_spawn_kwargs`. See "Portability". |
 | `lib/runwrap.py` | The scheduler's run wrapper: runs one command, writes its exit code to `$JOBSEARCH_EXIT_FILE`, exits with it. Dependency-free on purpose. |
 | `lib/cronexpr.py` | `next_fire(expr, tz, after)` for an Apify schedule's five-field cron, in the schedule's own timezone. Pure. Refuses what it doesn't understand (names, `L`, `W`, `#`) with `CronError` rather than guessing; the scheduler then falls back to its interval. Written here rather than pulling in `croniter` because it's small and testable to the DST edge. |
 | `lib/scheduler.py` | The in-app scheduler. The pure half (`watched_schedules`, `next_due`) decides when to fetch from the Apify schedule details; `Runner` launches/watches/aborts the ingest and rescore child processes and records each in `scheduler_runs`; `Scheduler` is the 30-second tick thread, one per database by flock. Also `rescore_argv` (the Runs page's options form → whitelisted CLI flags) and the log rotation/slicing. |
@@ -435,6 +435,9 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   * **Renames and moves go through `osdeps.replace` / `osdeps.move`**, which retry a
     `PermissionError` for ~1.5s on Windows only (another process — the app's own reload, an
     antivirus scanner, Dropbox — briefly holding the file) and re-raise at once elsewhere.
+  * **Process liveness, locks, Stop and detaching go through `osdeps`** — no `fcntl`, `os.kill`,
+    `killpg` or `start_new_session` anywhere else. A pid is compared with its recorded START
+    time (`pid_created`), so a recycled pid reads as dead rather than as our run.
   * **The lock key is `normcase(realpath(db))`** — identity off Windows, so upgrading renames
     no running install's lock file.
   * **Search ids can't be Windows device names** (`con`, `nul`, `com1`…), on any OS.

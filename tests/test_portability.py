@@ -195,3 +195,136 @@ def test_a_windows_device_name_is_refused_as_a_search_id(sid):
 def test_names_that_merely_resemble_one_are_fine(sid):
     import config
     assert config.validate_new_search_id(sid, set()) is None
+
+
+# ── osdeps: locks and processes. psutil is the same library on every OS, so most of this runs
+# for real on macOS; the msvcrt lock and the Windows spawn flags are proven by the CI job. ──
+import subprocess
+import sys
+import time
+import textwrap
+
+_HOLD = textwrap.dedent("""
+    import sys, time
+    sys.path.insert(0, {lib!r})
+    import osdeps
+    fh = open({path!r}, "a+", encoding="utf-8")
+    print("got" if osdeps.try_lock(fh) else "busy", flush=True)
+    time.sleep(30)
+""")
+
+
+def _holder(path):
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+    return subprocess.Popen([sys.executable, "-c", _HOLD.format(lib=lib, path=str(path))],
+                            stdout=subprocess.PIPE, text=True)
+
+
+def test_a_lock_held_by_another_process_is_refused_then_freed_when_it_dies(tmp_path):
+    """The property the run lock and the leader lock rest on: exclusive across PROCESSES, and
+    released by the holder's death — no stale lock file to clean up after a crash."""
+    path = tmp_path / "x.lock"
+    p = _holder(path)
+    try:
+        assert p.stdout.readline().strip() == "got"
+        with open(path, "a+", encoding="utf-8") as fh:
+            assert osdeps.try_lock(fh) is False
+    finally:
+        p.kill()
+        p.wait()
+    with open(path, "a+", encoding="utf-8") as fh:
+        assert osdeps.try_lock(fh) is True
+
+
+def test_the_locked_file_stays_readable_by_others(tmp_path):
+    """Windows locks are mandatory: locking byte 0 would hide the leader pid written there."""
+    path = tmp_path / "leader.lock"
+    with open(path, "a+", encoding="utf-8") as fh:
+        assert osdeps.try_lock(fh)
+        fh.seek(0); fh.truncate(); fh.write("4242"); fh.flush()
+        assert open(path, encoding="utf-8").read() == "4242"
+
+
+def test_a_living_process_is_alive_and_a_reaped_one_is_not():
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert osdeps.pid_alive(p.pid)
+        assert osdeps.pid_alive(p.pid, osdeps.process_created(p.pid))
+    finally:
+        p.kill()
+        p.wait()
+    assert not osdeps.pid_alive(p.pid)
+    assert not osdeps.pid_alive(None)
+
+
+def test_a_recycled_pid_is_not_mistaken_for_the_run(monkeypatch):
+    """Same number, different start time: a different process. Windows reuses pids readily."""
+    me = os.getpid()
+    born = osdeps.process_created(me)
+    assert osdeps.pid_alive(me, born)
+    assert not osdeps.pid_alive(me, born - 3600)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="zombies are a POSIX state")
+def test_an_unreaped_exited_child_counts_as_dead():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    deadline = time.time() + 10
+    while osdeps.pid_alive(p.pid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not osdeps.pid_alive(p.pid)             # not yet wait()ed: still a zombie
+    p.wait()
+
+
+def test_stopping_a_tree_takes_its_children_too():
+    """Stop must end the SCRIPT, not just the wrapper above it — or the fetch carries on."""
+    code = ("import subprocess, sys, time;"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']);"
+            "print(c.pid, flush=True); time.sleep(30)")
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                         **osdeps.detached_spawn_kwargs())
+    child = int(p.stdout.readline())
+    osdeps._terminate_tree(p.pid)
+    p.wait(timeout=10)
+    deadline = time.time() + 10
+    while osdeps.pid_alive(child) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not osdeps.pid_alive(child)
+    with pytest.raises(ProcessLookupError):
+        osdeps._terminate_tree(p.pid)
+
+
+def test_stop_tree_reports_a_run_that_has_already_gone():
+    p = subprocess.Popen([sys.executable, "-c", "pass"], **osdeps.detached_spawn_kwargs())
+    p.wait()
+    with pytest.raises(ProcessLookupError):
+        osdeps.stop_tree(p.pid)
+
+
+def test_a_detached_run_outlives_the_process_that_launched_it(tmp_path):
+    """The reloader replaces the app on every save; a fetch it launched must keep going."""
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+    launcher = (f"import subprocess, sys; sys.path.insert(0, {lib!r}); import osdeps;"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
+                " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,"
+                " **osdeps.detached_spawn_kwargs()); print(c.pid, flush=True)")
+    # (the grandchild's stdio goes nowhere: inheriting our pipe would keep `run` waiting on it)
+    out = subprocess.run([sys.executable, "-c", launcher], capture_output=True, text=True,
+                         timeout=30)
+    grandchild = int(out.stdout)
+    try:
+        time.sleep(0.3)
+        assert osdeps.pid_alive(grandchild)
+    finally:
+        try:
+            osdeps._terminate_tree(grandchild)
+        except ProcessLookupError:
+            pass
+
+
+def test_the_detach_arguments_match_the_platform():
+    kw = osdeps.detached_spawn_kwargs()
+    if os.name == "nt":
+        assert kw["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+        assert kw["creationflags"] & subprocess.DETACHED_PROCESS
+    else:
+        assert kw == {"start_new_session": True}

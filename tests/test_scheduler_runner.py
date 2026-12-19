@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import ingest
+import osdeps
 import runlock
 import scheduler
 from scheduler import Runner, Scheduler, Watched, Watchlist
@@ -269,7 +270,7 @@ def test_abort_refuses_when_nobody_holds_the_writer_lock(env):
     try:
         assert "isn't holding the database" in r.abort(res.run_id)
     finally:
-        os.killpg(r.current["pid"], 9)
+        osdeps.stop_tree(r.current["pid"])
         wait_idle(r)
 
 
@@ -574,7 +575,7 @@ def adopt_then_end(env, monkeypatch, *, chain, code):
     with open(scheduler.exit_path_for(env.db, rid), "w") as fh:
         fh.write(str(code))
     monkeypatch.setattr(scheduler, "_writer_lock_held", lambda db: False)   # the fetch let go
-    monkeypatch.setattr(scheduler, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(scheduler, "_pid_alive", lambda pid, created=None: False)
     watch(r, rid, os.getpid())
     wait_idle(r)
     return sp

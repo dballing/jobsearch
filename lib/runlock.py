@@ -27,10 +27,11 @@ Usage — keep the returned handle alive for the whole process:
     _lock = acquire_run_lock(db_path, label="ingest")   # exits(0) if another run holds it
 """
 
-import fcntl
 import hashlib
 import os
 import sys
+
+import osdeps
 
 
 # Deliberately a fixed, user-scoped path rather than the system temp dir. This used to
@@ -124,10 +125,9 @@ def try_acquire_run_lock(db_path: str):
     # here rather than in lock_path_for, which callers use to *ask* about the path.
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     fh = open(lock_path, "w", encoding="utf-8")
-    try:
-        # LOCK_NB → fail immediately instead of blocking if another run holds it.
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    # Non-blocking: fail immediately instead of waiting if another run holds it. flock on
+    # POSIX, msvcrt on Windows — see osdeps.try_lock.
+    if not osdeps.try_lock(fh):
         fh.close()
         return None
     return fh

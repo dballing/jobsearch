@@ -858,6 +858,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if run_cols and "chain" not in run_cols:
         # A fetch's "then score" intent, moved out of process memory (see ingest.SCHEMA).
         conn.execute("ALTER TABLE scheduler_runs ADD COLUMN chain INTEGER NOT NULL DEFAULT 0")
+    if run_cols and "pid_created" not in run_cols:
+        # The pid's start time, so a reused pid isn't taken for the run (see ingest.SCHEMA).
+        conn.execute("ALTER TABLE scheduler_runs ADD COLUMN pid_created REAL")
     cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
     if "regions" in cols and "labels" not in cols:
         conn.execute("ALTER TABLE jobs RENAME COLUMN regions TO labels")

@@ -157,7 +157,8 @@ def next_due(watch: "Watchlist | None", cursor: datetime, *, settle: timedelta,
 # * ONE launch path. Scheduled, startup and manual runs all go through `Runner.launch`, under
 #   one mutex, into one current-run SLOT. The buttons never start a process themselves —
 #   otherwise a manual fetch and a scheduled one are two schedulers again.
-# * The children outlive us. `start_new_session=True` puts each in its own process group, so
+# * The children outlive us. `osdeps.detached_spawn_kwargs()` puts each in its own session
+#   (POSIX) or detached process group (Windows), so
 #   a debug-reloader restart (every code save) or a Ctrl-C of the app lets a fetch finish
 #   instead of killing it mid-item. A later instance ADOPTS a run it finds still going.
 # * Never signal a process we can't prove is ours. Abort checks the row is the live one, the
@@ -165,7 +166,6 @@ def next_due(watch: "Watchlist | None", cursor: datetime, *, settle: timedelta,
 
 import json
 import os
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -234,16 +234,9 @@ def set_paused(conn, paused: bool, *, now: "datetime | None" = None) -> None:
     conn.commit()
 
 
-def _pid_alive(pid: "int | None") -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+def _pid_alive(pid: "int | None", created: "float | None" = None) -> bool:
+    """See osdeps.pid_alive — and never `os.kill(pid, 0)`, which on Windows kills it."""
+    return osdeps.pid_alive(pid, created)
 
 
 def _writer_lock_held(db_path: str) -> bool:
@@ -259,7 +252,7 @@ def _writer_lock_held(db_path: str) -> bool:
 #
 # Only a process's PARENT can collect its exit status, and the parent here is whichever app
 # process launched it — which the debug reloader replaces on every code save, and which you
-# replace by restarting. A run deliberately outlives that (start_new_session), so the process
+# replace by restarting. A run deliberately outlives that (`osdeps.detached_spawn_kwargs`), so the process
 # that later sees it end is usually NOT its parent, and could only record "unknown" — which the
 # butter bar then reported as "didn't finish" for a fetch that finished fine. The file is the
 # exit status, written by the run itself, readable by anyone. A run that is killed (Stop)
@@ -377,10 +370,11 @@ class Runner:
             rows = conn.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NULL "
                                 "ORDER BY id").fetchall()
             for r in rows:
-                if (self.current is None and _pid_alive(r["pid"])
+                if (self.current is None and _pid_alive(r["pid"], r["pid_created"])
                         and _writer_lock_held(self.db_path)):
                     # The chain intent comes from the ROW: this process didn't launch it.
                     self.current = {"id": r["id"], "kind": r["kind"], "pid": r["pid"],
+                                    "created": r["pid_created"],
                                     "chain": bool(r["chain"]), "trigger": r["trigger"]}
                     # A fetch still going covers every due time up to its start, exactly as
                     # one we launched would. Without this, the new instance's first tick saw
@@ -469,7 +463,7 @@ class Runner:
                                         # raises UnicodeEncodeError and kills the fetch.
                                         "PYTHONUTF8": "1",
                                         "JOBSEARCH_EXIT_FILE": exit_file},
-                                   start_new_session=True)
+                                   **osdeps.detached_spawn_kwargs())
             except Exception:
                 conn = _connect(self.db_path)
                 try:
@@ -479,14 +473,19 @@ class Runner:
                 raise
             finally:
                 fh.close()           # the child has its own copy of the descriptor
+            # The pid AND when that process started: a pid alone can be handed to some other
+            # process once ours ends (Windows reuses them readily), and every later "is the run
+            # still going?" — an adopting restart's, Stop's — must not be fooled by that.
+            created = osdeps.process_created(proc.pid)
             conn = _connect(self.db_path)
             try:
-                conn.execute("UPDATE scheduler_runs SET pid = ? WHERE id = ?", (proc.pid, run_id))
+                conn.execute("UPDATE scheduler_runs SET pid = ?, pid_created = ? WHERE id = ?",
+                             (proc.pid, created, run_id))
                 conn.commit()
             finally:
                 conn.close()
-            self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "chain": chain,
-                            "trigger": trigger}
+            self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "created": created,
+                            "chain": chain, "trigger": trigger}
             if kind == "ingest" and self._on_ingest_launch:
                 self._on_ingest_launch(started)
             threading.Thread(target=self._wait, args=(run_id, proc, trigger, chain),
@@ -505,7 +504,14 @@ class Runner:
     def _watch_orphan(self, run_id: int, pid: int) -> None:
         """A run some earlier process of ours launched (the reloader restarted us mid-run).
         We can't wait() on it, so poll, then read the code it wrote for itself."""
-        while _pid_alive(pid):
+        conn = _connect(self.db_path)
+        try:
+            row = conn.execute("SELECT pid_created FROM scheduler_runs WHERE id = ?",
+                               (run_id,)).fetchone()
+        finally:
+            conn.close()
+        created = row["pid_created"] if row else None
+        while _pid_alive(pid, created):
             _time.sleep(5)
         self._ended(run_id, read_exit(self.db_path, run_id))
 
@@ -560,7 +566,7 @@ class Runner:
             cur = self.current
             if cur is None or cur["id"] != run_id:
                 return "That run isn't the one going now."
-            if not _pid_alive(cur["pid"]):
+            if not _pid_alive(cur["pid"], cur.get("created")):
                 return "That run's process has already ended."
             if not _writer_lock_held(self.db_path):
                 return ("That run's process isn't holding the database, so it may not be ours "
@@ -577,7 +583,7 @@ class Runner:
             finally:
                 conn.close()
             try:
-                os.killpg(cur["pid"], signal.SIGTERM)
+                osdeps.stop_tree(cur["pid"])
             except ProcessLookupError:
                 return "That run's process has already ended."
         return None
@@ -626,13 +632,10 @@ class Scheduler:
     def take_leadership(self) -> bool:
         """One scheduler per database. A second app instance on the same file (two ports)
         must not schedule too, and must not offer buttons whose slot it doesn't own."""
-        import fcntl
         path = leader_lock_path(self.db_path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fh = open(path, "a+", encoding="utf-8")
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not osdeps.try_lock(fh):
             fh.close()
             return False
         fh.seek(0)
