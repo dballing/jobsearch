@@ -77,6 +77,11 @@ class Spawner:
         return p
 
 
+def cmd(argv):
+    """The real command inside the exit-code wrapper (`sh -c … jobsearch-run <command>`)."""
+    return argv[argv.index(scheduler.WRAPPER_MARK) + 1:]
+
+
 def wait_idle(runner, timeout=5):
     end = time.time() + timeout
     while runner.busy() and time.time() < end:
@@ -104,7 +109,7 @@ def test_launch_runs_the_script_against_the_apps_own_config(env):
     res = r.launch("ingest", "manual")
     wait_idle(r)
     argv, kw = sp.calls[0]
-    assert argv[1:] == [scheduler.SCRIPTS["ingest"], "--config", os.path.abspath(env.cfg)]
+    assert cmd(argv)[1:] == [scheduler.SCRIPTS["ingest"], "--config", os.path.abspath(env.cfg)]
     assert kw["cwd"] == scheduler.REPO_ROOT
     assert kw["start_new_session"] is True                  # survives a reloader restart
     assert kw["env"]["PYTHONUNBUFFERED"] == "1"
@@ -212,7 +217,7 @@ def test_nothing_can_slip_in_between_a_fetch_and_its_scoring(env):
     r = runner(env, sp)
 
     def during(argv):
-        if argv[1] == scheduler.SCRIPTS["rescore"]:
+        if cmd(argv)[1] == scheduler.SCRIPTS["rescore"]:
             t = threading.Thread(target=lambda: results.append(r.launch("ingest", "manual")))
             t.start()
             sp.racer = t
@@ -460,3 +465,91 @@ def test_an_aborted_fetch_that_exits_cleanly_still_does_not_chain_scoring(env):
     assert [x["kind"] for x in rows(env.db)] == ["ingest"]
     assert rows(env.db)[0]["exit_code"] == 0
     assert rows(env.db)[0]["outcome"] == "aborted"
+
+
+# ── runs that outlive the process that started them (every reloader restart) ─────────────
+def wrapped_spawn(command):
+    """Run the Runner's real wrapper around `command` instead of the real script."""
+    def spawn(argv, **kw):
+        i = argv.index(scheduler.WRAPPER_MARK)
+        return subprocess.Popen(argv[:i + 1] + command, stdout=kw["stdout"],
+                                stderr=kw["stderr"], env=kw["env"], start_new_session=True)
+    return spawn
+
+
+def test_a_run_records_its_own_exit_code(env):
+    r = runner(env, wrapped_spawn(["sh", "-c", "exit 3"]))
+    res = r.launch("ingest", "manual")
+    wait_idle(r)
+    assert rows(env.db)[0]["exit_code"] == 3 and rows(env.db)[0]["outcome"] == "failed"
+    # The parent collected it, so the file is tidied away.
+    assert not os.path.exists(scheduler.exit_path_for(env.db, res.run_id))
+
+
+def open_row(env, pid, kind="ingest", started="2026-12-19T10:00:00Z"):
+    """A run the database still thinks is going — what a restarted app finds."""
+    c = sqlite3.connect(env.db)
+    cur = c.execute("INSERT INTO scheduler_runs (kind, trigger, pid, started_at) "
+                    "VALUES (?, 'scheduled', ?, ?)", (kind, pid, started))
+    c.commit()
+    c.close()
+    os.makedirs(os.path.dirname(scheduler.exit_path_for(env.db, 0)), exist_ok=True)
+    return cur.lastrowid
+
+
+def test_the_wrapper_writes_the_commands_exit_code(env, monkeypatch):
+    """The file is written by the run itself, which is the whole point: it outlives the app."""
+    path = scheduler.exit_path_for(env.db, 7)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    subprocess.run(["/bin/sh", "-c", scheduler._WRAPPER, scheduler.WRAPPER_MARK,
+                    "sh", "-c", "exit 5"], env={**os.environ, "JOBSEARCH_EXIT_FILE": path})
+    assert scheduler.read_exit(env.db, 7) == 5
+    assert not os.path.exists(path)                      # consumed
+    assert scheduler.read_exit(env.db, 7) is None
+
+
+def test_a_run_that_ended_unseen_reports_its_real_outcome(env):
+    """The reloader restarted the app mid-fetch; the fetch finished before the new process
+    looked. Its own exit-code file is the truth — not 'unknown', which the bar reports as a
+    failure for a fetch that finished fine."""
+    rid = open_row(env, 999999)
+    with open(scheduler.exit_path_for(env.db, rid), "w") as fh:
+        fh.write("0")
+    runner(env, Spawner()).adopt_orphans()
+    assert rows(env.db)[0]["outcome"] == "ok" and rows(env.db)[0]["exit_code"] == 0
+
+
+def test_an_adopted_run_that_ends_later_reports_its_real_outcome(env):
+    """The other half: still running at the restart, ends while the new process watches."""
+    rid = open_row(env, 999999)
+    with open(scheduler.exit_path_for(env.db, rid), "w") as fh:
+        fh.write("2")
+    r = runner(env, Spawner())
+    r._watch_orphan(rid, 999999)                         # pid already gone: returns at once
+    assert rows(env.db)[0]["outcome"] == "failed" and rows(env.db)[0]["exit_code"] == 2
+
+
+def test_without_an_exit_file_it_is_honestly_unknown(env):
+    open_row(env, 999999)
+    runner(env, Spawner()).adopt_orphans()
+    assert rows(env.db)[0]["outcome"] == "unknown"
+
+
+def test_an_adopted_fetch_covers_the_schedule_so_it_is_not_fetched_twice(env, monkeypatch):
+    """Restart mid-fetch: the new process must count the running fetch as covering the due
+    times up to its start, or it fetches again the moment that one ends (it did: 10s later)."""
+    set_last_sync(env, "2026-12-19T09:00:00+00:00")          # last FINISHED fetch
+    c = sqlite3.connect(env.db)
+    c.execute("INSERT INTO scheduler_runs (kind, trigger, pid, started_at) "
+              "VALUES ('ingest', 'scheduled', ?, '2026-12-19T09:20:00Z')", (os.getpid(),))
+    c.commit()
+    c.close()
+    monkeypatch.setattr(scheduler, "_writer_lock_held", lambda db: True)
+    monkeypatch.setattr(scheduler.Runner, "_watch_orphan", lambda self, rid, pid: None)
+    s = make(env, Clock(at(9, 22)))
+    s.runner.adopt_orphans()
+    assert s.runner.busy()
+    s.tick()
+    assert s.cursor == at(9, 20)                              # not 09:00
+    s.runner.current = None                                   # the adopted fetch ends
+    assert s.tick() is None                                   # 09:16 was covered by it

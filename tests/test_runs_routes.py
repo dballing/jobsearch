@@ -193,7 +193,8 @@ def test_run_full_ingestion_now_is_the_chain_through_the_one_slot(client, sched)
     while len(sched.spawner.calls) < 2 and time.time() < end:
         time.sleep(0.01)
     wait_idle(sched)
-    assert [c[1] for c in sched.spawner.calls] == [scheduler.SCRIPTS["ingest"],
+    assert [c[c.index(scheduler.WRAPPER_MARK) + 2] for c in sched.spawner.calls] == [
+        scheduler.SCRIPTS["ingest"],
                                                    scheduler.SCRIPTS["rescore"]]
 
 

@@ -23,6 +23,8 @@ __pycache__/
 .venv/
 *~
 *.log
+# The scheduler rotates its logs to <name>.log.1 (scheduler.open_log).
+*.log.[0-9]*
 .claude/
 .vscode/
 # Emacs autosave (#file#) and lock (.#file) temp copies — stops an editor scratch copy of

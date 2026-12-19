@@ -254,6 +254,47 @@ def _writer_lock_held(db_path: str) -> bool:
     return False
 
 
+# Each run's command is wrapped so it writes its own exit code to a file before exiting.
+#
+# Only a process's PARENT can collect its exit status, and the parent here is whichever app
+# process launched it — which the debug reloader replaces on every code save, and which you
+# replace by restarting. A run deliberately outlives that (start_new_session), so the process
+# that later sees it end is usually NOT its parent, and could only record "unknown" — which the
+# butter bar then reported as "didn't finish" for a fetch that finished fine. The file is the
+# exit status, written by the run itself, readable by anyone. A run that is killed (Stop)
+# never writes it: the shell dies with its child, which correctly leaves "aborted"/"unknown".
+_WRAPPER = '"$@"; rc=$?; printf %s "$rc" > "$JOBSEARCH_EXIT_FILE"; exit $rc'
+WRAPPER_MARK = "jobsearch-run"      # $0 of the wrapper shell; the command follows it
+
+
+def exit_path_for(db_path: str, run_id: int) -> str:
+    """Beside the locks (HOME-anchored, for the lock's reason), keyed to the database too, so
+    two installs' run #7 can't read each other's code."""
+    base = os.path.basename(runlock.lock_path_for(db_path))[:-len(".lock")]
+    return os.path.join(runlock.lock_dir(), f"{base}.run-{run_id}.exit")
+
+
+def read_exit(db_path: str, run_id: int) -> "int | None":
+    """The code a run recorded for itself, consumed (the file is removed), or None."""
+    path = exit_path_for(db_path, run_id)
+    try:
+        with open(path) as fh:
+            code = int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return code
+
+
+def _outcome(code: "int | None") -> str:
+    if code is None:
+        return "unknown"
+    return "ok" if code == 0 else ("aborted" if code < 0 else "failed")
+
+
 def open_log(path: str, max_bytes: int):
     """Open `path` for appending, rotating it to `<path>.1` first if it has grown past
     `max_bytes`. Returns (file, inode, start offset)."""
@@ -326,7 +367,8 @@ class Runner:
     def adopt_orphans(self) -> None:
         """Rows a previous instance left without an end. A run whose pid is alive while the
         writer lock is held is still going: watch it and report it like our own. Otherwise it
-        ended while nobody was looking — record that, honestly, as 'unknown'."""
+        ended while nobody was looking — record the exit code it wrote for itself (the wrapper's
+        file), or, honestly, 'unknown' if there is none."""
         conn = _connect(self.db_path)
         try:
             rows = conn.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NULL "
@@ -336,10 +378,18 @@ class Runner:
                         and _writer_lock_held(self.db_path)):
                     self.current = {"id": r["id"], "kind": r["kind"], "pid": r["pid"],
                                     "chain": False}
+                    # A fetch still going covers every due time up to its start, exactly as
+                    # one we launched would. Without this, the new instance's first tick saw
+                    # the schedule as due, waited for the slot, and fetched AGAIN seconds after
+                    # this one finished.
+                    started = _parse(r["started_at"])
+                    if r["kind"] == "ingest" and started and self._on_ingest_launch:
+                        self._on_ingest_launch(started)
                     threading.Thread(target=self._watch_orphan, args=(r["id"], r["pid"]),
                                      daemon=True).start()
                 else:
-                    self._finish(conn, r["id"], None, "unknown")
+                    code = read_exit(self.db_path, r["id"])
+                    self._finish(conn, r["id"], code, _outcome(code))
         finally:
             conn.close()
 
@@ -384,27 +434,47 @@ class Runner:
                 os.path.dirname(self.config_path), f"{kind}.log")
             max_bytes = int(float(settings.get("log_max_mb") or 10) * 1024 * 1024)
             fh, inode, start = open_log(log_path, max_bytes)
-            argv = [sys.executable, SCRIPTS[kind], "--config", self.config_path, *flags]
-            try:
-                fh.write(f"\n=== {kind} ({trigger}) started {_stamp(started)} ===\n".encode())
-                fh.flush()
-                proc = self._spawn(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, cwd=REPO_ROOT,
-                                   env={**os.environ, "PYTHONUNBUFFERED": "1"},
-                                   start_new_session=True)
-            finally:
-                fh.close()           # the child has its own copy of the descriptor
+            # The row goes in FIRST: its id names the exit-code file the run will write.
             conn = _connect(self.db_path)
             try:
                 cur = conn.execute(
-                    "INSERT INTO scheduler_runs (kind, trigger, reason, argv, pid, started_at, "
-                    "log_path, log_inode, log_start, chain_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (kind, trigger, reason, json.dumps(list(flags)), proc.pid, _stamp(started),
+                    "INSERT INTO scheduler_runs (kind, trigger, reason, argv, started_at, "
+                    "log_path, log_inode, log_start, chain_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (kind, trigger, reason, json.dumps(list(flags)), _stamp(started),
                      log_path, inode, start, chain_id))
                 conn.commit()
             finally:
                 conn.close()
             run_id = cur.lastrowid
+            command = [sys.executable, SCRIPTS[kind], "--config", self.config_path, *flags]
+            argv = ["/bin/sh", "-c", _WRAPPER, WRAPPER_MARK, *command]
+            exit_file = exit_path_for(self.db_path, run_id)
+            try:
+                # The precheck's lock probe normally made this already; don't depend on it,
+                # since a redirect into a missing directory loses the code silently.
+                os.makedirs(os.path.dirname(exit_file), exist_ok=True)
+                fh.write(f"\n=== {kind} ({trigger}) started {_stamp(started)} ===\n".encode())
+                fh.flush()
+                proc = self._spawn(argv, stdout=fh, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, cwd=REPO_ROOT,
+                                   env={**os.environ, "PYTHONUNBUFFERED": "1",
+                                        "JOBSEARCH_EXIT_FILE": exit_file},
+                                   start_new_session=True)
+            except Exception:
+                conn = _connect(self.db_path)
+                try:
+                    self._finish(conn, run_id, None, "failed")
+                finally:
+                    conn.close()
+                raise
+            finally:
+                fh.close()           # the child has its own copy of the descriptor
+            conn = _connect(self.db_path)
+            try:
+                conn.execute("UPDATE scheduler_runs SET pid = ? WHERE id = ?", (proc.pid, run_id))
+                conn.commit()
+            finally:
+                conn.close()
             self.current = {"id": run_id, "kind": kind, "pid": proc.pid, "chain": chain}
             if kind == "ingest" and self._on_ingest_launch:
                 self._on_ingest_launch(started)
@@ -414,6 +484,7 @@ class Runner:
 
     def _wait(self, run_id: int, proc, trigger: str, chain: bool) -> None:
         code = proc.wait()
+        read_exit(self.db_path, run_id)   # we're the parent and have the code; tidy the file
         with self._lock:
             aborted = bool(self.current and self.current["id"] == run_id
                            and self.current.get("aborted"))
@@ -436,9 +507,13 @@ class Runner:
     def _watch_orphan(self, run_id: int, pid: int) -> None:
         while _pid_alive(pid):
             _time.sleep(5)
+        code = read_exit(self.db_path, run_id)
+        with self._lock:
+            aborted = bool(self.current and self.current["id"] == run_id
+                           and self.current.get("aborted"))
         conn = _connect(self.db_path)
         try:
-            self._finish(conn, run_id, None, "unknown")
+            self._finish(conn, run_id, code, "aborted" if aborted else _outcome(code))
         finally:
             conn.close()
         with self._lock:
@@ -510,6 +585,7 @@ class Scheduler:
         self._now = now
         self._started = False
         self._ticked = False
+        self._cursor_ready = False
         self._leader_fh = None
         self.cursor: "datetime | None" = None
         self.last_due: "Due | None" = None
@@ -576,8 +652,12 @@ class Scheduler:
         now = self._now()
         conn = _connect(self.db_path)
         try:
-            if self.cursor is None:
-                self.cursor = last_ingest_finished(conn) or (now - _NEVER)
+            if not self._cursor_ready:
+                # The later of: the last finished fetch, and a fetch adopted at start (which
+                # set the cursor before this first tick).
+                finished = last_ingest_finished(conn) or (now - _NEVER)
+                self.cursor = max(finished, self.cursor) if self.cursor else finished
+                self._cursor_ready = True
             paused = is_paused(conn)
         finally:
             conn.close()
