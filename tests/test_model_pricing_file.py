@@ -8,6 +8,7 @@ Every test points JOBSEARCH_MODEL_PRICING at a tmp file and resets the module ca
 model_pricing.local.json sitting in the repo can't change what any of them see.
 """
 import json
+import os
 
 import pytest
 
@@ -103,6 +104,10 @@ def test_edit_is_picked_up_without_a_restart(isolated_overrides):
     ai_config._pricing_cache = None
     assert ai_config.estimate_cost("claude-fictional-9", input=1_000_000) == 2.00
     write_local(isolated_overrides, {"claude-fictional-9": {"input": 4.00, "output": 20.00}})
+    # Same size, and on Windows the same mtime too if both writes land in one ~16ms clock
+    # tick, which no human edit does. Move the clock on so the test asks the real question.
+    st = os.stat(isolated_overrides)
+    os.utime(isolated_overrides, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
     assert ai_config.estimate_cost("claude-fictional-9", input=1_000_000) == 4.00
 
 

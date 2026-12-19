@@ -17,6 +17,8 @@ import tomllib
 
 import pytest
 
+from fixtures.home import set_home
+
 from fixtures.tomlpath import toml_path
 
 import app
@@ -81,7 +83,7 @@ def test_a_relocated_fresh_database_gets_the_app_migrations_too(tmp_path):
 def test_the_lock_probe_returns_none_rather_than_exiting(tmp_path, monkeypatch):
     """acquire_run_lock exits(0) by design, which is right for cron and impossible in a
     request handler."""
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     db = str(tmp_path / "jobs.db")
     first = runlock.try_acquire_run_lock(db)
     assert first is not None
@@ -109,6 +111,8 @@ def test_a_destination_inside_a_file_is_refused(tmp_path):
     assert "isn't a folder" in relocate.destination_problem(tmp_path / "afile" / "jobs.db")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows ignores a folder's read-only bit; its "
+                    "permissions are ACLs, which chmod doesn't touch")
 def test_an_unwritable_destination_is_refused(tmp_path):
     ro = tmp_path / "ro"
     ro.mkdir()
@@ -188,6 +192,8 @@ def test_moving_a_database_that_is_not_there_is_refused(tmp_path):
                                                        tmp_path / "x.db")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows ignores a folder's read-only bit; its "
+                    "permissions are ACLs, which chmod doesn't touch")
 def test_a_failed_move_leaves_the_database_where_it_was(tmp_path):
     src = _db_with(tmp_path, [("j1", "a1", "x.pdf")])
     ro = tmp_path / "ro"
@@ -307,7 +313,7 @@ def relocatable(config_file, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "UPLOADS_DIR", str(uploads))
     monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (str(db), False))
     monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (str(uploads), False))
-    monkeypatch.setenv("HOME", str(tmp_path))      # keep the lock file out of the real cache
+    set_home(monkeypatch, tmp_path)      # keep the lock file out of the real cache
     return canonical, db, uploads
 
 
@@ -582,7 +588,7 @@ def named_db(config_file, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "UPLOADS_DIR", str(uploads))
     monkeypatch.setitem(app._PINNED_STARTUP, "db_path", (str(db), False))
     monkeypatch.setitem(app._PINNED_STARTUP, "uploads_dir", (str(uploads), False))
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     # No chdir: the anchor for a relative path is the CONFIG's directory, which is tmp_path
     # here, so the shipped `jobs.db` lands beside `myjobs.db` whatever the cwd happens to be.
     return canonical, db, uploads
@@ -726,7 +732,7 @@ def test_a_relative_data_path_ignores_the_working_directory(tmp_path, monkeypatc
     here = config.resolve_pinned_path("jobs.db", "/somewhere/else")
     monkeypatch.chdir("/")
     assert config.resolve_pinned_path("jobs.db", "/somewhere/else") == here
-    assert here == os.path.join("/somewhere/else", "jobs.db")
+    assert here == os.path.abspath(os.path.join("/somewhere/else", "jobs.db"))   # C:\ on Windows
 
 
 def test_an_absolute_data_path_is_left_alone(tmp_path):

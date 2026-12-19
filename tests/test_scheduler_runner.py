@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fixtures.home import set_home
+
 import ingest
 import osdeps
 import runlock
@@ -26,7 +28,7 @@ UTC = timezone.utc
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, tmp_path / "home")
     db = str(tmp_path / "jobs.db")
     c = sqlite3.connect(db)
     c.executescript(ingest.SCHEMA)
@@ -113,7 +115,8 @@ def test_launch_runs_the_script_against_the_apps_own_config(env):
     argv, kw = sp.calls[0]
     assert cmd(argv)[1:] == [scheduler.SCRIPTS["ingest"], "--config", os.path.abspath(env.cfg)]
     assert kw["cwd"] == scheduler.REPO_ROOT
-    assert kw["start_new_session"] is True                  # survives a reloader restart
+    for k, v in osdeps.detached_spawn_kwargs().items():     # survives a reloader restart
+        assert kw[k] == v
     assert kw["env"]["PYTHONUNBUFFERED"] == "1"
     row = rows(env.db)[0]
     assert (row["id"], row["kind"], row["trigger"], row["outcome"]) == (res.run_id, "ingest",

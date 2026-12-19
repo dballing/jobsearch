@@ -6,6 +6,10 @@ bleach>=6.0
 # Process liveness, start time and tree-stop for the in-app scheduler: os.kill(pid, 0) TERMINATES
 # the process on Windows, and there is no process group to signal there. See lib/osdeps.py.
 psutil>=5.9
+# The IANA timezone database. macOS and Linux ship one and zoneinfo reads it; Windows doesn't,
+# so without this every Apify schedule's timezone is "unknown" and the scheduler falls back to
+# its interval.
+tzdata; sys_platform == "win32"
 
 # Resume extraction for [viability].resume_file — only needed if you point it at a PDF/DOCX
 # (a .md/.txt resume needs neither). Imported lazily; absence is a clear error, not a crash.

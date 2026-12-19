@@ -3161,7 +3161,11 @@ def _week_range_numeric(start: datetime, end: datetime) -> str:
     with nothing to say whether it was the week's first or last day. `end` is the
     EXCLUSIVE bound (the next Sunday), so the last day displayed is end minus a day —
     naming `end` itself would advertise a date the report doesn't cover."""
-    return f"{start:%-m/%-d/%Y} \u2013 {end - timedelta(days=1):%-m/%-d/%Y}"
+    last = end - timedelta(days=1)
+    # Not `%-m/%-d`: the unpadded directives are glibc/BSD extensions, and Windows' strftime
+    # raises "Invalid format string" on them. Plain ints are unpadded on every OS.
+    return (f"{start.month}/{start.day}/{start.year} \u2013 "
+            f"{last.month}/{last.day}/{last.year}")
 
 
 def _wants_all_activity(raw: str | None) -> bool:
@@ -3302,7 +3306,9 @@ def report_weekly():
     return render_template(
         "report_weekly.html",
         report=report,
-        week_label=f"{start:%a %b %-d} – {end - timedelta(days=1):%a %b %-d, %Y}",
+        week_label=(f"{start:%a %b} {start.day} – "      # .day, not %-d: see _week_range_numeric
+                    f"{end - timedelta(days=1):%a %b} {(end - timedelta(days=1)).day}, "
+                    f"{(end - timedelta(days=1)).year}"),
         week_range_numeric=_week_range_numeric(start, end),
         week_start_iso=f"{start:%Y-%m-%d}",
         prev_week=f"{(start - timedelta(days=1)):%Y-%m-%d}",
@@ -3332,7 +3338,9 @@ def _fmt_local(dt: datetime | None) -> str | None:
     'Sun Jun 22, 2026 2:16 PM EDT'. Returns None for None."""
     if dt is None:
         return None
-    return dt.astimezone().strftime("%a %b %-d, %Y %-I:%M %p %Z")
+    local = dt.astimezone()
+    hour = local.hour % 12 or 12                 # %-I, spelled portably (Windows lacks %-)
+    return f"{local:%a %b} {local.day}, {local.year} {hour}:{local:%M %p %Z}"
 
 
 @app.route("/stats")
@@ -5258,7 +5266,9 @@ def settings_apify_create():
 def _removal_facts(cfg: AppConfig, search: Search) -> dict:
     """Everything both the dialog and the refusals need about removing one search."""
     inv = search_inventory(get_db(), search.id)
-    rel = os.path.relpath(search.path, cfg.aliases_path.parent) if search.path else ""
+    # as_posix: the dialog quotes the path the way the manifest spells it, on every OS.
+    rel = (Path(os.path.relpath(search.path, cfg.aliases_path.parent)).as_posix()
+           if search.path else "")
     return {**inv, "search_id": search.id, "name": search.name, "file": rel,
             "feeds": len(search.tasks or []),
             # Both are refusal inputs the page cannot work out for itself: it has no count of

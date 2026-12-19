@@ -13,6 +13,7 @@ completed = …` marker to disagree with reality.
 Everything here is pure: no Flask, no app import. The routes arrive in their own commit.
 """
 import io
+import os
 import tomllib
 from contextlib import redirect_stderr
 
@@ -73,7 +74,7 @@ def test_verify_bootstrap_refuses_a_candidate_that_does_not_load(tmp_path):
     # A manifest naming a file that no candidate supplies.
     ok, msg = config.verify_bootstrap(canonical, {canonical: "[basics]\n" + _manifest()})
     assert not ok
-    assert "would not load" in msg and "searches/first.toml" in msg
+    assert "would not load" in msg and os.path.join("searches", "first.toml") in msg
 
 
 def test_verify_bootstrap_accepts_where_verify_candidate_REFUSES(tmp_path):

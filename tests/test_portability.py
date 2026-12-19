@@ -328,3 +328,25 @@ def test_the_detach_arguments_match_the_platform():
         assert kw["creationflags"] & subprocess.DETACHED_PROCESS
     else:
         assert kw == {"start_new_session": True}
+
+
+# ── strftime: `%-d`, `%-m`, `%-I` (unpadded) are glibc/BSD extensions. Windows' strftime raises
+# "Invalid format string" on them — found by CI in the weekly report and the Apify tab. ──────
+import re
+
+_UNPADDED = re.compile(r"(?<!\d)%-[a-zA-Z]")      # not "100%-stacked" in prose
+
+
+def test_no_unpadded_strftime_directives_in_the_app():
+    offenders = []
+    for root in ("lib", "tools"):
+        for dirpath, _, names in os.walk(os.path.join(_REPO, root)):
+            for n in names:
+                if n.endswith((".py", ".html")):
+                    path = os.path.join(dirpath, n)
+                    with open(path, encoding="utf-8") as fh:
+                        for i, line in enumerate(fh, 1):
+                            code = line.split("#", 1)[0] if n.endswith(".py") else line
+                            if _UNPADDED.search(code):
+                                offenders.append(f"{os.path.relpath(path, _REPO)}:{i}")
+    assert not offenders, "Windows can't format these: " + ", ".join(offenders)

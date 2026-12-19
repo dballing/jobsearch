@@ -22,6 +22,8 @@ import sys
 
 import pytest
 
+from fixtures.home import set_home
+
 import runlock
 
 
@@ -66,7 +68,7 @@ def test_lock_path_ignores_tmpdir(tmp_path, monkeypatch):
 
 
 def test_lock_path_is_under_home_and_stable(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     db = tmp_path / "jobs.db"; db.write_text("")
     lp = runlock.lock_path_for(str(db))
     assert lp.startswith(runlock.lock_dir())
@@ -77,7 +79,7 @@ def test_lock_path_is_under_home_and_stable(tmp_path, monkeypatch):
 def test_lock_path_for_creates_nothing(tmp_path, monkeypatch):
     """Callers use it to *ask* about the path (reprice's diagnostics do); mkdir is
     acquire_run_lock's job, so a read-only question must not touch the filesystem."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, tmp_path / "home")
     db = tmp_path / "jobs.db"; db.write_text("")
     runlock.lock_path_for(str(db))
     assert not (tmp_path / "home").exists()
@@ -86,7 +88,7 @@ def test_lock_path_for_creates_nothing(tmp_path, monkeypatch):
 def test_acquire_creates_the_lock_dir_on_a_cold_cache(tmp_path, monkeypatch):
     """~/.cache/jobsearch may not exist — first ever run, or a cleaned cache. Without
     the makedirs this raises FileNotFoundError instead of serializing anything."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, tmp_path / "home")
     db = tmp_path / "jobs.db"; db.write_text("")
     assert not os.path.exists(runlock.lock_dir())
 

@@ -131,7 +131,9 @@ def relative_to_lens(stored_name: str, config_dir, lens_path) -> str:
     somewhere else it returns whatever actually reaches the store from there.
     """
     target = store_dir(config_dir) / stored_name
-    return os.path.relpath(target, Path(lens_path).parent)
+    # Forward slashes on every OS: Windows reads them fine, and a lens file that says
+    # `resumes\\cv.pdf` would stop resolving the day the config moves to a Mac or Linux box.
+    return Path(os.path.relpath(target, Path(lens_path).parent)).as_posix()
 
 
 def declared_resume_path(search) -> "Path | None":

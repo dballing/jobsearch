@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fixtures.home import set_home
+
 from fixtures.tomlpath import toml_path
 
 import ingest as ing
@@ -117,7 +119,7 @@ def _scoring_install(lens_config, tmp_path):
 def test_rescore_releases_the_lock_before_the_scoring_call(lens_config, tmp_path, monkeypatch):
     import rescore_viability as rv
     cfg, db = _scoring_install(lens_config, tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))            # keep the run lock out of the real home
+    set_home(monkeypatch, tmp_path)            # keep the run lock out of the real home
 
     opened = []
     real_open = rv.open_db

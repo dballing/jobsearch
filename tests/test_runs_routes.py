@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fixtures.home import set_home
+
 import app
 import config
 import rescore_viability as rv
@@ -57,7 +59,7 @@ def db_rows():
 
 @pytest.fixture
 def sched(tmp_path, monkeypatch, db_rows):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    set_home(monkeypatch, tmp_path / "home")
     sp = Spawner()
     s = scheduler.Scheduler(app.DB_PATH, str(tmp_path / "config.toml"),
                             config=app._scheduler_config, watch=lambda c: None, spawn=sp)

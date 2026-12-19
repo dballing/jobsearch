@@ -453,7 +453,7 @@ def assess_task(task: dict, schedules: list[dict], *, today: date) -> Assessment
         when = ""
         if dep.removed_on:
             days = (dep.removed_on - today).days
-            when = (f" Apify removes it on {dep.removed_on:%-d %B %Y}"
+            when = (f" Apify removes it on {dep.removed_on.day} {dep.removed_on:%B %Y}"
                     + (f" ({days // 7} weeks from now)." if days > 0 else " — already past."))
         out.findings.append(Finding(
             f"deprecated:{dep.old}",
