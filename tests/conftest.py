@@ -132,6 +132,16 @@ def _no_apify_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_crontab(monkeypatch):
+    """Never read the real user's crontab. The app reads it to warn when a cron line still runs
+    ingest.sh alongside the in-app scheduler; in the suite that would leak a private file into
+    rendered pages (and the screenshot golden). A test about the notice supplies its own."""
+    import app
+    monkeypatch.setattr(app, "_read_crontab", lambda: "")
+    monkeypatch.setitem(app._cron_memo, "lines", None)
+
+
+@pytest.fixture(autouse=True)
 def _no_fx_network(monkeypatch):
     """Keep the suite hermetic. The index/preview routes call app.get_fx_rates(), which on a cold
     cache would fetch live FX rates over the network — so force it to None (⇒ salaries render with

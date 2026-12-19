@@ -566,6 +566,31 @@ def _passthrough_argv(args) -> list[str]:
     return out
 
 
+def jss_join_for(search_id: str) -> str:
+    """The join that scopes a selection to one search's state rows."""
+    return (f"JOIN job_search_state jss ON jss.job_id = jobs.job_id "
+            f"AND jss.search_id = '{search_id}'")
+
+
+def selection_where(config: dict, **opts) -> tuple[str, list]:
+    """The WHERE clause a run with these options scores, for one search's effective config.
+
+    `build_selection` plus the three things it needs from the config (the current scoring
+    hash and both reject-lists). Shared by `main` and by the app's "Run rescore now" dialog,
+    so the count the dialog quotes before you confirm is computed by the same function the
+    run then uses — not a second idea of which jobs a `--force --all` would touch.
+    """
+    return build_selection(current_hash=scoring_hash_for_config(config),
+                           reject_companies=build_reject_set(config),
+                           reject_domains=build_reject_domain_set(config), **opts)
+
+
+def count_selection(conn, config: dict, search_id: str, **opts) -> int:
+    where, params = selection_where(config, **opts)
+    return conn.execute(f"SELECT COUNT(*) FROM jobs {jss_join_for(search_id)} {where}",
+                        params).fetchone()[0]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Re-score job viability against the current candidate description."
@@ -794,8 +819,7 @@ def main() -> None:
     # overrides from them, and the jss columns come FIRST in the SELECT so they shadow the
     # dormant jobs.* of the same name.
     search_id = search_obj.id
-    jss_join = (f"JOIN job_search_state jss ON jss.job_id = jobs.job_id "
-                f"AND jss.search_id = '{search_id}'")
+    jss_join = jss_join_for(search_id)
     jss_cols = (
         "jss.status AS status, jss.applied_at AS applied_at, jss.viability AS viability, "
         "jss.viability_reason AS viability_reason, jss.viability_factors AS viability_factors, "
@@ -830,8 +854,8 @@ def main() -> None:
         return
 
     # Build the selection WHERE clause (see build_selection for the full filter matrix).
-    where, params = build_selection(
-        current_hash=current_hash,
+    where, params = selection_where(
+        config,
         force=args.force,
         all_statuses=args.all,
         early_stage=args.early_stage,
@@ -840,8 +864,6 @@ def main() -> None:
         current_viability=args.current_viability,
         since=args.since,
         previous_days=args.previous_days,
-        reject_companies=reject_set,
-        reject_domains=domain_set,
     )
 
     count = conn.execute(f"SELECT COUNT(*) FROM jobs {jss_join} {where}", params).fetchone()[0]

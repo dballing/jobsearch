@@ -1,0 +1,341 @@
+{# The Runs page: what the in-app scheduler is doing, what it did, and the buttons to run,
+   stop or pause. Built by app.runs_page(); the live parts poll /runs/status and
+   /runs/<id>/log. Every button's target travels in data-* attributes, never inside an onclick
+   string (see CLAUDE.md: tojson's quotes end a double-quoted attribute). #}
+{% extends "base.html" %}
+{% block title %}Runs{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-4" style="max-width: 1200px">
+  <h4 class="mb-3">Fetching and scoring</h4>
+
+  {% if note %}
+  <div class="alert alert-secondary small">{{ note }}</div>
+  {% elif not status.controls %}
+  <div class="alert alert-secondary small">
+    This app isn't running the scheduler, so nothing is fetched on a schedule and the buttons
+    below can't start a run. It starts when the app is started with <code>./run_app.sh</code>.
+  </div>
+  {% endif %}
+  {% if cron_lines and settings.get('enabled', True) %}
+  <div class="alert alert-warning small">
+    <strong>Your crontab still runs ingest.</strong> The app now does this itself while it's
+    running, so remove this line with <code>crontab -e</code> (or turn the app's scheduling off
+    in Settings → Fetching and scoring on a schedule, if you'd rather keep cron):
+    {% for line in cron_lines %}<pre class="mb-0 mt-1 small">{{ line }}</pre>{% endfor %}
+    Nothing breaks while both are there — whichever starts second sees the other running and
+    skips — but two things are doing one job.
+  </div>
+  {% endif %}
+  {% if problem %}
+  <div class="alert alert-danger small">The scheduler hit an error on its last check:
+    <code>{{ problem }}</code>. It keeps checking every 30 seconds.</div>
+  {% endif %}
+
+  <div class="card mb-4">
+    <div class="card-body">
+      <div class="d-flex flex-wrap align-items-center gap-3">
+        <div class="flex-grow-1" id="runs-state">
+          {% if status.state == 'running' %}
+            <span class="spinner-border spinner-border-sm text-primary me-1"></span>
+            <strong>{{ status.run.label }}…</strong>
+            <span class="text-body-secondary small">started {{ status.run.started_at }}</span>
+          {% elif not status.enabled %}
+            <strong>Scheduled fetching is off</strong>
+            <span class="text-body-secondary small">— turned off in Settings. The buttons still
+              work.</span>
+          {% elif status.paused %}
+            <strong>Scheduled runs are paused.</strong>
+          {% elif due %}
+            <strong>Next fetch:</strong> <span class="js-local-time" data-ts="{{ due.at.isoformat() }}">{{ due.at.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+            <span class="text-body-secondary small">— {{ due.reason() }}</span>
+          {% else %}
+            <strong>Idle.</strong>
+          {% endif %}
+        </div>
+        {% set busy = status.state == 'running' %}
+        {% set can = status.controls %}
+        <button class="btn btn-primary btn-sm" onclick="runsIngest(this)"
+                {% if busy or not can %}disabled{% endif %}>Run full ingestion now</button>
+        <div class="btn-group btn-group-sm">
+          <button class="btn btn-outline-primary" onclick="runsRescore(this, false)"
+                  {% if busy or not can %}disabled{% endif %}>Run rescore now</button>
+          <button class="btn btn-outline-primary" data-bs-toggle="modal"
+                  data-bs-target="#rescore-options" {% if busy or not can %}disabled{% endif %}
+                  title="Choose which jobs to re-score">Options…</button>
+        </div>
+        {% if busy and can %}
+        <button class="btn btn-outline-danger btn-sm" data-run-id="{{ status.run.id }}"
+                onclick="runsAbort(this)">Stop</button>
+        {% endif %}
+        {% if status.enabled %}
+          {% if status.paused %}
+          <button class="btn btn-outline-secondary btn-sm" onclick="runsPause(this, false)">Resume</button>
+          {% else %}
+          <button class="btn btn-outline-secondary btn-sm" onclick="runsPause(this, true)">Pause scheduled runs</button>
+          {% endif %}
+        {% endif %}
+      </div>
+      <div class="small text-body-secondary mt-2">
+        Stopping a run keeps everything it already saved; the posting it was in the middle of
+        is picked up again next time.
+        {% if status.paused %}Resuming runs one catch-up fetch if a schedule fired while paused,
+        not one per missed schedule.{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-4">
+    <div class="col-lg-5">
+      <h6>Recent runs</h6>
+      {% if runs %}
+      <table class="table table-sm table-hover small align-middle">
+        <thead><tr><th>What</th><th>Started</th><th>Took</th><th>Outcome</th></tr></thead>
+        <tbody>
+        {% for r in runs %}
+          <tr role="button" class="run-row" data-run-id="{{ r.id }}" onclick="runsShowLog(this)">
+            <td>{{ 'Fetch' if r.kind == 'ingest' else 'Scoring' }}
+              <span class="text-body-secondary">· {{ r.trigger }}</span></td>
+            <td class="js-local-time text-nowrap" data-ts="{{ r.started_at }}">{{ r.started_at }}</td>
+            <td class="js-duration" data-start="{{ r.started_at }}" data-end="{{ r.ended_at or '' }}"></td>
+            <td>
+              {% set o = r.outcome or 'running' %}
+              <span class="badge {{ {'ok': 'text-bg-success', 'failed': 'text-bg-danger',
+                                     'aborted': 'text-bg-warning', 'skipped': 'text-bg-secondary',
+                                     'unknown': 'text-bg-secondary'}.get(o, 'text-bg-primary') }}"
+                    {% if o == 'skipped' and r.reason %}title="{{ r.reason }}"{% endif %}>{{ o }}</span>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="small text-body-secondary">Nothing has run from this app yet.</p>
+      {% endif %}
+    </div>
+    <div class="col-lg-7">
+      <h6 id="log-title">Output</h6>
+      <pre id="run-log" class="border rounded p-2 small bg-body-tertiary"
+           style="height: 60vh; overflow: auto; white-space: pre-wrap;">Choose a run to see what it printed.</pre>
+    </div>
+  </div>
+</div>
+
+{# ── Run rescore now, with options ─────────────────────────────────────────────────────── #}
+<div class="modal fade" id="rescore-options" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">Re-score which jobs?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body small">
+        <p class="text-body-secondary">With nothing changed here this is exactly what a
+          scheduled run does: jobs that have no score, or whose score is out of date, in every
+          search. Each choice below widens or narrows that, and the next step shows how many jobs
+          it comes to — and what it will cost, where there's a recent cost to go by — before
+          anything is scored.</p>
+        <form id="rescore-form" onsubmit="return false">
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Search</label>
+            <select class="form-select form-select-sm" name="search">
+              <option value="">Every search</option>
+              {% for s in searches %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Which statuses</label>
+            {% set scope_labels = {'default': 'The usual ones (skips closed, rejected and similar)',
+                                   'early_stage': 'Only new, reviewing and deferred',
+                                   'autoskipped': 'Only auto-skipped jobs',
+                                   'status': 'Only one status:',
+                                   'all': 'Every status'} %}
+            {% for sc in scopes %}
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="scope" value="{{ sc }}"
+                     id="scope-{{ sc }}" {% if sc == 'default' %}checked{% endif %}>
+              <label class="form-check-label" for="scope-{{ sc }}">{{ scope_labels[sc] }}</label>
+              {% if sc == 'status' %}
+              <select class="form-select form-select-sm d-inline-block w-auto ms-1" name="status">
+                {% for st in statuses %}<option value="{{ st }}">{{ st }}</option>{% endfor %}
+              </select>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Only jobs currently rated</label>
+            <select class="form-select form-select-sm w-auto" name="current_viability">
+              <option value="">Any rating</option>
+              <option value="high">high</option><option value="medium">medium</option>
+              <option value="low">low</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label fw-semibold">Only jobs that arrived</label>
+            <div class="d-flex gap-2 align-items-center">
+              <span>on or after</span>
+              <input type="date" class="form-control form-control-sm w-auto" name="since">
+              <span>or in the last</span>
+              <input type="number" min="1" class="form-control form-control-sm" style="width:6rem"
+                     name="previous_days">
+              <span>days</span>
+            </div>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="force" id="rescore-force">
+            <label class="form-check-label" for="rescore-force">Re-score even jobs whose score is
+              already up to date</label>
+          </div>
+        </form>
+        <div id="rescore-plan" class="mt-3"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-outline-primary btn-sm" id="rescore-check"
+                onclick="rescorePlan()">How many jobs is that?</button>
+        <button type="button" class="btn btn-primary btn-sm d-none" id="rescore-go"
+                onclick="rescoreGo(this)">Score them</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function runsLocalTimes(root) {
+  (root || document).querySelectorAll('.js-local-time').forEach(el => {
+    const t = new Date(el.dataset.ts);
+    if (!isNaN(t)) el.textContent = t.toLocaleString([], {month: 'short', day: 'numeric',
+                                                         hour: 'numeric', minute: '2-digit'});
+  });
+  (root || document).querySelectorAll('.js-duration').forEach(el => {
+    if (!el.dataset.end) { el.textContent = '…'; return; }
+    const s = Math.round((new Date(el.dataset.end) - new Date(el.dataset.start)) / 1000);
+    el.textContent = s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  });
+}
+runsLocalTimes();
+
+async function runsPost(url, body) {
+  const resp = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify(body || {})});
+  let data = {};
+  try { data = await resp.json(); } catch (e) { /* not JSON */ }
+  return {ok: resp.ok, data};
+}
+
+async function runsIngest(btn) {
+  btn.disabled = true;
+  const r = await runsPost('/runs/ingest');
+  if (!r.ok) { alert(r.data.error || 'Could not start the fetch.'); btn.disabled = false; return; }
+  location.reload();
+}
+
+async function runsRescore(btn) {
+  btn.disabled = true;
+  const r = await runsPost('/runs/rescore', {options: {}, plain: true});
+  if (!r.ok) { alert(r.data.error || 'Could not start scoring.'); btn.disabled = false; return; }
+  location.reload();
+}
+
+async function runsAbort(btn) {
+  if (!confirm('Stop this run? Everything it has already saved stays saved.')) return;
+  btn.disabled = true;
+  const r = await runsPost(`/runs/${btn.dataset.runId}/abort`);
+  if (!r.ok) { alert(r.data.error || 'Could not stop it.'); btn.disabled = false; return; }
+  setTimeout(() => location.reload(), 800);
+}
+
+async function runsPause(btn, pause) {
+  btn.disabled = true;
+  await runsPost(pause ? '/runs/pause' : '/runs/resume');
+  location.reload();
+}
+
+// ── Rescore options: plan first, then confirm ───────────────────────────────────────────
+function rescoreOptions() {
+  const f = document.getElementById('rescore-form');
+  const fd = new FormData(f);
+  const o = {};
+  for (const [k, v] of fd.entries()) if (v !== '') o[k] = v;
+  if (o.scope !== 'status') delete o.status;
+  o.force = f.querySelector('[name=force]').checked;
+  if (!o.force) delete o.force;
+  return o;
+}
+// Any change invalidates the plan on screen: the confirm button must never launch a
+// selection other than the one whose count and cost were just shown.
+document.getElementById('rescore-form').addEventListener('input', () => {
+  document.getElementById('rescore-plan').innerHTML = '';
+  document.getElementById('rescore-go').classList.add('d-none');
+});
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;',
+                                               '"': '&quot;', "'": '&#39;'}[c]));
+}
+
+async function rescorePlan() {
+  const out = document.getElementById('rescore-plan');
+  const go = document.getElementById('rescore-go');
+  const opts = rescoreOptions();
+  const r = await runsPost('/runs/rescore', {options: opts});
+  if (!r.ok) { out.innerHTML = `<div class="alert alert-danger">${esc(r.data.error || 'Failed.')}</div>`; return; }
+  const p = r.data.plan;
+  const rows = p.searches.map(s => `<li>${esc(s.name)}: ${s.note ? esc(s.note) :
+      `${s.count.toLocaleString()} job${s.count === 1 ? '' : 's'}` +
+      (s.cost != null ? `, about $${s.cost.toFixed(2)}` : '')}</li>`).join('');
+  const cost = p.cost != null ? ` — about <strong>$${p.cost.toFixed(2)}</strong>, going by what
+      scoring has cost recently` : (p.total ? ' — no recent scoring cost to estimate from' : '');
+  const warn = p.warnings.map(w => `<li>${esc(w)}</li>`).join('');
+  out.innerHTML = `<div class="alert ${p.big ? 'alert-warning' : 'alert-info'} mb-0">
+      <strong>${p.total.toLocaleString()} job${p.total === 1 ? '' : 's'}</strong>${cost}.
+      <ul class="mb-1 mt-1">${rows}</ul>
+      ${warn ? `<div class="fw-semibold mt-2">Worth knowing:</div><ul class="mb-0">${warn}</ul>` : ''}
+    </div>`;
+  go.textContent = p.button;
+  go.dataset.options = JSON.stringify(opts);
+  go.classList.toggle('btn-danger', p.big);
+  go.classList.toggle('btn-primary', !p.big);
+  go.classList.toggle('d-none', !p.total);
+}
+
+async function rescoreGo(btn) {
+  btn.disabled = true;
+  const r = await runsPost('/runs/rescore', {options: JSON.parse(btn.dataset.options), confirm: true});
+  if (!r.ok) { alert(r.data.error || 'Could not start scoring.'); btn.disabled = false; return; }
+  location.reload();
+}
+
+// ── Log viewer ──────────────────────────────────────────────────────────────────────────
+let logTimer = null;
+async function runsShowLog(row) {
+  document.querySelectorAll('.run-row').forEach(r => r.classList.remove('table-active'));
+  row.classList.add('table-active');
+  const pre = document.getElementById('run-log');
+  const id = row.dataset.runId;
+  pre.textContent = '';
+  clearTimeout(logTimer);
+  let offset = 0;
+  const pull = async () => {
+    const resp = await fetch(`/runs/${id}/log?from=${offset}`);
+    if (!resp.ok) { pre.textContent = 'Could not read this run\'s output.'; return; }
+    const d = await resp.json();
+    // Follow the tail only if the reader is already at the bottom: scrolling up to read
+    // something must not be yanked back down by the next poll.
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    if (d.note && !d.text && offset === 0) pre.textContent = d.note;
+    pre.textContent += d.text;
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+    offset = d.next;
+    if (!d.done) logTimer = setTimeout(pull, d.text ? 300 : 2000);
+  };
+  pull();
+}
+// Open the live run's output straight away, or the most recent one.
+(() => {
+  const first = document.querySelector('.run-row');
+  if (first) runsShowLog(first);
+})();
+</script>
+{% endblock %}

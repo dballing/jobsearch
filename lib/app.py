@@ -1235,6 +1235,278 @@ def _ensure_scheduler():
             _scheduler_retry_at = time.time() + 60
 
 
+# ── The Runs page and the butter bar ─────────────────────────────────────────────────────
+
+def _read_crontab() -> str:
+    """`crontab -l`, or "" if there is none or it can't be read. Its own function so a test
+    can supply one: the suite must never read the real user's crontab."""
+    import subprocess
+    try:
+        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout if out.returncode == 0 else ""
+
+
+_cron_memo: "dict[str, list[str] | None]" = {"lines": None}
+
+
+def cron_ingest_lines() -> list[str]:
+    """Crontab lines that still run ingest.sh, read once per process.
+
+    With the scheduler on, such a line means two things do one job: harmless (whichever starts
+    second finds the writer lock held and skips), but every skip is noise in a log, and the
+    whole point of the scheduler is that there's no cron line to maintain. The app never edits
+    the crontab — it's the user's file, and may hold lines for other things.
+    """
+    if _cron_memo["lines"] is None:
+        _cron_memo["lines"] = [ln.strip() for ln in _read_crontab().splitlines()
+                               if "ingest.sh" in ln and not ln.lstrip().startswith("#")]
+    return _cron_memo["lines"]
+
+
+def _scheduler_settings(cfg) -> dict:
+    return dict((cfg.shared.get("scheduler") or {}) if cfg is not None else {})
+
+
+def _run_label(kind: str, chain: bool, chain_id) -> str:
+    if kind == "ingest":
+        return "Fetching new jobs, then scoring them" if chain else "Fetching new jobs"
+    return "Scoring the jobs just fetched" if chain_id else "Scoring jobs"
+
+
+def _new_jobs_between(db, start: str, end: str) -> int:
+    """Postings first stored during a run. A count from the database, not from parsing the
+    log: the log's wording is the scripts' to change, the table's columns are not."""
+    return db.execute("SELECT COUNT(*) FROM jobs WHERE datetime(first_seen) "
+                      "BETWEEN datetime(?) AND datetime(?)", (start, end)).fetchone()[0]
+
+
+def run_status() -> dict:
+    """What the butter bar and the Runs page say about runs right now. One function so the
+    two can't disagree, and the bar's polling endpoint returns exactly this.
+
+    `controls` is whether THIS process owns the slot (holds the scheduler's leader lock):
+    another instance's run is shown, but its buttons are that instance's to press.
+    """
+    db = get_db()
+    cfg = _scheduler_config()
+    settings = _scheduler_settings(cfg)
+    out = {"state": "idle", "run": None, "last": None, "controls": _scheduler is not None,
+           "enabled": bool(settings.get("enabled", True)), "paused": False}
+    try:
+        out["paused"] = scheduler.is_paused(db)
+        live = None
+        if _scheduler is not None and _scheduler.runner.current:
+            cur = _scheduler.runner.current
+            live = db.execute("SELECT * FROM scheduler_runs WHERE id = ?", (cur["id"],)).fetchone()
+            chain = bool(cur.get("chain"))
+        else:
+            live = db.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NULL "
+                              "ORDER BY id DESC LIMIT 1").fetchone()
+            chain = False
+        if live is not None:
+            out["state"] = "running"
+            out["run"] = {"id": live["id"], "kind": live["kind"], "trigger": live["trigger"],
+                          "started_at": live["started_at"],
+                          "label": _run_label(live["kind"], chain, live["chain_id"])}
+        elif out["paused"] and out["enabled"]:
+            out["state"] = "paused"
+        last = db.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NOT NULL "
+                          "AND outcome != 'skipped' ORDER BY id DESC LIMIT 1").fetchone()
+        if last is not None:
+            kind, counted = last["kind"], last
+            # Scoring that a fetch chained is reported as ONE outcome with the fetch's count:
+            # "fetched and scored, 37 new" is what someone watching wanted to know, and the
+            # scoring run alone has no new jobs to report.
+            if kind == "rescore" and last["chain_id"]:
+                parent = db.execute("SELECT * FROM scheduler_runs WHERE id = ?",
+                                    (last["chain_id"],)).fetchone()
+                if parent is not None:
+                    kind, counted = "chain", parent
+            out["last"] = {"id": last["id"], "kind": kind, "outcome": last["outcome"],
+                           "ended_at": last["ended_at"],
+                           "new_jobs": (_new_jobs_between(db, counted["started_at"],
+                                                          counted["ended_at"])
+                                        if kind in ("ingest", "chain") else None)}
+    except sqlite3.OperationalError:
+        pass            # a database from before the scheduler tables: nothing to report
+    return out
+
+
+@app.context_processor
+def inject_run_status() -> dict:
+    """The butter bar's first paint, rendered server-side so it is there before any polling,
+    plus the cron notice. Fail-soft: a status bar must never be why a page 500s."""
+    if in_setup_mode():
+        return {"run_bar": None, "cron_lines": []}
+    try:
+        status = run_status()
+        cfg = _scheduler_config()
+        cron = (cron_ingest_lines() if _scheduler_settings(cfg).get("enabled", True)
+                else [])
+        return {"run_bar": status, "cron_lines": cron}
+    except Exception:
+        return {"run_bar": None, "cron_lines": []}
+
+
+def _no_slot():
+    return jsonify({"error": _scheduler_note or (
+        "This app isn't running the scheduler, so it can't start or stop runs. Start it with "
+        "./run_app.sh.")}), 409
+
+
+@app.get("/runs")
+def runs_page():
+    cfg = current_config()
+    db = get_db()
+    due = _scheduler.last_due if _scheduler is not None else None
+    return render_template(
+        "runs.html", status=run_status(), runs=scheduler.last_runs(db, 50),
+        due=due, settings=_scheduler_settings(cfg), note=_scheduler_note,
+        problem=_scheduler.last_problem if _scheduler is not None else None,
+        cron_lines=cron_ingest_lines(),
+        searches=[{"id": s.id, "name": s.name} for s in cfg.searches],
+        statuses=rescore_viability_statuses(), scopes=scheduler.RESCORE_SCOPES)
+
+
+def rescore_viability_statuses() -> tuple:
+    import rescore_viability
+    return rescore_viability.VALID_STATUSES
+
+
+@app.get("/runs/status")
+def runs_status():
+    return jsonify(run_status())
+
+
+@app.get("/runs/<int:run_id>/log")
+def runs_log(run_id: int):
+    """One run's output from byte `from` on. Polled by the page while the run is live."""
+    row = get_db().execute("SELECT * FROM scheduler_runs WHERE id = ?", (run_id,)).fetchone()
+    if row is None:
+        abort(404)
+    if not row["log_path"]:
+        return jsonify({"text": "", "next": 0, "done": True, "gone": False,
+                        "note": "This run didn't start, so it wrote nothing."})
+    try:
+        offset = max(0, int(request.args.get("from", 0)))
+    except ValueError:
+        offset = 0
+    got = scheduler.read_log_slice(row["log_path"], row["log_inode"], row["log_start"] or 0,
+                                   row["log_end"] if row["ended_at"] else None, offset)
+    if got is None:
+        return jsonify({"text": "", "next": offset, "done": True, "gone": True,
+                        "note": "This run's log has since been rotated away."})
+    data, nxt, done = got
+    return jsonify({"text": data.decode("utf-8", "replace"), "next": nxt,
+                    "done": done or bool(row["ended_at"]) and not data, "gone": False})
+
+
+@app.post("/runs/ingest")
+def runs_ingest():
+    """Run full ingestion now: fetch, then score — the scheduled chain, on demand."""
+    if _scheduler is None:
+        return _no_slot()
+    res = _scheduler.runner.launch("ingest", "manual", reason="started from the Runs page",
+                                   chain=True)
+    return _launch_reply(res)
+
+
+def _launch_reply(res):
+    if res.refused:
+        return jsonify({"error": res.refused}), 409
+    if res.skipped:
+        return jsonify({"error": "Another run (cron, or a script started by hand) is already "
+                                 "going, so this one was skipped.", "run_id": res.run_id}), 409
+    return jsonify({"run_id": res.run_id})
+
+
+@app.post("/runs/rescore")
+def runs_rescore():
+    """Run rescore now. Plain = exactly the scheduled run, launched at once. Via the options
+    dialog (even with nothing changed),
+    the first call returns the PLAN (per-search counts, the cost where a rate is known, and a
+    warning per costly switch) and launches nothing; only `confirm: true` launches.
+
+    The count is `rescore_viability.count_selection` — the run's own selection function —
+    over the live database, and the rate is `spend.viability_cost_per_job`, which returns
+    None rather than a guess: a made-up figure on a spend dialog reads like a measured one.
+    """
+    if _scheduler is None:
+        return _no_slot()
+    body = request.get_json(silent=True) or {}
+    cfg = current_config()
+    parsed = scheduler.rescore_argv(body.get("options") or {}, [s.id for s in cfg.searches])
+    if isinstance(parsed, str):
+        return jsonify({"error": parsed}), 400
+    flags, selection, warnings = parsed
+    # Only the plain button (`plain: true`) skips the plan. The options dialog always asks for
+    # one first, even with nothing changed, so "How many jobs is that?" can never start a run.
+    if body.get("plain") and not flags:
+        return _launch_reply(_scheduler.runner.launch("rescore", "manual",
+                                                      reason="started from the Runs page"))
+    if not body.get("confirm"):
+        return jsonify({"plan": _rescore_plan(cfg, body.get("options") or {}, selection,
+                                              warnings)})
+    return _launch_reply(_scheduler.runner.launch("rescore", "manual", flags=flags,
+                                                  reason="started from the Runs page, with "
+                                                         "options"))
+
+
+def _rescore_plan(cfg, options: dict, selection: dict, warnings: list) -> dict:
+    import rescore_viability
+    db = get_db()
+    target = options.get("search") or ""
+    rows, total, cost, priced = [], 0, 0.0, True
+    for s in cfg.searches:
+        if target and s.id != target:
+            continue
+        if not (s.config.get("viability") or {}).get("enabled", False):
+            rows.append({"id": s.id, "name": s.name, "count": 0, "note": "scoring is off"})
+            continue
+        n = rescore_viability.count_selection(db, s.config, s.id, **selection)
+        rate = spend.viability_cost_per_job(db, s.id)
+        if n and rate is None:
+            priced = False
+        rows.append({"id": s.id, "name": s.name, "count": n,
+                     "cost": round(n * rate, 2) if rate is not None else None})
+        total += n
+        cost += n * (rate or 0)
+    cost_out = round(cost, 2) if priced else None
+    big = total > scheduler.BIG_RESCORE_JOBS or (cost_out or 0) > scheduler.BIG_RESCORE_USD
+    if big:
+        button = f"Score {total:,} jobs" + (f", about ${cost_out:,.2f}" if cost_out else "")
+    else:
+        button = "Score them" if total else "Nothing to score"
+    return {"searches": rows, "total": total, "cost": cost_out, "warnings": warnings,
+            "big": big, "button": button}
+
+
+@app.post("/runs/<int:run_id>/abort")
+def runs_abort(run_id: int):
+    if _scheduler is None:
+        return _no_slot()
+    why = _scheduler.runner.abort(run_id)
+    if why:
+        return jsonify({"error": why}), 409
+    return jsonify({"ok": True})
+
+
+@app.post("/runs/pause")
+def runs_pause():
+    """Pause scheduled runs. Allowed from any instance: it's a database flag, and pausing
+    BEFORE a restart is exactly when someone wants it."""
+    scheduler.set_paused(get_db(), True)
+    return jsonify({"ok": True})
+
+
+@app.post("/runs/resume")
+def runs_resume():
+    scheduler.set_paused(get_db(), False)
+    return jsonify({"ok": True})
+
+
 # ── The first-run wizard ──────────────────────────────────────────────────────────────────
 # Four steps, real URLs, real writes — not client-side panes, because the WRITE is the
 # progress. There is no session, no marker key and no progress record: each step verifies and

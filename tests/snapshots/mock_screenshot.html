@@ -100,6 +100,10 @@
            title="Weekly job-search contact report">
           <i class="bi bi-calendar-week"></i>
         </a>
+        <a href="/runs" class="btn btn-sm btn-outline-secondary"
+           title="Runs — fetching and scoring: what ran, its output, and run one now">
+          <i class="bi bi-arrow-repeat"></i>
+        </a>
         <a href="/settings" class="btn btn-sm btn-outline-secondary"
            title="Settings — everything the app is configured with">
           <i class="bi bi-gear"></i>
@@ -116,7 +120,8 @@
     </div>
   </nav>
 
-  
+  <div id="run-bar">
+  </div>
   
 
   
@@ -3716,6 +3721,63 @@ Solid fit; re-score pending.">medium</span>
     btn.addEventListener('click', function() {
       applyTheme(html.getAttribute('data-bs-theme') === 'dark' ? 'light' : 'dark');
     });
+  })();
+  </script>
+  <script>
+  // The butter bar's poller. Every 5s while a run is live, every 30s otherwise — a run that
+  // starts while this page is open (a schedule firing, a click on the Runs page in another
+  // tab) appears without a reload. When a run ends, the bar becomes its outcome until
+  // dismissed: the server renders only "running" and "paused", so a finished run is said
+  // ONCE, to whoever was watching, and not again on every page load after.
+  (function () {
+    const bar = document.getElementById('run-bar');
+    if (!bar) return;
+    let wasRunning = bar.querySelector('.spinner-border') !== null;
+    let shownRun = null;
+    const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;',
+        '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+    function outcome(last) {
+      const what = {ingest: 'Fetch', chain: 'Fetch and scoring'}[last.kind] || 'Scoring';
+      if (last.outcome === 'ok') {
+        const n = last.new_jobs;
+        return [`${what} finished` + (n != null ? `: ${n} new job${n === 1 ? '' : 's'}` : '') + '.',
+                'alert-success'];
+      }
+      if (last.outcome === 'aborted') return [`${what} stopped.`, 'alert-secondary'];
+      return [`${what} didn't finish (${esc(last.outcome)}) — see its output.`, 'alert-danger'];
+    }
+    async function poll() {
+      let s;
+      try { s = await (await fetch('/runs/status')).json(); } catch (e) { s = null; }
+      if (s) {
+        if (s.state === 'running') {
+          if (shownRun !== s.run.id + s.run.label) {
+            bar.innerHTML = `<div class="alert alert-primary rounded-0 border-0 border-bottom mb-0
+                px-4 py-2 small d-flex align-items-center gap-3" role="status">
+                <span class="spinner-border spinner-border-sm"></span>
+                <div class="flex-grow-1"><strong>${esc(s.run.label)}…</strong></div>
+                <a class="btn btn-sm btn-outline-primary" href="/runs">Watch</a></div>`;
+            shownRun = s.run.id + s.run.label;
+          }
+          wasRunning = true;
+        } else if (wasRunning) {
+          wasRunning = false;
+          shownRun = null;
+          if (s.last) {
+            const [text, cls] = outcome(s.last);
+            bar.innerHTML = `<div class="alert ${cls} alert-dismissible rounded-0 border-0
+                border-bottom mb-0 px-4 py-2 small" role="status">${text}
+                <a href="/runs" class="ms-2">Runs</a>
+                <button type="button" class="btn-close" data-bs-dismiss="alert"
+                        aria-label="Close"></button></div>`;
+          } else {
+            bar.innerHTML = '';
+          }
+        }
+      }
+      setTimeout(poll, wasRunning ? 5000 : 30000);
+    }
+    setTimeout(poll, wasRunning ? 5000 : 30000);
   })();
   </script>
   

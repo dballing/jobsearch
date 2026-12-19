@@ -599,3 +599,90 @@ class Scheduler:
 def leader_lock_path(db_path: str) -> str:
     """Beside the writer lock, keyed the same way, so it names the same database."""
     return runlock.lock_path_for(db_path).replace(".lock", ".scheduler.lock")
+
+
+# ── "Run rescore now": the form → the command line, through a whitelist ──────────────────────
+
+# The status scopes the CLI makes mutually exclusive, as one choice. "default" is no flag:
+# the same selection a scheduled run makes.
+RESCORE_SCOPES = ("default", "early_stage", "autoskipped", "status", "all")
+_SCOPE_FLAG = {"early_stage": "--early-stage", "autoskipped": "--autoskipped", "all": "--all"}
+# What each costly switch does, said next to the figure it explains. Keyed by the form field.
+RESCORE_WARNINGS = {
+    "force": "Re-scores jobs whose score is already current, and bills each one again.",
+    "all": "Includes closed, rejected and skipped jobs — ones nobody is going to read.",
+    "autoskipped": "Can promote auto-skipped jobs back to New, putting them back in your list.",
+    "status:skipped": "Re-judges postings you passed on yourself. It won't un-skip them, but "
+                      "it will bill for each.",
+}
+
+
+def rescore_argv(form, search_ids) -> "tuple[list[str], dict, list[str]] | str":
+    """The flags for a manual rescore, or a sentence saying what's wrong with the form.
+
+    Returns (flags, selection, warnings): `flags` follow `--config` on the command line,
+    `selection` is the same choice as keyword arguments for `rescore_viability.count_selection`
+    (so the dialog's count and the run's selection come from one decision), and `warnings`
+    are the RESCORE_WARNINGS that apply.
+
+    Every value is checked with the CLI's OWN argparse validators, so the form can't accept
+    something the script would then reject, and nothing the browser sent reaches the command
+    line except as one of these known flags. An empty form is the scheduled run exactly.
+    """
+    import argparse
+    import rescore_viability as rv
+
+    def get(k):
+        v = form.get(k)
+        return v.strip() if isinstance(v, str) else v
+
+    flags: list[str] = []
+    sel: dict = {}
+    warnings: list[str] = []
+    search = get("search") or ""
+    if search:
+        if search not in search_ids:
+            return f"There's no search called {search!r}."
+        flags += ["--search", search]
+    scope = get("scope") or "default"
+    if scope not in RESCORE_SCOPES:
+        return f"Unknown scope {scope!r}."
+    try:
+        if scope == "status":
+            status = rv.valid_status(get("status") or "")
+            flags += ["--status", status]
+            sel["status"] = status
+            if f"status:{status}" in RESCORE_WARNINGS:
+                warnings.append(RESCORE_WARNINGS[f"status:{status}"])
+        elif scope != "default":
+            flags.append(_SCOPE_FLAG[scope])
+            sel[{"early_stage": "early_stage", "autoskipped": "autoskipped",
+                 "all": "all_statuses"}[scope]] = True
+            if scope in RESCORE_WARNINGS:
+                warnings.append(RESCORE_WARNINGS[scope])
+        if get("current_viability"):
+            v = rv.valid_viability(get("current_viability"))
+            flags += ["--current-viability", v]
+            sel["current_viability"] = v
+        since, days = get("since"), get("previous_days")
+        if since and days:
+            return "Choose a start date OR a number of days, not both."
+        if since:
+            flags += ["--since", rv.valid_since_date(since)]
+            sel["since"] = since
+        if days:
+            n = rv.positive_int(str(days))
+            flags += ["--previous-days", str(n)]
+            sel["previous_days"] = n
+    except argparse.ArgumentTypeError as exc:
+        return str(exc)
+    if get("force") in (True, "1", "on", "true"):
+        flags.append("--force")
+        sel["force"] = True
+        warnings.insert(0, RESCORE_WARNINGS["force"])
+    return flags, sel, warnings
+
+
+# Above either of these, the confirm button says what it spends instead of "OK".
+BIG_RESCORE_JOBS = 200
+BIG_RESCORE_USD = 5.0
