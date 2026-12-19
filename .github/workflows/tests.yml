@@ -26,9 +26,6 @@ jobs:
   pytest:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    # Windows support is being built (see TODO.md); until it lands, a Windows failure is the
-    # expected to-do list, not a broken build. Remove this once Windows is green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       # Keep going when one job fails: the whole point is to see every platform's result.
       fail-fast: false

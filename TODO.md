@@ -366,12 +366,12 @@ when read, so they only linger for a run no process ever looked at again. Discus
 
 ## Native Windows support (in progress)
 
-The app doesn't start on Windows: `runlock.py` imports `fcntl`, and the entry points are bash.
-Worse once past that: `os.kill(pid, 0)` — the scheduler's "is the run alive?" check —
-TERMINATES the process on Windows, and a posting title the console code page can't encode
-crashes a fetch whose output goes to a log. The plan: make most fixes one code path on every
-OS (a Python run-wrapper instead of `/bin/sh`, UTF-8 throughout, retried `os.replace`), put
-what genuinely differs behind a small `lib/osdeps.py` (file lock, process liveness, stopping a
-process tree, detached spawn — via `psutil`), add `.cmd` twins of the `.sh` entry points, and
-let `.github/workflows/tests.yml`'s Windows runner be the Windows machine nobody here has. The
-Windows job is `continue-on-error` until this lands. Discussed: 2026-12-19.
+The suite passes on Windows in CI as of 2026-12-19 (Python 3.11 and 3.14; 22 tests skipped
+as POSIX by nature — signals, zombies, chmod, cron, and `time.tzset`, so the weekly report's
+timezone bucketing is exercised on macOS/Linux only). What the code-level work changed:
+`lib/osdeps.py` (file lock, process liveness with start time, tree-stop, detached spawn, via
+`psutil`), the Python run wrapper, UTF-8 throughout, portable `strftime`, `tzdata` on
+Windows, forward-slash paths in config. Still to do: `.cmd` twins of the `.sh` entry points,
+the setup wizard's done page without a cron line on Windows, and a README section. Beyond
+that, CI proves the mechanisms but not the experience — the first real Windows user is the
+final test. Discussed: 2026-12-19.
