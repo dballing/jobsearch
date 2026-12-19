@@ -17,6 +17,8 @@
     below can't start a run. It starts when the app is started with <code>./run_app.sh</code>.
   </div>
   {% endif %}
+  {#- cron_lines is read fresh for this page, so after editing the crontab, coming here is how
+     to check — the notice on other pages follows within CRON_RECHECK_SECONDS. -#}
   {% if cron_lines and settings.get('enabled', True) %}
   <div class="alert alert-warning small">
     <strong>Your crontab still runs ingest.</strong> The app now does this itself while it's

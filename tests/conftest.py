@@ -139,6 +139,7 @@ def _no_real_crontab(monkeypatch):
     import app
     monkeypatch.setattr(app, "_read_crontab", lambda: "")
     monkeypatch.setitem(app._cron_memo, "lines", None)
+    monkeypatch.setitem(app._cron_memo, "read_at", 0.0)
 
 
 @pytest.fixture(autouse=True)

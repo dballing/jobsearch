@@ -356,3 +356,28 @@ def test_bad_forms_are_refused_in_the_clis_own_words(form, why):
 def test_each_scope_selects_what_the_cli_would(scope, key):
     flags, sel, _ = scheduler.rescore_argv({"scope": scope}, [])
     assert sel == {key: True} and len(flags) == 1
+
+
+def test_removing_the_cron_line_clears_the_notice_without_a_restart(client, db_rows,
+                                                                    monkeypatch):
+    """Following the notice's own advice must be enough: the Runs page re-reads at once,
+    and other pages within CRON_RECHECK_SECONDS — not only after the app restarts."""
+    tab = {"text": "0 * * * * /x/ingest.sh\n"}
+    monkeypatch.setattr(app, "_read_crontab", lambda: tab["text"])
+    assert b"Your crontab still runs ingest" in client.get("/").data
+    tab["text"] = "# 0 * * * * /x/ingest.sh\n"                # commented out: not active
+    assert b"/x/ingest.sh" not in client.get("/runs").data   # the Runs page reads fresh
+    assert b"Your crontab still runs ingest" not in client.get("/").data
+
+    tab["text"] = "0 * * * * /x/ingest.sh\n"
+    monkeypatch.setitem(app._cron_memo, "read_at", 0.0)       # the recheck interval has passed
+    assert b"Your crontab still runs ingest" in client.get("/").data
+
+
+def test_ordinary_pages_reuse_a_recent_reading(client, db_rows, monkeypatch):
+    reads = []
+    monkeypatch.setattr(app, "_read_crontab", lambda: reads.append(1) or "")
+    for _ in range(3):
+        client.get("/runs/status")
+        client.get("/")
+    assert len(reads) == 1

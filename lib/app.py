@@ -1248,20 +1248,31 @@ def _read_crontab() -> str:
     return out.stdout if out.returncode == 0 else ""
 
 
-_cron_memo: "dict[str, list[str] | None]" = {"lines": None}
+_cron_memo: dict = {"lines": None, "read_at": 0.0}
+# How long a crontab reading is reused on ordinary pages. Short enough that removing the line
+# (the thing the notice asks for) clears the notice within minutes, with no restart; long
+# enough that the butter bar's 30s poll and every page render don't each fork `crontab -l`.
+CRON_RECHECK_SECONDS = 300
 
 
-def cron_ingest_lines() -> list[str]:
-    """Crontab lines that still run ingest.sh, read once per process.
+def cron_ingest_lines(*, fresh: bool = False) -> list[str]:
+    """ACTIVE crontab lines that still run ingest.sh: a commented-out line runs nothing, so
+    it doesn't count.
 
     With the scheduler on, such a line means two things do one job: harmless (whichever starts
     second finds the writer lock held and skips), but every skip is noise in a log, and the
     whole point of the scheduler is that there's no cron line to maintain. The app never edits
     the crontab — it's the user's file, and may hold lines for other things.
+
+    Re-read every CRON_RECHECK_SECONDS, and always when `fresh` (the Runs page passes it, so
+    going there to check after editing the crontab shows the truth at once). It used to be
+    read once per process, so following the notice's own advice left it up until a restart.
     """
-    if _cron_memo["lines"] is None:
+    if fresh or _cron_memo["lines"] is None or \
+            time.time() - _cron_memo["read_at"] >= CRON_RECHECK_SECONDS:
         _cron_memo["lines"] = [ln.strip() for ln in _read_crontab().splitlines()
                                if "ingest.sh" in ln and not ln.lstrip().startswith("#")]
+        _cron_memo["read_at"] = time.time()
     return _cron_memo["lines"]
 
 
@@ -1365,7 +1376,7 @@ def runs_page():
         "runs.html", status=run_status(), runs=scheduler.last_runs(db, 50),
         due=due, settings=_scheduler_settings(cfg), note=_scheduler_note,
         problem=_scheduler.last_problem if _scheduler is not None else None,
-        cron_lines=cron_ingest_lines(),
+        cron_lines=cron_ingest_lines(fresh=True),
         searches=[{"id": s.id, "name": s.name} for s in cfg.searches],
         statuses=rescore_viability_statuses(), scopes=scheduler.RESCORE_SCOPES)
 
