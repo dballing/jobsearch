@@ -1,0 +1,49 @@
+# The test suite on macOS, Linux and Windows, on every push.
+#
+# Why this exists: the app is developed on macOS, and nobody working on it has a Windows (or
+# Linux) machine. These runners ARE the Windows machine — the tests that spawn real processes
+# (the run lock contended across processes, the scheduler's run wrapper, Stop) are what prove
+# the platform-specific parts work, which can't be reasoned out with confidence.
+#
+# Free: GitHub-hosted runners cost nothing for a public repository. It needs NO secrets, and
+# must never be given any: the suite is hermetic (conftest points the app at a throwaway
+# config and database, and stubs every network call that would carry a credential), and the
+# one live check — Anthropic's public pricing page — is unauthenticated and tolerates being
+# offline. A red result here is information, not a gate: nothing blocks a push.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:        # a "Run workflow" button on the Actions tab
+
+# Read-only: this workflow can't push, comment, or publish anything — including when it runs
+# for a pull request from someone else's fork.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    # Windows support is being built (see TODO.md); until it lands, a Windows failure is the
+    # expected to-do list, not a broken build. Remove this once Windows is green.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      # Keep going when one job fails: the whole point is to see every platform's result.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+        # The floor (tomllib arrived in 3.11) and what the app is actually run on.
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      # pytest directly, not ./run_tests.sh: that's bash, and Windows has none. pytest.ini
+      # carries testpaths and pythonpath, so a bare run is the same suite.
+      - run: python -m pytest -q -ra
