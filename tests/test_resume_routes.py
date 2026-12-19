@@ -18,6 +18,7 @@ checked once through the route so the two cannot drift.
 import os
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -175,6 +176,19 @@ def test_deleting_an_unused_resume_removes_the_row_and_the_file(client, install)
 
 def test_a_stored_resume_can_be_downloaded(client, install):
     stored = _upload(client, data=b"the real bytes").get_json()["resumes"][0]["stored_name"]
+    r = client.get(f"/settings/resume/{stored}")
+    assert r.status_code == 200 and r.data == b"the real bytes"
+
+
+def test_a_resume_downloads_when_the_config_path_is_relative(client, install, monkeypatch):
+    """How the app really runs: in the repo, with a bare "config.toml". Every other test here has
+    an absolute one, which is how a 500 on every real download went unnoticed."""
+    canonical, config_dir = install
+    stored = _upload(client, data=b"the real bytes").get_json()["resumes"][0]["stored_name"]
+    monkeypatch.chdir(config_dir)
+    monkeypatch.setattr(app, "_config_path", Path(canonical.name))
+    monkeypatch.setattr(app, "_active_config", config.load_config(canonical.name))
+    assert not app.current_config().aliases_path.is_absolute()
     r = client.get(f"/settings/resume/{stored}")
     assert r.status_code == 200 and r.data == b"the real bytes"
 

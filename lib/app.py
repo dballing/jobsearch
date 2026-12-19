@@ -4446,7 +4446,10 @@ def download_resume(stored_name: str):
     path = resume_store.store_dir(cfg.aliases_path.parent) / os.path.basename(stored_name)
     if not path.is_file():
         abort(404)
-    return send_file(path, as_attachment=True,
+    # Absolute, because Flask resolves a relative path against lib/ (the app's root), not the
+    # working directory the check above used. The config path is normally a bare "config.toml",
+    # so this one IS relative: the file was found, then 500'd on every download.
+    return send_file(os.path.abspath(path), as_attachment=True,
                      download_name=os.path.basename(stored_name))
 
 
