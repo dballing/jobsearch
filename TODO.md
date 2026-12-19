@@ -251,10 +251,31 @@ was unquoted, so it broke on a repo path containing spaces, which this one has. 
 same lesson the relocation dialog taught: render the thing and read it.
 
 **Not done, deliberately:** no wizard for an existing install (changing a working config is what
-`/settings` is for), and no creating Apify tasks from here — that needs an actor choice and a
-scraper configuration which belong on apify.com, so the page explains and links.
+`/settings` is for), and no creating Apify tasks from the wizard. That needs an actor choice and
+a scraper configuration, too much for a first-run page. It's the settings page's Apify tab now,
+and step 3 says to leave the task blank and use that once setup is done.
 
 Discussed: 2026-12-18.
+
+## Next: maintaining Apify tasks from the Apify tab
+
+The tab (2026-12-18) shows the account, adopts existing tasks and schedules into the scheme
+(one-click fixes for the findings that have a safe one), and creates a task + schedule + feed.
+Deliberately left for this phase, in the same tab:
+
+- Editing any setting of an existing task (titles, exclusions, limit), not only the adoption
+  fixes. Same guards as adopt: re-read and `modifiedAt`, a backup, a PUT that keeps every key
+  it was not asked to change, and a re-read for the report.
+- Enabling, disabling and deleting tasks and schedules. A delete should check which feeds
+  read it, the way removing a search reports what stays.
+- Adding a region to an existing schedule, attaching a new schedule to an existing task, and
+  changing a cadence. A cadence change has to move every region's `timeRange` with it, or it
+  reintroduces the exact finding adopt fixes.
+- Splitting a schedule that would exceed Apify's per-schedule task cap into siblings, and
+  extending the feed's `schedule_name` list to match (see "Outgrowing one schedule").
+- Showing each task's spend cap (`maxTotalChargeUsd`) and recent run cost from the spend
+  ledger. Never a dollar *estimate* on a confirmation, for the reason the create dialog
+  quotes a job ceiling instead.
 
 ## Done: the app can bootstrap an empty database (2026-12-18)
 

@@ -46,6 +46,10 @@ class Inert:
     # Did the USER write this key, or is it a shipped/inherited value sitting behind the
     # gate? Same fact, two audiences — see the module docstring.
     declared: bool = True
+    # A settings-page tab where the fix is made (``"apify"`` → ``/settings#apify``), or None
+    # for "the settings page" in general. A name, not a URL: this module is pure and knows no
+    # routes, so the shell turns it into a link.
+    target: str | None = None
 
 
 # Gate → the keys it switches off, within one stanza. Written as data because the interesting
@@ -201,5 +205,9 @@ def install_notes(has_api_token: bool, searches: "tuple[tuple[str, int], ...]",
                  f"Apify task to "
                  + (f"“{searches[0][0]}”" if len(searches) == 1 else "one of your searches")
                  + "."),
-            gate=None))
+            gate=None,
+            # The Apify tab both creates a task (with its feed) and lists the ones you already
+            # have. Only with a token: without one that tab can show nothing, and the token
+            # note above already sends the reader to the right place.
+            target="apify" if has_api_token else None))
     return notes

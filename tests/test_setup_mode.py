@@ -885,6 +885,50 @@ out['wizard'] = client.get('/initial-setup').status_code
     assert out["wizard"] == 302
 
 
+def test_a_token_but_no_feed_sends_you_to_the_apify_tab(tmp_path):
+    """With a token, the fix for "no search has a feed" is on the Apify tab — it creates a task
+    and its feed, and lists the tasks you already have — so the notice's button goes there, and
+    so does the done page's sentence. The other direction is in the test above: with no token
+    that tab can show nothing, so the button stays on the page in general.
+
+    A link target is asserted, not presentation: the button is the point of the notice."""
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\napi_token = "apify_api_NOT-A-REAL-TOKEN"\n'
+        '\n[[searches]]\nsearch_id = "one"\nsearch_name = "One"\n'
+        'search_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+client = app.app.test_client()
+out['targets'] = [n.target for n in app._inert_install()]
+out['index'] = client.get('/').get_data(as_text=True)
+out['done'] = client.get('/initial-setup/done').get_data(as_text=True)
+""")
+    assert out["targets"] == ["apify"]
+    assert 'href="/settings#apify"' in out["index"]
+    assert "Open the Apify tab" in out["index"]
+    assert 'href="/settings#apify"' in out["done"]
+
+
+def test_without_a_token_the_notice_does_not_point_at_the_apify_tab(tmp_path):
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n'
+        'search_name = "One"\nsearch_config_file = "searches/one.toml"\n', encoding="utf-8")
+    out = _probe(config_path, """
+app.app.config['TESTING'] = True
+out['index'] = app.app.test_client().get('/').get_data(as_text=True)
+""")
+    assert "Nothing will arrive yet" in out["index"]
+    assert "#apify" not in out["index"]
+
+
 def test_a_complete_install_gets_no_notice_at_all(tmp_path):
     """The false-positive direction, which matters more: this is on every page of the app, so
     a wrong note is a permanent banner on a working install.

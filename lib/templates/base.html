@@ -208,8 +208,12 @@
       ℹ️ <strong>Nothing will arrive yet.</strong>
       {% for note in inert_install %}{{ note.why }} {% endfor %}
     </div>
+    {#- The first note that names a tab decides the button; with none, the page itself. -#}
+    {%- set target = inert_install | selectattr('target') | map(attribute='target') | first %}
     <a class="btn btn-sm btn-primary flex-shrink-0"
-       href="{{ url_for('settings') }}">Settings</a>
+       href="{{ url_for('settings') }}{{ '#' ~ target if target }}">
+      {{- 'Open the Apify tab' if target == 'apify' else 'Settings' -}}
+    </a>
   </div>
   {%- endif %}
   {% if config_drift %}

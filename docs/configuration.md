@@ -40,7 +40,9 @@ serve. The steps are:
    without one, postings arrive unrated and everything else works. Not checked here — a wrong
    key shows up the first time something uses it, and AI is fail-soft throughout.
 3. **Your first search** — an id, a name, your criteria, and optionally one Apify task to read.
-   This is the step that produces a config the app can load. With scoring on, it also offers
+   If your account has no tasks yet, leave the task blank: once setup is done, the settings
+   page's [Apify tab](#creating-and-adopting-apify-tasks-the-apify-tab) can create one and add
+   its feed for you. This is the step that produces a config the app can load. With scoring on, it also offers
    the recommended scoring model (ticked, with its price beside the default's). Leaving it
    ticked writes `[viability].model` into that search's own file, so it changes scoring only.
    Unticking it leaves the search to inherit `[ai].model`. The offer is not shown if the
@@ -64,7 +66,8 @@ Two things are worth knowing about how it works, because both are visible:
 - **It is for a config that will not load, not for a thin one.** With a working config,
   `/initial-setup` hands you to the settings page instead. A config that loads but can never
   bring a job in — no Apify token, or no search with a feed — is a different problem with a
-  different answer: an app-wide notice saying so, with a link to the setting that fixes it. An
+  different answer: an app-wide notice saying so, with a link to where it's fixed (the Apify
+  tab, when a token is set and only the feed is missing). An
   install upgrading from the pre-split single-file layout is a third: that one still refuses to
   start, naming `--splitlenses`, because it has a real database full of jobs and a setup page
   would be the wrong advice.
@@ -394,6 +397,115 @@ actor            = "careersite"
 ```
 
 The ingest script fetches each run's INPUT record from Apify and extracts the label field. The field is passed through to the actor, which silently ignores it. Existing tasks with a hardcoded `label` and no `label_from_input` are unaffected.
+
+## Creating and adopting Apify tasks (the Apify tab)
+
+The settings page's **Apify** tab (`/settings#apify`) shows what is on your Apify account and
+can create new tasks there, so you don't have to leave the app to get a search fetching. It is
+the one settings tab that isn't a config file. Its contents are read from Apify the first time
+you open it (one request per task and schedule) and cached for a day. **Re-read from Apify**
+drops that cache, which is what you want after changing something on apify.com.
+
+### The scheme
+
+Everything the tab creates, and everything it checks, follows the arrangement described in
+[Generic tasks](#generic-tasks-with-per-schedule-labels):
+
+- A **task** holds what to search for: titles, exclusions, employment type, seniority
+  (LinkedIn), and the most jobs per run (`limit`).
+- Its **schedule** says how often, and has **one action per region**. Each action passes that
+  region's `locationSearch` / `locationExclusionSearch` / `aiWorkArrangementFilter`, a
+  `_jobsearch_label`, and its own `timeRange`.
+- The **feed** reads the task with `label_from_input = "_jobsearch_label"` and
+  `schedule_name = [<the schedule>]`.
+
+**The search window (`timeRange`) goes on each region's action, not on the task.** The window
+that's right depends on how often the schedule runs, and one task can be run by schedules with
+different cadences. The task itself carries a neutral `24h`, which only a manual run uses.
+
+### How often, and what it costs
+
+Apify bills for every job a run returns, including ones an earlier run already returned.
+De-duplication happens later, in ingest. So each cadence pairs with the narrowest window that
+still survives **one missed run**, and the tab shows what that overlap costs:
+
+| Cadence | cron (UTC) | Window | Each job billed up to |
+|---|---|---|---|
+| Every 30 minutes | `6,36 * * * *` | `1h` | ~2× |
+| Twice a day | `6 6,18 * * *` | `24h` | ~2× |
+| Every 6 hours | `6 */6 * * *` | `24h` | ~4× |
+| Daily | `6 6 * * *` | `7d` | ~7× |
+
+There is **no hourly** preset. Hourly pairs either with `1h`, which loses jobs whenever a run is
+missed, or with `24h`, which bills each job ~24×. **`6m` is never used.** It's a backfill window,
+and with it the LinkedIn actor refuses description search and returns nothing.
+
+The confirmation before creating quotes a daily **job** ceiling: `limit` × runs a day × regions.
+It never quotes a dollar figure, because a guessed price on a spend dialog reads like a measured
+one. An optional per-run spend cap (`maxTotalChargeUsd`) makes Apify stop any run that would
+bill past it.
+
+### Creating a task
+
+Choose the kind (LinkedIn or career sites; it decides which scraper runs, and is never guessed),
+name the task, say what to search for, pick a cadence, and add one or more regions. Each region
+gets a short label: its jobs are filed under that label in the filter bar. Then either choose
+which search reads it, or leave that for later. You can also create it **disabled**, so nothing
+runs, and nothing is billed, until you switch it on at apify.com.
+
+Two settings are always written and never offered:
+
+- **`descriptionType = "text"`**. The LinkedIn actor returns no description at all when this is
+  empty, and a job with no description can't be scored.
+- **`aiEmploymentTypeFilter`**, never `EmploymentTypeFilter`. The actor's page says the old field
+  is *"Deprecated and removed on 22 February 2027"*. The new one filters on an AI-normalised
+  type, where the old one used the source's raw, country-specific value.
+
+Creation runs in three steps, and each failure is reported in the step's own terms:
+
+1. **The task.** If this fails, nothing exists.
+2. **The schedule.** If this fails, the task is deleted again, so nothing is left behind. If
+   that delete also fails, the message names the task, so you can remove it by hand.
+3. **The feed**, if you chose a search. It's written as `label = "unknown"` (the fallback) with
+   `label_from_input` and `schedule_name` set. If this step fails, the task and schedule still
+   exist, and the message tells you what to add by hand.
+
+A name already on your account is refused, and so is a search that already has a feed by that
+name. Both are checked before anything is written to Apify.
+
+### Adopting what you already have
+
+Each task and schedule card lists how it differs from the scheme. Where a difference has a safe
+fix, it gets an **Adopt** button; a card with more than one also gets **Adopt all**. Nothing
+about this is stored: the differences are worked out from the account each time the tab loads.
+
+| Finding | Fix |
+|---|---|
+| A schedule's regions have no window of their own, so they use the task's | Put the cadence's window on each region. Taken from the **cadence**, never copied from the task. Behaviour changes only if the task's window was wrong for the cadence, and the confirmation says so per region. |
+| A region's window is too narrow to survive a missed run | The same fix. |
+| A region's window is wider than its cadence needs (billing each job many times over) | Narrow it to the cadence's window. A separate fix from the one above, because it changes what is fetched and billed. |
+| A deprecated field that is a pure rename (`aiHasSalary` → `hasSalary`, `includeLinkedIn` → `includeCompanyDetails`) | Rename it. |
+| `EmploymentTypeFilter` | Rename it to `aiEmploymentTypeFilter`. The confirmation says that the meaning changes, and how long until the old field is removed. |
+| LinkedIn `descriptionType` isn't `text` | Set it. |
+| A cron that isn't one of the presets | Reported only. Changing your cadence is your call. |
+| A region with no label, while a feed reads labels from the input | Reported only. A label would have to be invented. |
+| A scraper the app doesn't read; a schedule that's disabled, read by no search, or runs a missing task; a task with no schedule | Shown as information. |
+
+Each fix asks first, showing the server's own description of the change. Then it:
+
+1. **re-reads the object** and refuses if it was changed on apify.com since the tab loaded (reload
+   the tab and look again);
+2. **saves the current version** to `~/.cache/jobsearch/apify-backups/<task|schedule>-<name>-<time>.json`,
+   so any fix can be undone by hand;
+3. changes **only** what the fix names, keeping every other region and setting as it was;
+4. **re-reads it again** and reports whether the finding is actually gone. Apify accepting the
+   request isn't taken as proof.
+
+A write that loses its connection is reported as possibly having happened, never retried.
+Reload the tab to see which way it went.
+
+The token needs permission to create and update tasks and schedules. A token Apify rejects
+outright, and one it accepts but won't let do this, get different messages.
 
 ## Global keys
 

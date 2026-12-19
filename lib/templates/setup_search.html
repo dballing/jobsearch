@@ -123,8 +123,9 @@
     {% if catalog_known %}
     <div class="form-text">
       {% if tasks %}Your account has {{ tasks | length }} task{{ '' if tasks | length == 1 else 's' }}.
-      {% else %}Your Apify account has no tasks yet — create one there first, then come back
-      and add the feed from the settings page.{% endif %}
+      {% else %}Your Apify account has no tasks yet. Leave this blank: once setup is done, the
+      settings page's <strong>Apify</strong> tab can create one and add its feed to this
+      search for you.{% endif %}
     </div>
     {% endif %}
   </div>

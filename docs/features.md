@@ -15,6 +15,8 @@ into a box you could accidentally post a mask from.
 It is only for a config that will not load. With a working one it hands you to the settings
 page instead. A config that loads but can never fetch anything — no token, or no search with a
 feed — gets an app-wide notice saying so rather than an empty jobs table with no explanation.
+With a token but no feed, the notice links straight to the settings page's Apify tab, which
+can create a task and its feed for you.
 
 See **[First run](configuration.md#first-run)** for the detail.
 
@@ -325,6 +327,13 @@ file last changed, so "which file do I edit for this?" is answered next to the s
 than in a separate index. The chosen tab is remembered in the address bar (`#lens-<id>`), so
 a reload during a save-and-refresh loop lands you back where you were, and a tab is a link you
 can send someone.
+
+**The Apify tab** (`#apify`) is the exception to one-tab-per-file. It shows your Apify account
+rather than a config file: each task, the schedules that run it, their regions, labels and
+windows, and which searches read it. It reports how each one differs from the standard setup,
+with an **Adopt** button where the fix is safe (each fix saves the old version first). It can
+also create a new task and schedule, and add the feed that reads them, in one go. See
+**[Creating and adopting Apify tasks](configuration.md#creating-and-adopting-apify-tasks-the-apify-tab)**.
 
 **Editing.** Change what you like and a save bar appears at the foot of the tab, counting
 your unsaved changes. **Save changes** writes that one file and keeps the version it replaced

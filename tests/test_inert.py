@@ -334,6 +334,13 @@ def test_no_feed_anywhere_is_reported_and_names_the_search_when_there_is_only_on
     assert len(many) == 1 and "one of your searches" in many[0].why
 
 
+def test_the_no_feed_note_points_at_the_apify_tab_only_when_there_is_a_token():
+    """That tab creates a task with its feed — but without a token it can show nothing, and
+    the token note is already sending the reader to the right place."""
+    assert [n.target for n in inert.install_notes(True, (("a", 0),))] == ["apify"]
+    assert [n.target for n in inert.install_notes(False, (("a", 0),))] == [None, None]
+
+
 def test_both_problems_are_reported_together():
     """A fresh install that skipped step one of the wizard has both, and being told about one
     at a time would mean fixing it only to be told about the next."""

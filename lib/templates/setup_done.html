@@ -19,8 +19,10 @@
 <p class="small text-body-secondary">
   {% if has_token %}
     {% if feeds %}Reads the results your Apify task has already produced.
-    {% else %}You have no feeds configured yet — add one on your search’s settings tab first,
-    or this has nothing to read.{% endif %}
+    {% else %}You have no feeds configured yet, so this has nothing to read. The
+    <a href="{{ url_for('settings') }}#apify">Apify tab</a> in settings can create a task and
+    add its feed to your search; a task you already have is added on your search’s own tab.
+    {% endif %}
   {% else %}
     No Apify token is saved, so this will not fetch anything. Paste one on the settings page,
     or add postings by hand from the jobs list.
