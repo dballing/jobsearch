@@ -603,6 +603,96 @@ def test_an_adopted_fetch_launched_without_a_chain_stays_without_one(env, monkey
     assert adopt_then_end(env, monkeypatch, chain=0, code=0).calls == []
 
 
+def ended_unseen(env, *, code=0, **kw):
+    """A run that finished (writing `code`, or nothing for None) while no app was open."""
+    rid = open_row(env, 999999, **kw)
+    if code is not None:
+        with open(scheduler.exit_path_for(env.db, rid), "w") as fh:
+            fh.write(str(code))
+    return rid
+
+
+def reopen(env):
+    """Start the app again; returns the scripts it launched by itself."""
+    sp = Spawner()
+    r = runner(env, sp)
+    r.adopt_orphans()
+    wait_idle(r)
+    return [cmd(c[0])[1] for c in sp.calls]
+
+
+def test_a_fetch_that_finished_while_the_app_was_closed_still_gets_its_scoring(env):
+    """Closing the app window quits the app but not the fetch. Reopened after it ended, the app
+    recorded "ok" and dropped the scoring that was meant to follow."""
+    rid = ended_unseen(env, chain=1)
+    assert reopen(env) == [scheduler.SCRIPTS["rescore"]]
+    first, second = rows(env.db)
+    assert first["outcome"] == "ok"
+    assert second["chain_id"] == rid and second["trigger"] == "scheduled"
+    assert reopen(env) == []                                  # once, not at every start
+
+
+@pytest.mark.parametrize("kw", [dict(chain=0), dict(chain=1, code=1), dict(chain=1, code=-15),
+                                dict(chain=1, code=None), dict(chain=1, kind="rescore")],
+                         ids=["no-chain", "failed", "stopped", "unknown", "not-a-fetch"])
+def test_no_scoring_is_owed_after_a_run_ended_unseen(env, kw):
+    ended_unseen(env, **kw)
+    assert reopen(env) == []
+
+
+def test_several_fetches_ended_unseen_owe_one_scoring_run(env):
+    ended_unseen(env, chain=1)
+    newest = ended_unseen(env, chain=1)
+    assert reopen(env) == [scheduler.SCRIPTS["rescore"]]
+    assert rows(env.db)[-1]["chain_id"] == newest
+
+
+def test_only_the_newest_fetch_decides_whether_scoring_is_owed(env):
+    ended_unseen(env, chain=1)
+    ended_unseen(env, chain=0)
+    assert reopen(env) == []
+
+
+def test_scoring_started_since_the_fetch_is_not_repeated(env):
+    ended_unseen(env, chain=1)
+    ended_unseen(env, kind="rescore")
+    assert reopen(env) == []
+
+
+def test_a_skipped_run_neither_is_the_newest_fetch_nor_counts_as_scoring(env):
+    ended_unseen(env, chain=1)
+    c = sqlite3.connect(env.db)
+    for kind in ("ingest", "rescore"):
+        c.execute("INSERT INTO scheduler_runs (kind, trigger, started_at, ended_at, outcome) "
+                  "VALUES (?, 'scheduled', 'x', 'x', 'skipped')", (kind,))
+    c.commit()
+    c.close()
+    assert reopen(env) == [scheduler.SCRIPTS["rescore"]]
+
+
+def test_owed_scoring_does_not_start_beside_a_run_still_going(env, monkeypatch):
+    open_row(env, os.getpid(), kind="rescore")                # alive: adopted, holds the slot
+    ended_unseen(env, chain=1)
+    monkeypatch.setattr(scheduler, "_pid_alive", lambda pid, created=None: pid == os.getpid())
+    monkeypatch.setattr(scheduler, "_writer_lock_held", lambda db: True)
+    monkeypatch.setattr(scheduler.Runner, "_watch_orphan", lambda self, rid, pid: None)
+    sp = Spawner()
+    runner(env, sp).adopt_orphans()
+    assert sp.calls == [] and len(rows(env.db)) == 2          # not even a "skipped" row
+
+
+def test_a_failure_while_picking_up_old_runs_does_not_end_scheduling(env, monkeypatch):
+    s = make(env, Clock(at(9, 22)))
+    looped = threading.Event()
+    monkeypatch.setattr(s, "_loop", looped.set)
+
+    def broken():
+        raise OSError("log not writable")
+    monkeypatch.setattr(s.runner, "adopt_orphans", broken)
+    assert s.start() is True
+    assert looped.wait(5) and "log not writable" in s.last_problem
+
+
 def test_without_an_exit_file_it_is_honestly_unknown(env):
     open_row(env, 999999)
     runner(env, Spawner()).adopt_orphans()

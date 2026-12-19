@@ -364,7 +364,9 @@ class Runner:
         """Rows a previous instance left without an end. A run whose pid is alive while the
         writer lock is held is still going: watch it and report it like our own. Otherwise it
         ended while nobody was looking — record the exit code it wrote for itself (the wrapper's
-        file), or, honestly, 'unknown' if there is none."""
+        file), or, honestly, 'unknown' if there is none — and start the scoring it was owed."""
+        succeeded = {}                 # ended unseen with code 0: {run id: its row}
+        owed = None
         conn = _connect(self.db_path)
         try:
             rows = conn.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NULL "
@@ -388,8 +390,29 @@ class Runner:
                 else:
                     code = read_exit(self.db_path, r["id"])
                     self._finish(conn, r["id"], code, _outcome(code))
+                    if code == 0:
+                        succeeded[r["id"]] = r
+            owed = self._scoring_owed(conn, succeeded)
         finally:
             conn.close()
+        # `launch` refuses by itself if a run adopted above holds the slot.
+        if owed is not None:
+            self.launch("rescore", owed["trigger"] or "scheduled", reason="after the fetch",
+                        chain_id=owed["id"])
+
+    @staticmethod
+    def _scoring_owed(conn, succeeded: dict):
+        """The fetch whose "then score" nobody was around to act on, or None. Ordinary in the
+        app window, where closing it quits: the fetch outlives the app and ends with nothing
+        watching. Only the NEWEST fetch counts (one scoring run covers everything unscored), and
+        only if no scoring has started since. A `skipped` row never ran, so it counts as neither."""
+        newest = conn.execute("SELECT id, chain FROM scheduler_runs WHERE kind = 'ingest' AND "
+                              "outcome IS NOT 'skipped' ORDER BY id DESC LIMIT 1").fetchone()
+        if newest is None or newest["id"] not in succeeded or not newest["chain"]:
+            return None
+        scored = conn.execute("SELECT 1 FROM scheduler_runs WHERE kind = 'rescore' AND id > ? "
+                              "AND outcome IS NOT 'skipped'", (newest["id"],)).fetchone()
+        return None if scored else succeeded[newest["id"]]
 
     # ── launching ─────────────────────────────────────────────────────────────────────
     def launch(self, kind: str, trigger: str, *, flags=(), reason: "str | None" = None,
@@ -652,7 +675,12 @@ class Scheduler:
         if not self.take_leadership():
             return False
         self._started = True
-        self.runner.adopt_orphans()
+        try:
+            self.runner.adopt_orphans()
+        except Exception as exc:
+            # It can launch a run, so it can fail like one (an unwritable log, say). That must
+            # not cost the loop below: `_started` is already set, so nothing would retry.
+            self.last_problem = f"{type(exc).__name__}: {exc}"
         threading.Thread(target=self._loop, daemon=True, name="jobsearch-scheduler").start()
         return True
 
