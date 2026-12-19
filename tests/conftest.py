@@ -13,6 +13,8 @@ import tempfile
 
 import pytest
 
+from fixtures.tomlpath import toml_path
+
 # Must happen at conftest import — before test modules do `import app`.
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="jobsearch-tests-"))
 _REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -89,7 +91,7 @@ name = "RemoteHunter"
     '[viability]\nenabled = false\n\n[[tasks]]\nname = "sample-task"\n')
 (_TMP / "aggregators.toml").write_text(_AGGREGATORS)
 (_TMP / "config.toml").write_text(
-    f'[basics]\ndb_path = "{_TMP / "jobs.db"}"\nuploads_dir = "{_TMP / "uploads"}"\n'
+    f'[basics]\ndb_path = {toml_path(_TMP / "jobs.db")}\nuploads_dir = {toml_path(_TMP / "uploads")}\n'
     + 'api_token = "apify_api_NOT-A-REAL-TOKEN"\nusername = "sampleuser"\n'
     + f'\n[[searches]]\nsearch_id = "{TEST_SEARCH_ID}"\n'
       f'search_name = "default"\nsearch_config_file = "searches/default.toml"\n'

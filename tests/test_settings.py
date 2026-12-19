@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.tomlpath import toml_path
+
 import ai_config
 import settings_schema as ss
 from config import (EXTRACTABLE_FIELDS, load_config, load_lens_defaults,
@@ -61,7 +63,7 @@ def _path_b(tmp_path, *, secrets=True) -> Path:
     canonical.write_text(
         "[basics]\n"
         + (f'api_token = "{FAKE_APIFY}"\n' if secrets else "")
-        + f'db_path = "{tmp_path / "jobs.db"}"\nuploads_dir = "{tmp_path / "up"}"\n'
+        + f'db_path = {toml_path(tmp_path / "jobs.db")}\nuploads_dir = {toml_path(tmp_path / "up")}\n'
           "auto_ghost_days = 42\n\n"
           "[ai]\n"
         + (f'api_key = "{FAKE_ANTHROPIC}"  # inline comment\n' if secrets else "")
@@ -95,7 +97,7 @@ def _single_lens(tmp_path, *, lens: str = '[viability]\nenabled = true\n'
     p.write_text(
         "[basics]\n"
         f'api_token = "{FAKE_APIFY}"\n'
-        f'db_path = "{tmp_path / "jobs.db"}"\nuploads_dir = "{tmp_path / "up"}"\n\n'
+        f'db_path = {toml_path(tmp_path / "jobs.db")}\nuploads_dir = {toml_path(tmp_path / "up")}\n\n'
         "[[searches]]\n"
         'search_id = "solo"\nsearch_name = "My job search"\n'
         'search_config_file = "searches/solo.toml"\n',
@@ -692,7 +694,7 @@ def test_renders_for_a_nearly_empty_config(tmp_path, monkeypatch):
     (tmp_path / "searches").mkdir()
     (tmp_path / "searches" / "solo.toml").write_text("", encoding="utf-8")
     p = tmp_path / "config.toml"
-    p.write_text(f'[basics]\ndb_path = "{tmp_path / "jobs.db"}"\n'
+    p.write_text(f'[basics]\ndb_path = {toml_path(tmp_path / "jobs.db")}\n'
                  '[[searches]]\nsearch_id = "solo"\n'
                  'search_config_file = "searches/solo.toml"\n', encoding="utf-8")
     _arm(monkeypatch, p)

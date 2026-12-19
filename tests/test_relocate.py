@@ -17,6 +17,8 @@ import tomllib
 
 import pytest
 
+from fixtures.tomlpath import toml_path
+
 import app
 import config
 import ingest
@@ -297,7 +299,7 @@ def relocatable(config_file, tmp_path, monkeypatch):
     uploads.mkdir(exist_ok=True)
     (uploads / "cv.pdf").write_bytes(b"pdf")
     canonical = config_file(
-        f'[basics]\ndb_path     = "{db}"\nuploads_dir = "{uploads}"\n',
+        f'[basics]\ndb_path     = {toml_path(db)}\nuploads_dir = {toml_path(uploads)}\n',
         lens='[viability]\nenabled = false\n')
     monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
     monkeypatch.setattr(app, "_active_mtime", 0.0)
@@ -377,7 +379,7 @@ def test_moving_the_database_writes_the_path_and_repoints_the_process(
     status, _ = _move(client, field="basics.db_path", to=str(dest), mode="move")
     assert status == 200
     assert dest.exists() and not db.exists()
-    assert f'db_path     = "{dest}"' in canonical.read_text()
+    assert f'db_path     = {toml_path(dest)}' in canonical.read_text()
     assert app.DB_PATH == str(dest)
     assert app.config_drift() == []          # nothing is stale — the data really did move
     assert client.get("/").status_code == 200
@@ -534,7 +536,7 @@ def test_a_path_the_file_never_declared_is_not_offered_a_reset(config_file, clie
     """With nothing in the file, "go back to the default" is already where you are — the row
     would be a button that does nothing, so the preview reports it as undeclared."""
     db = _db_with(tmp_path, name="only.db")
-    canonical = config_file(f'[basics]\ndb_path = "{db}"\n',
+    canonical = config_file(f'[basics]\ndb_path = {toml_path(db)}\n',
                             lens='[viability]\nenabled = false\n')
     monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
     monkeypatch.setattr(app, "_active_mtime", 0.0)
@@ -572,7 +574,7 @@ def named_db(config_file, tmp_path, monkeypatch):
     uploads.mkdir()
     (uploads / "cv.pdf").write_bytes(b"pdf")
     canonical = config_file(
-        f'[basics]\ndb_path     = "{db}"\nuploads_dir = "{uploads}"\n',
+        f'[basics]\ndb_path     = {toml_path(db)}\nuploads_dir = {toml_path(uploads)}\n',
         lens='[viability]\nenabled = false\n')
     monkeypatch.setattr(app, "_active_config", app.load_config(canonical))
     monkeypatch.setattr(app, "_active_mtime", 0.0)
@@ -634,7 +636,7 @@ def test_no_relocation_ever_leaves_a_pinned_path_undeclared(named_db, client, tm
 # button rather than mutating config.toml inside a page load.
 
 def test_an_undeclared_path_is_reported(config_file, tmp_path):
-    canonical = config_file(f'[basics]\nuploads_dir = "{tmp_path}"\n',
+    canonical = config_file(f'[basics]\nuploads_dir = {toml_path(tmp_path)}\n',
                             lens='[viability]\nenabled = false\n')
     assert config.undeclared_pinned_paths(canonical) == ("db_path",)
 
@@ -642,7 +644,7 @@ def test_an_undeclared_path_is_reported(config_file, tmp_path):
 def test_a_bare_top_level_key_counts_as_declared(config_file, tmp_path):
     """Pre-[basics] configs keep these at the top level and `_flatten_basics` lifts them at
     load, so treating a bare key as undeclared would make --fixbasics look like a regression."""
-    canonical = config_file(f'db_path = "{tmp_path / "j.db"}"\nuploads_dir = "{tmp_path}"\n',
+    canonical = config_file(f'db_path = {toml_path(tmp_path / "j.db")}\nuploads_dir = {toml_path(tmp_path)}\n',
                             lens='[viability]\nenabled = false\n')
     assert config.undeclared_pinned_paths(canonical) == ()
 
@@ -673,7 +675,7 @@ def test_materializing_twice_is_a_no_op(config_file, tmp_path):
 def test_materializing_leaves_a_declared_path_alone(config_file, tmp_path):
     """Only the MISSING ones are written. A user who set an absolute path keeps it."""
     mine = str(tmp_path / "mine.db")
-    canonical = config_file(f'[basics]\ndb_path = "{mine}"\n',
+    canonical = config_file(f'[basics]\ndb_path = {toml_path(mine)}\n',
                             lens='[viability]\nenabled = false\n')
     written, err = config.materialize_pinned_paths(canonical)
     assert err is None and written == ("uploads_dir",)

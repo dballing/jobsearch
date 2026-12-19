@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fixtures.tomlpath import toml_path
+
 import ingest as ing
 import runlock
 
@@ -98,7 +100,7 @@ def test_ingest_releases_the_lock_before_reformatting(jobs_db, monkeypatch, caps
 def _scoring_install(lens_config, tmp_path):
     db = tmp_path / "jobs.db"
     cfg = lens_config(
-        system=f'[basics]\ndb_path = "{db}"\nuploads_dir = "{tmp_path / "up"}"\n'
+        system=f'[basics]\ndb_path = {toml_path(db)}\nuploads_dir = {toml_path(tmp_path / "up")}\n'
                '[ai]\napi_key = "sk-ant-test"\n',
         lens='[viability]\nenabled = true\nprompt = "candidate"\n'
              'location_prompt = "anywhere in the US"\n')

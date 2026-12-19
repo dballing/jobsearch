@@ -10,6 +10,7 @@ import pytest
 import requests
 
 import ingest
+from fixtures.tomlpath import toml_path
 
 
 def _run_main_with_task_fetch_raising(exc, tmp_path, monkeypatch, capsys):
@@ -24,7 +25,7 @@ def _run_main_with_task_fetch_raising(exc, tmp_path, monkeypatch, capsys):
     cfg.write_text(
         'api_token = "x"\n'
         'username = "u"\n'
-        f'db_path = "{tmp_path / "jobs.db"}"\n'
+        f'db_path = {toml_path(tmp_path / "jobs.db")}\n'
         '\n[[searches]]\nsearch_id = "default"\n'
         'search_config_file = "searches/default.toml"\n'
     )

@@ -24,6 +24,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fixtures.tomlpath import toml_path
+
 import app
 import ingest
 import spend
@@ -155,7 +157,7 @@ def test_apify_cost_row_survives_the_end_of_an_ingest_run(tmp_path, monkeypatch,
     cfg.write_text(
         'api_token = "x"\n'
         'username = "u"\n'
-        f'db_path = "{tmp_path / "jobs.db"}"\n'
+        f'db_path = {toml_path(tmp_path / "jobs.db")}\n'
         '\n[[searches]]\nsearch_id = "default"\n'
         'search_config_file = "searches/default.toml"\n'
     )
