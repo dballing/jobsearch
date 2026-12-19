@@ -7,7 +7,12 @@
    Two versions. With the scheduler running (`auto`), the app fetches by itself — a fresh
    install has never fetched, so the catch-up rule fires on the very next request — and the
    page's job is to say so and where to watch. Without it, the commands and the cron line are
-   still the instructions. #}
+   still the instructions.
+
+   `windows` swaps the commands for the .cmd launchers and drops the cron line: there is no cron
+   there, so the in-app scheduler IS the way to fetch unattended. #}
+{%- set sh = '.cmd' if windows else '.sh' %}
+{%- set dot = '' if windows else './' %}
 {% extends "setup_base.html" %}
 {% block title %}Set up jobsearch — done{% endblock %}
 {% block heading %}That’s it — here’s what happens next{% endblock %}
@@ -58,12 +63,12 @@
   <i class="bi bi-check-circle-fill text-success"></i>
   <code>config.toml</code> is written and the app is running against it. The jobs list is
   <strong>empty until something fetches postings</strong>, and this app was not started with
-  its scheduler (use <code>./run_app.sh</code>, or check <code>[scheduler] enabled</code>), so
+  its scheduler (use <code>{{ dot }}run_app{{ sh }}</code>, or check <code>[scheduler] enabled</code>), so
   that is up to you.
 </p>
 
 <h3 class="h6 mt-4">1. Fetch some jobs</h3>
-<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>./ingest.sh</code></pre>
+<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>{{ dot }}ingest{{ sh }}</code></pre>
 <p class="small text-body-secondary">
   {% if has_token %}
     {% if feeds %}Reads the results your Apify task has already produced.
@@ -79,7 +84,7 @@
 
 {% if has_ai %}
 <h3 class="h6 mt-3">2. Rate them</h3>
-<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>./rescore_viability.sh</code></pre>
+<pre class="bg-body-tertiary border rounded p-2 small mb-2"><code>{{ dot }}rescore_viability{{ sh }}</code></pre>
 <p class="small text-body-secondary">
   Reads each new posting against your criteria. Costs a fraction of a cent per posting, all of
   it recorded on the stats page.
@@ -93,6 +98,13 @@
 {% endif %}
 
 <h3 class="h6 mt-3">3. Let it run by itself</h3>
+{% if windows %}
+<p class="small text-body-secondary">
+  Start the app with <code>run_app.cmd</code> and leave it running: it then fetches and rates
+  postings by itself, a few minutes after each of your Apify schedules fires. Closing it for
+  the night is fine; the next start catches up with one fetch.
+</p>
+{% else %}
 <p class="small text-body-secondary mb-2">One cron line does both, every four hours:</p>
 {#- The paths are QUOTED. cron hands the line to /bin/sh, so an unquoted path containing a
     space runs the wrong thing — and this is copy-paste text whose whole value is that it
@@ -101,6 +113,7 @@
 <p class="small text-body-secondary">
   Both scripts take a lock, so they never collide with each other or with a hand-started run.
 </p>
+{% endif %}
 {% endif %}
 
 <div class="d-flex gap-2 mt-4">
@@ -119,7 +132,7 @@
       <li>{{ feeds }} feed{{ '' if feeds == 1 else 's' }}</li>
       <li>Apify: {{ 'connected' if has_token else 'not set up' }}</li>
       <li>Rating: {{ 'on' if has_ai else 'off' }}</li>
-      <li>Fetching: {{ 'automatic while the app runs' if auto else 'by hand or cron' }}</li>
+      <li>Fetching: {{ 'automatic while the app runs' if auto else ('by hand' if windows else 'by hand or cron') }}</li>
     </ul>
     <p class="small text-body-secondary mt-2 mb-0">
       Every other setting is on its shipped default and is editable from the settings page —

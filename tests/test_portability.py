@@ -350,3 +350,26 @@ def test_no_unpadded_strftime_directives_in_the_app():
                             if _UNPADDED.search(code):
                                 offenders.append(f"{os.path.relpath(path, _REPO)}:{i}")
     assert not offenders, "Windows can't format these: " + ", ".join(offenders)
+
+
+# ── Entry points: every root .sh has a .cmd twin, and the twin runs the same thing ─────────
+def test_every_entry_point_has_a_windows_twin():
+    """A launcher added for macOS and forgotten for Windows is a command the README can't name.
+    CI runs each twin on a Windows runner; this only checks that one exists and points at the
+    same script, which is the part a mac can check."""
+    for sh in sorted(_REPO.glob("*.sh")):
+        if sh.name == "standup_test.sh":                  # a developer's own, untracked
+            continue
+        cmd = sh.with_suffix(".cmd")
+        assert cmd.exists(), f"{sh.name} has no {cmd.name}"
+        target = re.search(r"(lib/\w+\.py|flask --app app|pytest tests)", sh.read_text())
+        assert target, sh.name
+        assert target.group(1).replace("/", "\\") in cmd.read_text(encoding="utf-8"), cmd.name
+
+
+def test_the_cmd_twins_are_crlf_in_the_working_tree():
+    """cmd.exe misparses labels and blocks in an LF batch file. .gitattributes asks for CRLF;
+    this is the check that the files really are."""
+    for cmd in _REPO.glob("*.cmd"):
+        data = cmd.read_bytes()
+        assert data.count(b"\n") == data.count(b"\r\n"), cmd.name

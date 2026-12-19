@@ -110,7 +110,7 @@ This protection **cannot be overridden by any prompt**. Even if the user explici
 
 ## Commands
 
-All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they work from cron with an absolute path. Python 3.11+ required (`tomllib`).
+All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they work from cron with an absolute path. Each has a **`.cmd` twin** for Windows (`run_app.cmd`, `ingest.cmd`, …) doing the same job with the same environment — change one, change both; `test_portability.py` checks each twin exists and runs the same script, and CI starts them on a Windows runner. Python 3.11+ required (`tomllib`).
 
 **Where things live.** `lib/` holds the application modules and the Flask templates; `tools/` holds the occasional one-offs (each with its wrapper); the `.sh` entry points stay in the repo root, as do the user-facing data files (`config.toml`, `config.toml.DEFAULT`, `config.toml.example`, `search.toml.example`, `aggregators.toml.DEFAULT`, `model_pricing.json`) and `pytest.ini`.
 
@@ -444,6 +444,12 @@ One app + one DB can run several distinct job searches, each with its own `[viab
   * **No POSIX binaries in tests** (`sh`, `sleep`): use `sys.executable -c …`. A test that is
     POSIX by nature (a SIGTERM handler, `sh -n` on the cron line) is `skipif(os.name == "nt")`
     with the reason stated.
+  * **Text written into a config file uses forward slashes** (`Path(...).as_posix()`), and a
+    path interpolated into TOML goes through `config.encode_toml_value` — a Windows path is
+    `C:\Users\…`, where `\U` is a TOML escape. Tests use `fixtures/tomlpath.py` for this,
+    and `fixtures/home.py`'s `set_home` (HOME *and* USERPROFILE) to keep the run lock out of the
+    real home directory.
+  * **No `%-d`-style strftime directives** (unpadded): Windows raises on them. Build from ints.
   * `.gitattributes` keeps every checkout LF (the HTML goldens and `.sh` files break as CRLF),
     and `.cmd` files CRLF.
 - **Serialized writers, and the lock path must not read the environment.** ingest and rescore both call `acquire_run_lock()` and hold it for the process lifetime; a non-cron caller wanting the same lock uses `try_acquire_run_lock()`, which returns None instead of exiting (the settings page's database move holds it). If one is running, the other skips rather than waiting/duplicating. Don't add a second writer path without taking this lock — and don't move the lock file somewhere environment-derived. Both halves of its identity have now failed in production the same way (two runs computing different paths, so `flock` never contends and both write `jobs.db`): the filename used `abspath`, which doesn't resolve the `~/src` symlink; the directory used `tempfile.gettempdir()`, which on macOS is `/var/folders/…/T` in a login shell and `/tmp` under cron, so a hand-started `./ingest.sh` and the hourly cron ingest ran concurrently. It lives in `~/.cache/jobsearch/` now — `HOME` is the one thing cron and a shell agree on. Not `XDG_CACHE_HOME`, not `TMPDIR`: reading any env var reintroduces this. `lock_path_for` is pure (`acquire_run_lock` does the `mkdir`), and `test_second_holder_in_a_differently_TMPDIRd_process_is_refused` pins it across real processes.

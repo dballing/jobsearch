@@ -885,6 +885,32 @@ out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=
     assert cron in off
 
 
+def test_on_windows_the_done_page_names_the_cmd_launchers_and_offers_no_cron_line(tmp_path):
+    """There is no cron on Windows, and `./ingest.sh` is a command it can't run. The page
+    names the .cmd twins, and running the app is the unattended option. Driven through
+    `osdeps.WINDOWS`, the one flag the rest of the app reads, so CI on Windows renders the
+    same page this asserts."""
+    config_path = _fresh_install(tmp_path)
+    (tmp_path / "searches").mkdir()
+    (tmp_path / "searches" / "one.toml").write_text(
+        '[viability]\nprompt = "Judge roles."\n', encoding="utf-8")
+    config_path.write_text(
+        '[basics]\nusername = "someone"\n\n[[searches]]\nsearch_id = "one"\n'
+        'search_name = "One"\nsearch_config_file = "searches/one.toml"\n', encoding="utf-8")
+    probe = """
+app.app.config['TESTING'] = True
+app.osdeps.WINDOWS = {win}
+out['html'] = app.app.test_client().get('/initial-setup/done').get_data(as_text=True)
+"""
+    win = _probe(config_path, probe.format(win=True),
+                 env_extra={"JOBSEARCH_SCHEDULER": "0"})["html"]
+    assert "ingest.cmd" in win and "run_app.cmd" in win      # (no AI key: no rating step)
+    assert ".sh" not in win and "1,5,9,13,17,21" not in win
+    posix = _probe(config_path, probe.format(win=False),
+                   env_extra={"JOBSEARCH_SCHEDULER": "0"})["html"]
+    assert "./ingest.sh" in posix and "1,5,9,13,17,21" in posix and ".cmd" not in posix
+
+
 # ── The install that loads but can never ingest ───────────────────────────────────────────
 
 def test_an_install_that_can_never_ingest_says_so_on_every_page(tmp_path):

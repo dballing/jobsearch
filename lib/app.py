@@ -1894,7 +1894,9 @@ def initial_setup_done():
 
     `auto` is whether THIS process will fetch on its own (`run_app.sh` asked for a scheduler
     and the config hasn't turned it off). Only then may the page say "nothing to do"; started
-    any other way, the commands and the cron line are still the instructions.
+    any other way, the commands and the cron line are still the instructions — except on
+    Windows (`windows`), which has no cron: there the .cmd launchers are named instead, and
+    running the app is the unattended option.
 
     Reachable with a config that loads, unlike every other step, because that is the only
     state it is ever seen in.
@@ -1903,6 +1905,7 @@ def initial_setup_done():
         return redirect(url_for("initial_setup"))
     cfg = current_config()
     return render_template("setup_done.html", step=4, searches=cfg.searches,
+                           windows=osdeps.WINDOWS,
                            repo=str(Path(__file__).resolve().parent.parent),
                            has_token=bool(cfg.api_token),
                            has_ai=bool((cfg.shared.get("ai") or {}).get("api_key")),

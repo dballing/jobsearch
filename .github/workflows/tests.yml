@@ -50,3 +50,29 @@ jobs:
           # lean on it, because tests/test_portability.py fails any file open in lib/ or
           # tools/ that doesn't say utf-8 — on every OS, not just this one.
           PYTHONUTF8: "1"
+      # The .cmd launchers, on Windows only: pytest can't reach them (they need a .venv, which
+      # the suite deliberately doesn't build). This is the README's own install, then each
+      # launcher, then the app actually serving a page — a fresh checkout has no config.toml,
+      # so it comes up in setup mode and /initial-setup is the page it must serve.
+      - name: Smoke-test the Windows launchers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          py -${{ matrix.python }} -m venv .venv
+          .venv\Scripts\python -m pip install -q -r requirements.txt
+          cmd /c ingest.cmd --help
+          if ($LASTEXITCODE) { exit 1 }
+          cmd /c rescore_viability.cmd --help
+          if ($LASTEXITCODE) { exit 1 }
+          $env:FLASK_NO_DEBUG = "1"
+          $app = Start-Process cmd -ArgumentList '/c', 'run_app.cmd' -PassThru -NoNewWindow
+          $ok = $false
+          foreach ($i in 1..60) {
+            try {
+              $r = Invoke-WebRequest http://127.0.0.1:5001/initial-setup -TimeoutSec 5
+              if ($r.StatusCode -eq 200 -and $r.Content -match 'Set up jobsearch') { $ok = $true; break }
+            } catch { Start-Sleep -Seconds 1 }
+          }
+          taskkill /T /F /PID $app.Id | Out-Null
+          if (-not $ok) { Write-Error "run_app.cmd never served /initial-setup"; exit 1 }
+          "run_app.cmd served the setup page"
