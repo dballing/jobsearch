@@ -994,10 +994,12 @@ def test_the_wizard_refuses_a_key_anthropic_rejects(tmp_path):
     a log. Now the page that took the key says so, and nothing is written."""
     config_path = _fresh_install(tmp_path)
     out = _probe(config_path, _STUB_APIFY + """
-import anthropic, httpx
+import anthropic
 def _reject(key):
-    req = httpx.Request('GET', 'https://api.anthropic.com/v1/models')
-    raise anthropic.AuthenticationError('no', response=httpx.Response(401, request=req), body=None)
+    # __new__, not the constructor: see test_settings_write._anthropic_error.
+    e = anthropic.AuthenticationError.__new__(anthropic.AuthenticationError)
+    e.status_code = 401
+    raise e
 app._anthropic_models_probe = _reject
 r = client.post('/initial-setup/ai', data={'api_key': 'sk-ant-api03-MISTYPED'})
 out['status'] = r.status_code

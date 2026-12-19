@@ -432,15 +432,19 @@ def test_a_lens_save_writes_the_declared_prompt_not_the_resume_folded_one(
 
 # ── a NEW Anthropic key is checked before it's written ────────────────────────────────────
 def _anthropic_error(kind, status=None):
-    """A real SDK exception, built the way the SDK builds it, so the route's except clauses
-    are exercised against the actual class hierarchy (AuthenticationError IS an
-    APIStatusError; get the order wrong and every rejection reads as 'try again')."""
-    import anthropic
-    import httpx
-    req = httpx.Request("GET", "https://api.anthropic.com/v1/models")
-    if kind is anthropic.APIConnectionError:
-        return anthropic.APIConnectionError(request=req)
-    return kind("nope", response=httpx.Response(status, request=req), body=None)
+    """An instance of the SDK's own exception class, so the route's except clauses are tested
+    against the real hierarchy (AuthenticationError IS an APIStatusError; get the order wrong
+    and every rejection reads as 'try again').
+
+    Made with `__new__` rather than the constructor, deliberately: the constructor wants an
+    HTTP response object from whatever HTTP library this SDK version is built on — `httpx` in
+    0.x, `httpx2` in 2.x — and importing either here would tie the test to one SDK major
+    version (it did: CI installed 2.x and every one of these failed on `import httpx`). The
+    code under test reads only the class and `status_code`."""
+    exc = kind.__new__(kind)
+    if status is not None:
+        exc.status_code = status
+    return exc
 
 
 def _probe_raising(monkeypatch, exc):

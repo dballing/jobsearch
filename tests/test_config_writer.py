@@ -119,7 +119,10 @@ def test_a_newline_terminated_block_needs_no_continuation_backslash():
     backslash line into a file people still edit by hand. The `\\` is for the other case."""
     assert encode_toml_value("a\nb\n") == f'{_Q3}\na\nb\n{_Q3}'
     assert encode_toml_value("a\nb") == f'{_Q3}\na\nb\\\n{_Q3}'
-    assert tomllib.loads(f"k = {encode_toml_value('a\nb')}")["k"] == "a\nb"
+    # Built outside the f-string: a backslash inside an f-string's braces is 3.12+ syntax, and
+    # 3.11 is the supported floor (it wouldn't even collect this file — CI found it).
+    encoded = encode_toml_value("a\nb")
+    assert tomllib.loads(f"k = {encoded}")["k"] == "a\nb"
 
 
 def test_a_bool_is_not_encoded_as_an_integer():
