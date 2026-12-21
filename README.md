@@ -178,7 +178,7 @@ That's all. While the app runs, it:
 - rates whatever arrived.
 
 A bar at the top of the page shows a run while it happens. The **Runs** page (the
-circular-arrows button in the navbar) shows each run's output and lets you pause, stop a run, or start
+clock button in the navbar) shows each run's output and lets you pause, stop a run, or start
 a fetch or re-rating by hand.
 
 A newly created task has produced nothing yet, so the list stays empty until its schedule has

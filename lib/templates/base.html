@@ -77,6 +77,15 @@
     <div class="container-fluid">
       <a class="navbar-brand" href="/">Job Search - Listings</a>
       <div class="d-flex align-items-center gap-3">
+        {# ⌘R without leaving the mouse: the jobs list again, with new jobs and scores and the
+           lens counts beside it, keeping filters, sort and page. Only the listing passes
+           `searches`, and only it defines refreshList (jobs.html). #}
+        {% if searches %}
+        <button type="button" class="btn btn-sm btn-outline-light" onclick="refreshList(false)"
+                title="Reload the list, keeping your filters, sort and page">
+          <i class="bi bi-arrow-clockwise"></i> Refresh
+        </button>
+        {% endif %}
         {# Search ("lens") selector — only when there's more than one search to switch between
            (a single search, named or not, needs no picker). Switching navigates to ?search=<id>;
            the server also drops a sticky cookie so it persists. #}
@@ -157,7 +166,7 @@
         </a>
         <a href="/runs" class="btn btn-sm btn-outline-secondary"
            title="Runs — fetching and scoring: what ran, its output, and run one now">
-          <i class="bi bi-arrow-repeat"></i>
+          <i class="bi bi-clock-history"></i>
         </a>
         <a href="/settings" class="btn btn-sm btn-outline-secondary"
            title="Settings — everything the app is configured with">

@@ -74,6 +74,13 @@
       <div class="d-flex align-items-center gap-3">
         
         
+        <button type="button" class="btn btn-sm btn-outline-light" onclick="refreshList(false)"
+                title="Reload the list, keeping your filters, sort and page">
+          <i class="bi bi-arrow-clockwise"></i> Refresh
+        </button>
+        
+        
+        
         
         <div class="text-white-50 small" style="display:grid;grid-template-columns:max-content auto;column-gap:0.35rem;line-height:1.4">
           
@@ -102,7 +109,7 @@
         </a>
         <a href="/runs" class="btn btn-sm btn-outline-secondary"
            title="Runs — fetching and scoring: what ran, its output, and run one now">
-          <i class="bi bi-arrow-repeat"></i>
+          <i class="bi bi-clock-history"></i>
         </a>
         <a href="/settings" class="btn btn-sm btn-outline-secondary"
            title="Settings — everything the app is configured with">
@@ -4376,15 +4383,22 @@ function searchByCompany(company, btn) { searchAllByQuery(company); }
       const said = bar?.querySelector('.alert-dismissible');
       if (said) sessionStorage.setItem(BAR_KEY, said.outerHTML);
     } catch {}
-    const next = new URL(window.location.href);
-    // Most links here leave the search to a cookie all tabs share, so name this page's own.
-    next.searchParams.set('search', "default");
-    next.searchParams.set('refresh', 'idle');
-    // Same entry then reload, not a navigation: keeps the scroll position and Back history.
-    history.replaceState(history.state, '', next);
-    window.location.reload();
+    refreshList(true);
   });
 })();
+
+// Reload this view as it stands: the idle refresh above, and the ↻ button in the filter bar.
+// Most links here leave the search to a cookie all tabs share, so name this page's own. Only
+// the idle refresh carries the marker that tells the server to leave that cookie alone: a
+// click means you're using this tab, so it should become the current search, as any link does.
+function refreshList(idle) {
+  const next = new URL(window.location.href);
+  next.searchParams.set('search', "default");
+  if (idle) next.searchParams.set('refresh', 'idle');
+  // Same entry then reload, not a navigation: keeps the scroll position and Back history.
+  history.replaceState(history.state, '', next);
+  window.location.reload();
+}
 </script>
 
 </body>

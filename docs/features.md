@@ -76,6 +76,8 @@ The **Per page** dropdown sets how many rows are shown per page — 25 (default)
 
 Leave the jobs list alone for 10 minutes and it reloads itself, keeping your search, filters, sort and page, so newly fetched jobs and scores appear without you asking. It waits while a dialog or job preview is open, or while there's text you've typed but not submitted. Expanded groups go back to their default state.
 
+To refresh by hand, click **↻ Refresh** at the top of the page, left of the search buttons. It reloads the same way, as ⌘R / Ctrl+R would.
+
 ### Status reference
 
 | Status | Meaning |
@@ -674,7 +676,7 @@ how long the run has been going and has a link to its output. When the run ends,
 fetch, how many new jobs arrived). It updates on its own, without reloading the page. While
 scheduled runs are paused, a quieter bar says so.
 
-**The Runs page** (the circular-arrows button in the navbar) has:
+**The Runs page** (the clock button in the navbar) has:
 - what's running now, or when the next fetch is due and why;
 - **Stop**, for the run in progress. The posting being worked on is rolled back; everything
   already saved stays. A fetch that's stopped part-way picks up the rest next time.
