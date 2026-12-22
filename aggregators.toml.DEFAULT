@@ -98,6 +98,27 @@ name = "Dice"
     '"@type"\s*:\s*"JobPosting".*?"title"\s*:\s*"(?P<value>[^"]+)"',
   ]
 
+[[aggregators]]
+name = "Workog"           # arrives in the feed as "workog"; matching ignores case.
+
+  # A server-rendered page (no JavaScript needed) that names the employer outright and
+  # links to the employer's own careers site. Read twice like Dice: the visible
+  # "Company" fact and the JSON-LD. Anchored on the <dt>Company</dt> label rather than
+  # any /companies/ link, because the page carries several of those (a breadcrumb, and
+  # "All N jobs at …" under a list of the employer's OTHER openings).
+  [[aggregators.extract]]
+  host = "workog.com"
+  company_actual = [
+    '<dt[^>]*>\s*Company\s*</dt>\s*<dd[^>]*>\s*(?:<a[^>]*>)?\s*(?P<value>[^<]+?)\s*<',
+    '"hiringOrganization"\s*:\s*\{[^}]*?"name"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+  # The JSON-LD title is anchored on its JobPosting so a page listing other jobs can't
+  # lend it one of theirs.
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '"@type"\s*:\s*"JobPosting"\s*,\s*"title"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+
 # Known aggregators with no extraction (yet). Still worth listing: the badge, the
 # filter and the scorer fix all work from the name alone.
 #

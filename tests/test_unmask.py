@@ -1231,3 +1231,64 @@ def test_every_shipped_board_counts_as_a_job_board_to_the_scorer():
     names = {a.name for a in _shipped()}
     for name in names:
         assert viability.is_job_board(name, names) is True, name
+
+
+# ── Workog ────────────────────────────────────────────────────────────────────────────
+# tests/fixtures/workog_job.html is a real saved Workog page (a Pinterest opening), fetched
+# through unmask.fetch_page itself so the patterns face the markup the app receives. It
+# carries no personal details: no email addresses, only the site's own analytics tag.
+
+WORKOG_HTML = (pathlib.Path(__file__).parent / "fixtures" / "workog_job.html").read_text(
+    encoding="utf-8")
+
+
+def test_shipped_workog_patterns_read_the_real_page():
+    aggs = _shipped()
+    agg, rule = unmask.rule_for_host(
+        "https://www.workog.com/jobs/pinterest-sr-technical-program-manager-8474066", aggs)
+    assert agg.name == "Workog"
+    assert rule.host == "workog.com"        # the block also covers a www. subdomain
+    got = unmask.extract_fields(WORKOG_HTML, rule, [a.name for a in aggs])
+    assert got["company_actual"].value == "Pinterest"
+    assert got["title_actual"].value == "Sr. Technical Program Manager"
+
+
+def test_shipped_workog_patterns_cross_check_each_other():
+    """Rendered page and JSON-LD, read once each, agreeing — the Dice arrangement."""
+    _, rule = _shipped_rule("workog.com")
+    for field in ("company_actual", "title_actual"):
+        fr = unmask.extract_fields(WORKOG_HTML, rule)[field]
+        assert len(fr.candidates) == 2, f"{field} should be cross-checked, not read once"
+        assert fr.agreed
+
+
+def test_the_workog_company_pattern_reads_the_label_not_any_company_link():
+    """The page links /companies/<employer> from a breadcrumb too, so a pattern on that link
+    would also pass on this page. Anchoring on the "Company" fact is what survives the
+    breadcrumb changing; prove it by making the breadcrumb lie."""
+    decoy = WORKOG_HTML.replace(
+        '<p class="muted" data-astro-cid-lodquoee><a href="/companies/pinterest" '
+        'data-astro-cid-lodquoee>Pinterest</a>',
+        '<p class="muted" data-astro-cid-lodquoee><a href="/companies/acme" '
+        'data-astro-cid-lodquoee>Acme</a>')
+    assert decoy != WORKOG_HTML, "the breadcrumb markup changed: refresh this test"
+    _, rule = _shipped_rule("workog.com")
+    assert unmask.extract_fields(decoy, rule)["company_actual"].value == "Pinterest"
+
+
+def test_the_feeds_lowercase_workog_is_the_shipped_board():
+    """The feed spells it "workog"; one shipped entry must cover that for the badge and the
+    scorer alike."""
+    names = [a.name for a in _shipped()]
+    assert unmask.is_aggregator_name("workog", names)
+    assert viability.is_job_board("workog", names)
+
+
+def test_the_workog_jsonld_title_is_the_job_postings_own():
+    """Anchored on "@type":"JobPosting" so any other "title" in the page's data can't be read
+    in its place. This page happens to have none before it; plant one."""
+    i = WORKOG_HTML.index('"@type":"JobPosting"')
+    planted = WORKOG_HTML[:i] + '"title":"Something Else",' + WORKOG_HTML[i:]
+    _, rule = _shipped_rule("workog.com")
+    fr = unmask.extract_fields(planted, rule)["title_actual"]
+    assert fr.agreed and fr.value == "Sr. Technical Program Manager"
