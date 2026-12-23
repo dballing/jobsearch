@@ -40,6 +40,11 @@ import osdeps
 # otherwise run two ingests two minutes apart, the second finding (almost) nothing.
 COALESCE = timedelta(minutes=5)
 
+# The most jobs one edit re-scores at once. Above it the jobs wait for the scheduled run, as
+# every edit did before: renaming an employer can touch hundreds of postings, each one a
+# billed call, and nothing asked before spending on them.
+EDIT_RESCORE_CAP = 25
+
 
 @dataclass(frozen=True)
 class Watched:
@@ -340,7 +345,8 @@ class Runner:
     """The one slot, and the only code that starts or stops an ingest/rescore process."""
 
     def __init__(self, db_path: str, config_path: str, *, settings=None,
-                 spawn=subprocess.Popen, now=_now, on_ingest_launch=None, precheck=None):
+                 spawn=subprocess.Popen, now=_now, on_ingest_launch=None, precheck=None,
+                 on_idle=None):
         self.db_path = db_path
         self.config_path = os.path.abspath(config_path)
         # () -> the [scheduler] dict (log paths, size). A callable so an edit applies to the
@@ -352,6 +358,9 @@ class Runner:
         # () -> None, or why nothing may launch right now. The app's answer is "the scripts
         # would write a different database than this process reads" (see app._scheduler_blocker).
         self._precheck = precheck or (lambda: None)
+        # () -> None, called when a run ends and nothing was chained into the slot: the moment
+        # work that had to wait for it (an edit's re-scoring) can go.
+        self._on_idle = on_idle
         self._lock = threading.RLock()
         self.current: "dict | None" = None      # {"id", "kind", "pid", "proc"?, "chain"}
 
@@ -557,9 +566,17 @@ class Runner:
             chain = bool(cur and self.current is cur and cur["chain"])
             if self.current is cur:
                 self.current = None
-            if chain and code == 0:
+            chained = chain and code == 0
+            if chained:
                 self.launch("rescore", cur.get("trigger") or "scheduled",
                             reason="after the fetch", chain_id=run_id)
+        # Outside the lock: the callback launches through `launch`, which takes it again, and a
+        # failure there must not be mistaken for this run's ending.
+        if not chained and self._on_idle:
+            try:
+                self._on_idle()
+            except Exception:
+                pass
 
     def _finish(self, conn, run_id: int, code, outcome: str) -> None:
         row = conn.execute("SELECT log_path, log_inode FROM scheduler_runs WHERE id = ?",
@@ -639,7 +656,11 @@ class Scheduler:
         self.last_due: "Due | None" = None
         self.last_problem: "str | None" = None
         self.runner = Runner(db_path, config_path, settings=self._settings, spawn=spawn,
-                             now=now, on_ingest_launch=self._advance, precheck=precheck)
+                             now=now, on_ingest_launch=self._advance, precheck=precheck,
+                             on_idle=self.flush_edited)
+        # Jobs an edit made stale, waiting for the slot (see rescore_edited).
+        self._edited: set[str] = set()
+        self._edited_lock = threading.Lock()
 
     def _settings(self) -> dict:
         cfg = self._config()
@@ -650,6 +671,85 @@ class Scheduler:
         run that has finished), whoever launched it."""
         if self.cursor is None or started > self.cursor:
             self.cursor = started
+
+    # ── re-scoring after an edit ────────────────────────────────────────────────────
+    def rescore_edited(self, job_ids) -> str:
+        """Score jobs an edit just made stale, now rather than at the next scheduled run.
+
+        Returns what happened, for the page to say: "queued" (a run starts now, or as soon as
+        the slot is free), "deferred" (more than EDIT_RESCORE_CAP jobs: one employer rename can
+        touch hundreds, and each is a billed call nobody confirmed, so they are left to the
+        scheduled run as before), or "" (nothing to do, or scheduling is paused).
+
+        It launches the batch scorer itself, narrowed with --job-id, rather than scoring
+        in-process: that script also auto-skips, un-skips and promotes, and a second copy of
+        those rules in the web app would drift from it. The writer lock it takes is what keeps
+        it from colliding with a fetch.
+        """
+        ids = {j for j in job_ids if j}
+        if not ids:
+            return ""
+        if len(ids) > EDIT_RESCORE_CAP:
+            return "deferred"
+        conn = _connect(self.db_path)
+        try:
+            # Paused means the app starts nothing by itself, and this would be the app
+            # spending money on its own initiative a moment after a click.
+            if is_paused(conn):
+                return ""
+        finally:
+            conn.close()
+        with self._edited_lock:
+            self._edited |= ids
+        self.flush_edited()
+        return "queued"
+
+    def flush_edited(self) -> "Launch | None":
+        """Start one scoring run for every edited job still waiting, if the slot is free.
+
+        Called on each edit, whenever a run ends, and every tick. Jobs edited while a run holds
+        the slot accumulate and go together in one run when it frees. Pending jobs that no
+        longer need scoring (a scheduled run got there first) are dropped without a launch.
+        """
+        with self._edited_lock:
+            if not self._edited or self.runner.busy():
+                return None
+            cfg = self._config()
+            if cfg is None:
+                return None
+            # A cron run or hand-run script holds the writer lock: wait for it rather than
+            # writing a "skipped" row every tick for as long as it runs.
+            if _writer_lock_held(self.db_path):
+                return None
+            enabled = {s.id for s in cfg.searches
+                       if (s.config.get("viability") or {}).get("enabled")}
+            ids = sorted(self._edited)
+            conn = _connect(self.db_path)
+            try:
+                marks = ",".join("?" * len(ids))
+                rows = conn.execute(
+                    f"SELECT DISTINCT job_id, search_id FROM job_search_state "
+                    f"WHERE needs_rescored = 1 AND job_id IN ({marks})", ids).fetchall()
+            finally:
+                conn.close()
+            rows = [r for r in rows if r["search_id"] in enabled]
+            self._edited.clear()
+            if not rows:
+                return None
+            jobs = sorted({r["job_id"] for r in rows})
+            searches = sorted({r["search_id"] for r in rows})
+            # One search: name it, so the scorer doesn't start a child for every other search
+            # only to find nothing to do in each.
+            flags = ["--search", searches[0]] if len(searches) == 1 else []
+            for job_id in jobs:
+                flags += ["--job-id", job_id]
+            noun = "job" if len(jobs) == 1 else "jobs"
+            res = self.runner.launch("rescore", "edit", flags=flags,
+                                     reason=f"after you edited {len(jobs)} {noun}")
+            if res.refused or res.skipped:
+                # Lost a race for the slot or the lock: put them back for the next chance.
+                self._edited |= set(jobs)
+            return res
 
     # ── leadership ────────────────────────────────────────────────────────────────────
     def take_leadership(self) -> bool:
@@ -716,8 +816,12 @@ class Scheduler:
                        fallback=timedelta(minutes=float(settings.get("fallback_minutes", 60))))
         self.last_due = due
         first, self._ticked = not self._ticked, True
-        if not settings.get("enabled", True) or paused or due.at > now:
+        if paused:
             return None
+        if not settings.get("enabled", True) or due.at > now:
+            # No fetch due (or cron does them): an edit's re-scoring that couldn't start
+            # earlier — a cron run held the lock — gets its turn.
+            return self.flush_edited()
         if self.runner.busy():
             return None          # stays due: runs when the slot frees (see the cursor rule)
         # "startup" only for a catch-up found on the very first look; anything later is the

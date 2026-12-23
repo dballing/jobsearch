@@ -78,6 +78,16 @@ Leave the jobs list alone for 10 minutes and it reloads itself, keeping your sea
 
 To refresh by hand, click **↻ Refresh** at the top of the page, left of the search buttons. It reloads the same way, as ⌘R / Ctrl+R would.
 
+### Re-scoring after an edit
+
+An edit that changes what the scorer sees (the employer, title, description, work arrangement, salary or location override, or an [unmask](#unmasking-an-aggregator-posting)) re-scores the job straight away, in every search it belongs to. The bar at the top says **Re-scoring the jobs you edited…** while it runs. When it finishes the list refreshes itself. If the job's preview is open, its score updates in place, and the list refreshes once you close the panel. Anything you've half-written is left alone: an open dialog or a search typed but not run means the new score waits for your next refresh.
+
+It's the same scoring run the schedule does, limited to the edited jobs, so the same rules apply: a job that now scores below your auto-skip line is auto-skipped, and an auto-skipped one that now scores above it comes back as new. Some edits wait for the next scheduled scoring run instead:
+
+- **More than 25 jobs at once**, such as renaming an employer with many postings. Each job is a billed call nobody confirmed, so the bar says how many jobs are waiting instead.
+- **While a fetch or scoring run is going.** Edits made meanwhile are scored together, in one run, as soon as it ends. A fetch's own scoring usually gets to them first.
+- **While scheduling is paused** on the Runs page, or when the app isn't running the scheduler, such as a second copy of the app on the same database.
+
 ### Status reference
 
 | Status | Meaning |
@@ -855,6 +865,7 @@ For cron instead, chain it after ingestion:
 | `--all` | Also score closed/ghosted/skipped jobs (default: exclude them) |
 | `--since YYYY-MM-DD` | Only jobs first ingested (UTC) on that date or later |
 | `--previous-days N` | Only jobs first ingested within the trailing N days |
+| `--job-id ID` | Only this job; repeat for several. Combines with the other filters, so on its own it scores only those that are stale. The app uses it to re-score jobs you've just edited |
 | `--config PATH` | Use a different config file |
 
 `--early-stage`/`--all`/`--autoskipped`/`--status` are mutually exclusive, as are `--since`/`--previous-days`. A typical post-prompt-change sweep of what was auto-skipped: `./rescore_viability.sh --autoskipped`. To revisit strong roles you'd manually skipped and see how many still score high: `./rescore_viability.sh --status skipped --current-viability high --force` (drop `--force` to re-check only the ones with stale scores).
@@ -866,7 +877,8 @@ For cron instead, chain it after ingestion:
 - **Optional resume (`[viability].resume_file`).** Upload a resume on the settings page (or point the key at a file by hand — it is a path, and always will be) and its text is folded into your candidate profile as **authoritative, ground-truth** evidence of your **actual** experience — so `role requirements fit` is judged against your real background, not just how you described yourself. It also **mandates** an extra factor, `application competitiveness`: the **employer's-eye** view of how likely you are to get a positive response (a recruiter screen / callback) versus being filtered out — a *distinct* question from whether the role is a good fit **for you** — with its own signed −2…+2 contribution in the breakdown, so you can see how much "would they even respond?" moved the rating. The resume is per-search (each lens can use one tailored to that kind of role) and its **text** is part of the staleness hash, so editing the resume re-scores — while *moving* it does not, which is what makes `./tools/resumes.sh import --adopt` free and why it asserts that rather than claiming it; `.pdf`/`.docx` need `pypdf`/`python-docx` respectively (only if you use them). Because PDF/DOCX extraction can garble multi-column layouts or tables, run **`./tools/preview_resume.sh <file>`** first to see the exact text the scorer will use. See [Configuration → Viability scoring](configuration.md#viability-scoring-viability).
 - A SHA-256 hash of the prompt is stored with each score. On subsequent runs, only jobs with a missing or stale hash are re-scored. (When a resume is configured, its extracted text is part of that prompt, so editing the resume marks scores stale exactly as editing the prompt does.)
 - Jobs with `NULL` viability are always scored regardless of status (they may have inherited a status from a canonical without ever being evaluated).
-- Jobs are also flagged for re-scoring when a viability-relevant field changes independently of the prompt — a manual [salary override](#salary-override), [company override](#company-name-override), [job title override](#job-title-override), [work arrangement override](#work-arrangement-override), or [location viability override](#location-viability-override). Such a flagged job is re-scored on the next run even if its prompt hash is current and even if it is `skipped`/`closed` (so a correction that improves it can resurface it). The flag clears once the job is successfully re-scored.
+- Jobs are also flagged for re-scoring when a viability-relevant field changes independently of the prompt — a manual [salary override](#salary-override), [company override](#company-name-override), [job title override](#job-title-override), [work arrangement override](#work-arrangement-override), or [location viability override](#location-viability-override). Such a flagged job is re-scored even if its prompt hash is current and even if it is `skipped`/`closed` (so a correction that improves it can resurface it). The flag clears once the job is successfully re-scored.
+- **That re-scoring starts as soon as you save the edit**, in every search the job belongs to, rather than waiting for the next scheduled run. See [Re-scoring after an edit](#re-scoring-after-an-edit).
 - When a linked (`skipped`/`autoskipped`) job scores strictly better than both its canonical and its own previous score, it is automatically reset to `new` for human review — unless `auto_skip` is enabled and the score is still below the threshold, in which case it updates to `autoskipped` instead. This only fires when the canonical's own score is **current** (its prompt hash matches this run's): a stale canonical score is an apples-to-oranges yardstick that would spuriously promote duplicates purely because of a prompt change, so the comparison waits until the canonical is itself re-scored.
 
 ### Fabricated-posting veto

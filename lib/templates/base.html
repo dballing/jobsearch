@@ -468,6 +468,8 @@
   // shows and edits the right (job, search) tuple. Empty in single-lens mode → the server uses the
   // sticky cookie lens exactly as before.
   let _previewSearch = '';
+  // Which job the preview is showing, so a re-scoring that lands later updates the right one.
+  let _previewJobId = '';
   function previewUrl(path) {
     if (!_previewSearch) return path;
     return path + (path.includes('?') ? '&' : '?') + 'search=' + encodeURIComponent(_previewSearch);
@@ -720,6 +722,59 @@
     submitDescOverride('');   // empty clears the override, restoring the feed description
   });
 
+  // The score part of the preview: rating, reason and the factor breakdown. Its own function so
+  // the panel can redraw just this when an edit's re-scoring lands (see refreshPreviewScore):
+  // redrawing the whole panel would throw away a half-written note.
+  function previewScoreHtml(job) {
+    const viabilityColors = {high: 'success', medium: 'warning', low: 'danger'};
+    let html = '';
+    if (job.viability) {
+      const vColor = viabilityColors[job.viability] || 'secondary';
+      const staleCls = job.viability_stale ? ' opacity-50' : '';
+      const staleTitle = job.viability_stale ? ' title="Stale — re-run rescore_viability.sh"' : '';
+      html += `<div class="mt-1"><span class="badge text-bg-${vColor}${staleCls}"${staleTitle}>${escHtml(job.viability)}</span>`;
+      if (job.viability_stale) {
+        html += ' <span class="text-muted fst-italic small">(pending rescore)</span>';
+      }
+      if (job.viability_reason) {
+        html += ` <span class="fst-italic">${escHtml(job.viability_reason)}</span>`;
+      }
+      html += '</div>';
+      // Self-reported factor breakdown: how much each dimension actually moved the rating.
+      // A score of 0 means "considered but no effect" — the whole point is to disambiguate a
+      // factor merely mentioned in the reason from one that was silently held against the job.
+      if (Array.isArray(job.viability_factors) && job.viability_factors.length) {
+        const fmtScore  = s => (s > 0 ? '+' : '') + (Number.isInteger(s) ? s : s.toFixed(1));
+        const scoreCls  = s => s > 0 ? 'text-success' : (s < 0 ? 'text-danger' : 'text-muted');
+        const humanize  = d => d.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        const factorRows = job.viability_factors.map(f => {
+          const note = f.note ? ` <span class="text-muted">${escHtml(f.note)}</span>` : '';
+          return `<div class="d-flex gap-2 small">`
+               + `<span class="${scoreCls(f.score)} fw-semibold text-end" style="min-width:2.4em">${escHtml(fmtScore(f.score))}</span>`
+               + `<span><strong>${escHtml(humanize(f.dimension))}</strong>${note}</span></div>`;
+        }).join('');
+        html += `<div class="mt-1"><div class="text-muted small fst-italic">How the model weighed it (−2…+2; 0 = no effect):</div>${factorRows}</div>`;
+      }
+    }
+    return html;
+  }
+
+  // Fetch the open preview's job again and redraw only its score. Called when the re-scoring an
+  // edit started has finished; a closed panel, or a different job opened meanwhile, is left be.
+  function refreshPreviewScore() {
+    const jobId = _previewJobId;
+    const el = document.getElementById('jobPreviewScore');
+    if (!jobId || !el || !document.querySelector('#jobPreview.show')) return false;
+    fetch(previewUrl('/job/' + encodeURIComponent(jobId)))
+      .then(r => r.ok ? r.json() : null)
+      .then(job => {
+        const now = document.getElementById('jobPreviewScore');
+        if (job && now && _previewJobId === jobId) now.innerHTML = previewScoreHtml(job);
+      })
+      .catch(() => {});
+    return true;
+  }
+
   // Open the slide-in preview for one job: fetch GET /job/<id>, then build the meta bar
   // (title/company/location/salary, viability badge, applied date, history), inject the
   // company/salary override editors, notes box, attachments list, and the description
@@ -729,6 +784,7 @@
     // searchId is passed only from the combined all-searches view (the row's own lens); elsewhere
     // it's undefined and the panel operates on the sticky cookie lens as before.
     _previewSearch = searchId || '';
+    _previewJobId = jobId;
     const panel   = document.getElementById('jobPreview');
     const titleEl = document.getElementById('jobPreviewLabel');
     const metaEl  = document.getElementById('jobPreviewMeta');
@@ -778,34 +834,7 @@
         const metaParts = [companyHtml, job.location ? escHtml(job.location) : null, salaryHtml(job)]
                            .filter(Boolean).join(' · ');
         let metaHtml = `<div>${metaParts}</div>`;
-        if (job.viability) {
-          const vColor = viabilityColors[job.viability] || 'secondary';
-          const staleCls = job.viability_stale ? ' opacity-50' : '';
-          const staleTitle = job.viability_stale ? ' title="Stale — re-run rescore_viability.sh"' : '';
-          metaHtml += `<div class="mt-1"><span class="badge text-bg-${vColor}${staleCls}"${staleTitle}>${escHtml(job.viability)}</span>`;
-          if (job.viability_stale) {
-            metaHtml += ' <span class="text-muted fst-italic small">(pending rescore)</span>';
-          }
-          if (job.viability_reason) {
-            metaHtml += ` <span class="fst-italic">${escHtml(job.viability_reason)}</span>`;
-          }
-          metaHtml += '</div>';
-          // Self-reported factor breakdown: how much each dimension actually moved the rating.
-          // A score of 0 means "considered but no effect" — the whole point is to disambiguate a
-          // factor merely mentioned in the reason from one that was silently held against the job.
-          if (Array.isArray(job.viability_factors) && job.viability_factors.length) {
-            const fmtScore  = s => (s > 0 ? '+' : '') + (Number.isInteger(s) ? s : s.toFixed(1));
-            const scoreCls  = s => s > 0 ? 'text-success' : (s < 0 ? 'text-danger' : 'text-muted');
-            const humanize  = d => d.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-            const factorRows = job.viability_factors.map(f => {
-              const note = f.note ? ` <span class="text-muted">${escHtml(f.note)}</span>` : '';
-              return `<div class="d-flex gap-2 small">`
-                   + `<span class="${scoreCls(f.score)} fw-semibold text-end" style="min-width:2.4em">${escHtml(fmtScore(f.score))}</span>`
-                   + `<span><strong>${escHtml(humanize(f.dimension))}</strong>${note}</span></div>`;
-            }).join('');
-            metaHtml += `<div class="mt-1"><div class="text-muted small fst-italic">How the model weighed it (−2…+2; 0 = no effect):</div>${factorRows}</div>`;
-          }
-        }
+        metaHtml += `<div id="jobPreviewScore">${previewScoreHtml(job)}</div>`;
         if (job.applied_at) {
           metaHtml += `<div class="mt-1 text-muted small">Applied: ${escHtml(job.applied_at)}</div>`;
         }
@@ -2059,7 +2088,12 @@
         } else if (wasRunning) {
           wasRunning = false;
           shownRun = null;
-          if (s.last) {
+          if (s.last && s.last.trigger === 'edit' && s.last.outcome === 'ok') {
+            // The jobs list shows the new scores itself (it listens for this), so a "finished"
+            // bar after every edit would only be noise. A failure still gets the bar below.
+            bar.innerHTML = '';
+            document.dispatchEvent(new CustomEvent('jobsearch:edit-rescored', {detail: s.last}));
+          } else if (s.last) {
             const [text, cls] = outcome(s.last);
             bar.innerHTML = `<div class="alert ${cls} alert-dismissible rounded-0 border-0
                 border-bottom mb-0 px-4 py-2 small" role="status">${text}
@@ -2071,9 +2105,48 @@
           }
         }
       }
-      setTimeout(poll, wait());
+      schedule(wait());
     }
-    setTimeout(poll, wait());
+    let nextPoll = null;
+    function schedule(ms) { clearTimeout(nextPoll); nextPoll = setTimeout(poll, ms); }
+    schedule(wait());
+
+    // An edit that made a job's score stale starts its re-scoring at once, and says so in an
+    // X-Rescore header (app._rescore_edited). Every edit in these pages goes through fetch, so
+    // one wrapper hears them all, rather than a line in each save handler that the next new
+    // editor would leave out. "queued": look now, not in up to 30 seconds, so the bar shows the
+    // run and the list can update when it ends. "deferred": too many jobs to score unasked, so
+    // say why their scores will wait for the scheduled run.
+    const DEFERRED_KEY = 'rescoreDeferredNote';
+    const showDeferred = html => {
+      if (!bar.querySelector('.spinner-border')) bar.innerHTML = html;
+    };
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const resp = await realFetch(...args);
+      const said = resp.headers.get('X-Rescore');
+      if (said === 'queued') {
+        schedule(1500);
+      } else if (said === 'deferred') {
+        const n = Number(resp.headers.get('X-Rescore-Count')) || 0;
+        const html = `<div class="alert alert-secondary alert-dismissible rounded-0 border-0
+            border-bottom mb-0 px-4 py-2 small" role="status">That change affects ${n} jobs,
+            more than are re-scored at once, so their scores update at the next scheduled
+            scoring run.<button type="button" class="btn-close" data-bs-dismiss="alert"
+            aria-label="Close"></button></div>`;
+        showDeferred(html);
+        // Most editors reload the page a moment after saving; carry the note across that.
+        // Stamped, so an editor that DOESN'T reload can't leave it to resurface pages later.
+        try { sessionStorage.setItem(DEFERRED_KEY, JSON.stringify({at: Date.now(), html})); }
+        catch {}
+      }
+      return resp;
+    };
+    try {
+      const carried = JSON.parse(sessionStorage.getItem(DEFERRED_KEY) || 'null');
+      sessionStorage.removeItem(DEFERRED_KEY);
+      if (carried && Date.now() - carried.at < 10000) showDeferred(carried.html);
+    } catch {}
   })();
   </script>
   {% block scripts %}{% endblock %}

@@ -1243,6 +1243,38 @@ def _ensure_scheduler():
             _scheduler_retry_at = time.time() + 60
 
 
+@app.after_request
+def _rescore_edited(response):
+    """Re-score, straight away, the jobs this request made stale (see `_note_stale`).
+
+    After the request rather than inside each route, so no edit route can forget it and none
+    can start a billed run for a change it then failed to commit: an error response launches
+    nothing, and every route that marks a job stale commits before returning success. Fail-soft
+    — a job that isn't re-scored now stays marked, which is exactly how every edit behaved
+    before this, so nothing here may turn a saved edit into an error.
+
+    The outcome goes back in an `X-Rescore` header ("queued" / "deferred"), which base.html's
+    fetch hook reads: "queued" makes the run bar look sooner, "deferred" says why the score will
+    wait for the scheduled run. A header rather than a body key because these routes answer in
+    plain text, JSON and redirects alike.
+    """
+    stale = g.pop("stale_jobs", None) if has_request_context() else None
+    if not stale or response.status_code >= 400:
+        return response
+    rescore = getattr(_scheduler, "rescore_edited", None)
+    if rescore is None:
+        return response
+    try:
+        outcome = rescore(stale)
+    except Exception:
+        return response
+    if outcome:
+        response.headers["X-Rescore"] = outcome
+        if outcome == "deferred":
+            response.headers["X-Rescore-Count"] = str(len(stale))
+    return response
+
+
 # ── The Runs page and the butter bar ─────────────────────────────────────────────────────
 
 def _read_crontab() -> str:
@@ -1288,7 +1320,9 @@ def _scheduler_settings(cfg) -> dict:
     return dict((cfg.shared.get("scheduler") or {}) if cfg is not None else {})
 
 
-def _run_label(kind: str, chain: bool, chain_id) -> str:
+def _run_label(kind: str, chain: bool, chain_id, trigger: "str | None" = None) -> str:
+    if trigger == "edit":
+        return "Re-scoring the jobs you edited"
     if kind == "ingest":
         return "Fetching new jobs, then scoring them" if chain else "Fetching new jobs"
     return "Scoring the jobs just fetched" if chain_id else "Scoring jobs"
@@ -1328,7 +1362,8 @@ def run_status() -> dict:
             out["state"] = "running"
             out["run"] = {"id": live["id"], "kind": live["kind"], "trigger": live["trigger"],
                           "started_at": live["started_at"],
-                          "label": _run_label(live["kind"], chain, live["chain_id"])}
+                          "label": _run_label(live["kind"], chain, live["chain_id"],
+                                             live["trigger"])}
         elif out["paused"] and out["enabled"]:
             out["state"] = "paused"
         last = db.execute("SELECT * FROM scheduler_runs WHERE ended_at IS NOT NULL "
@@ -1344,6 +1379,7 @@ def run_status() -> dict:
                 if parent is not None:
                     kind, counted = "chain", parent
             out["last"] = {"id": last["id"], "kind": kind, "outcome": last["outcome"],
+                           "trigger": last["trigger"],
                            "ended_at": last["ended_at"],
                            "new_jobs": (_new_jobs_between(db, counted["started_at"],
                                                           counted["ended_at"])
@@ -5854,6 +5890,28 @@ def _ts() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _note_stale(job_ids) -> None:
+    """Remember, for this request, the jobs whose score it made stale, so that once the request
+    has succeeded they can be re-scored straight away (see `_rescore_edited`). Outside a request
+    (a test driving a helper directly) there is nothing to hand them to, and that is fine: they
+    stay marked, and the scheduled run picks them up as it always did."""
+    if has_request_context():
+        stale = g.setdefault("stale_jobs", set())
+        stale.update(job_ids)
+
+
+def _mark_stale(db: sqlite3.Connection, job_ids) -> None:
+    """Mark every search's state row for these jobs as needing a new score. A shared posting
+    fact (employer, title, description, arrangement) feeds every lens's scorer, so an edit to
+    one makes the job stale in all of them."""
+    ids = list(job_ids)
+    if not ids:
+        return
+    marks = ",".join("?" * len(ids))
+    db.execute(f"UPDATE job_search_state SET needs_rescored = 1 WHERE job_id IN ({marks})", ids)
+    _note_stale(ids)
+
+
 def apply_company_actual(db: sqlite3.Connection, job_id: str, value: "str | None",
                          ts: str, search_id: str, note: "str | None" = None) -> list[str]:
     """Write the real-employer override, fanning out to aggregator siblings. No commit.
@@ -5882,7 +5940,7 @@ def apply_company_actual(db: sqlite3.Connection, job_id: str, value: "str | None
         # Company is a shared posting fact; it feeds every lens's scorer, so the override lives
         # on jobs but dirties ALL of that job's per-lens state rows for rescoring.
         db.execute("UPDATE jobs SET company_actual = ? WHERE job_id = ?", (value, jid))
-        db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (jid,))
+        _mark_stale(db, [jid])
         event = {"ts": ts, "event": "company_actual", "from": old, "to": value}
         if jid != job_id:
             # Say where it came from: a value that appeared without the user touching that row
@@ -5911,7 +5969,7 @@ def apply_title_actual(db: sqlite3.Connection, job_id: str, value: "str | None",
         return []
     # Shared posting fact → dirty every lens's state row for rescoring.
     db.execute("UPDATE jobs SET title_actual = ? WHERE job_id = ?", (value, job_id))
-    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
+    _mark_stale(db, [job_id])
     event = {"ts": ts, "event": "title_actual", "from": old, "to": value}
     if note:
         event["note"] = note        # see apply_company_actual: no note means typed by hand
@@ -6103,7 +6161,7 @@ def set_description_actual(job_id: str):
     had = bool((row["description_actual"] or "").strip())
     # Shared posting fact → dirty every lens's state row for rescoring.
     db.execute("UPDATE jobs SET description_actual = ? WHERE job_id = ?", (value, job_id))
-    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
+    _mark_stale(db, [job_id])
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # The full text is bulky and lives in the column; history records only that the override was
     # set/cleared (+ length) so the timeline stays legible.
@@ -6143,6 +6201,7 @@ def set_geo_fit_actual(job_id: str):
         "WHERE job_id = ? AND search_id = ?",
         (value, job_id, sid),
     )
+    _note_stale([job_id])
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     append_history(db, job_id, {"ts": ts, "event": "geo_fit_actual", "from": old, "to": value}, sid)
     db.commit()
@@ -6164,7 +6223,7 @@ def set_work_arrangement(job_id: str):
     old = row["work_arrangement_actual"]
     # Shared posting fact → dirty every lens's state row for rescoring.
     db.execute("UPDATE jobs SET work_arrangement_actual = ? WHERE job_id = ?", (value, job_id))
-    db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (job_id,))
+    _mark_stale(db, [job_id])
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     append_history(db, job_id, {"ts": ts, "event": "work_arrangement", "from": old, "to": value},
                    _current_search_id())
@@ -6372,8 +6431,7 @@ def company_rename(job_id: str):
     )
     # Company is a shared fact; dirty every affected job's per-lens state rows for rescoring.
     if affected:
-        ph = ",".join("?" * len(affected))
-        db.execute(f"UPDATE job_search_state SET needs_rescored = 1 WHERE job_id IN ({ph})", affected)
+        _mark_stale(db, affected)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     sid = _current_search_id()
     for jid in affected:
@@ -6704,6 +6762,7 @@ def set_salary_actual(job_id: str):
             "WHERE job_id = ? AND search_id = ?",
             (sal_min, sal_max, cur, mid, sid),
         )
+        _note_stale([mid])
         append_history(db, mid, {
             "ts": ts, "event": "salary_actual",
             "from": [old_min, old_max], "to": [sal_min, sal_max],
@@ -6928,7 +6987,7 @@ def adopt_company_from_root(db: sqlite3.Connection, job_ids: list[str], target_r
             continue
         old = row["company_actual"]
         db.execute("UPDATE jobs SET company_actual = ? WHERE job_id = ?", (company, jid))
-        db.execute("UPDATE job_search_state SET needs_rescored = 1 WHERE job_id = ?", (jid,))
+        _mark_stale(db, [jid])
         append_history(db, jid, {"ts": ts, "event": "company_actual", "from": old, "to": company,
                                  "note": "adopted from canonical on link"}, search_id)
         changed.append(jid)

@@ -140,7 +140,7 @@ All `.sh` wrappers activate `.venv` and `cd` into the repo root first, so they w
                              # [viability]/[[tasks]]/[labels] into searches/<id>.toml and
                              # adopt the existing rows onto it. Verifies, then exits.
 ./ingest.sh --seed <search>  # mark a search's current runs all-seen (no ingest) so it starts fresh from now — use when adding a schedule-scoped search to skip its backlog
-./rescore_viability.sh       # AI-score jobs needing it (--dry-run, --force, --all, --early-stage, --autoskipped, --status, --current-viability, --since, --previous-days, --search <id>)
+./rescore_viability.sh       # AI-score jobs needing it (--dry-run, --force, --all, --early-stage, --autoskipped, --status, --current-viability, --since, --previous-days, --search <id>, --job-id <id>…)
                              # scores EVERY configured search (each in its own child process); --search <id> narrows to one
 ./tools/compare_scoring.sh         # read-only before/after check: HEAD prompt vs working-tree prompt (--n, --previous-days, --since). Run before committing a prompt edit.
 ./tools/compare_scoring.sh --model M   # the other axis: configured model vs M on the same jobs, working-tree prompt both sides — reports rating drift AND measured cost per side
@@ -422,6 +422,28 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     comes from `rescore_viability.count_selection`, the same selection the run will make, and
     its price from `spend.viability_cost_per_job` (None, not a guess). The options dialog needs
     an explicit `plain: true` to skip the plan, so a dialog submitted unchanged can't launch.
+  * **An edit that makes a job stale re-scores it at once, through the SAME launch path**
+    (`Scheduler.rescore_edited` / `flush_edited`). Every stale-marking write in `app.py` goes
+    through `_mark_stale` / `_note_stale`, which record the jobs on `flask.g`; the
+    `_rescore_edited` after-request hook hands them over ONLY on a non-error response (a 4xx/5xx
+    may mean nothing was committed) and reports the outcome in an `X-Rescore` header, which
+    `base.html`'s fetch wrapper reads — one wrapper, so a new editor can't forget it. A new
+    stale-marking write that bypasses those helpers simply waits for the scheduled run, which is
+    the safe direction. Load-bearing:
+    - **It runs the batch scorer narrowed with `--job-id`, never an in-process score.**
+      `_score_one_job` exists and looks like the obvious tool, but it skips auto-skip, un-skip
+      and canonical promotion, which live in `rescore_viability.main`'s loop; a second copy of
+      those in the web app would drift. The `--job-id` term is ANDed around the whole selection,
+      the reject-list OR included, so it can never widen a run.
+    - **The cap (`EDIT_RESCORE_CAP`, 25) is per edit, and over it nothing is launched.** An
+      employer rename can touch hundreds of jobs, each a billed call nobody confirmed. Those wait
+      for the scheduled run, and the page says so.
+    - **Edits wait for the slot; they are never refused.** Pending ids accumulate and go in ONE
+      run when `Runner._ended` calls `on_idle` (or on a tick). Before launching, they are
+      re-filtered to rows still `needs_rescored = 1` in a scoring-enabled search, so a fetch's
+      chained scoring that got there first costs nothing. A held writer lock (cron) WAITS
+      rather than calling `launch`, or it would write a `skipped` row every tick. Paused means
+      paused: nothing is queued at all.
   * **The cron notice reads `crontab -l`**, ignores commented-out lines, and re-reads every
     5 minutes (`CRON_RECHECK_SECONDS`; fresh on `/runs`). `conftest.py` stubs `_read_crontab`
     autouse — the suite must never read the developer's real crontab.

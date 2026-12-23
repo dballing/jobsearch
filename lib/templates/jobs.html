@@ -1279,6 +1279,22 @@ function searchByCompany(company, btn) { searchAllByQuery(company); }
     } catch {}
     refreshList(true);
   });
+
+  // The re-scoring an edit started has finished (base.html's run bar says so). Show the new
+  // score without anyone reaching for Refresh — but never by throwing away what's on screen:
+  // an open preview redraws only its score (its note box saves on a click, so a full redraw
+  // would lose a half-written note) and the list follows once the panel closes; a dialog open
+  // or a search typed but not run waits for the next refresh instead.
+  document.addEventListener('jobsearch:edit-rescored', () => {
+    const preview = document.querySelector('#jobPreview.show');
+    if (preview && refreshPreviewScore()) {
+      preview.addEventListener('hidden.bs.offcanvas', () => {
+        if (!busy()) refreshList(false);
+      }, {once: true});
+      return;
+    }
+    if (!busy()) refreshList(false);
+  });
 })();
 
 // Reload this view as it stands: the idle refresh above, and the ↻ button in the filter bar.

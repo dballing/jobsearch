@@ -434,6 +434,7 @@ def build_selection(
     previous_days: int | None = None,
     reject_companies: "frozenset[str] | None" = None,
     reject_domains: "frozenset[str] | None" = None,
+    job_ids: "tuple[str, ...] | None" = None,
 ) -> tuple[str, list]:
     """Build the (WHERE clause, params) selecting which jobs to (re)score this run.
 
@@ -455,6 +456,10 @@ def build_selection(
       * ingest-date window (optional): ``since`` is a 'YYYY-MM-DD' lower bound compared to
         ``date(first_seen)``; ``previous_days`` is a rolling N*24h window ending now. Also
         mutually exclusive with each other.
+      * job ids (optional): ``job_ids`` limits everything above to exactly these jobs. It is
+        what the app passes when an edit to a job makes its score stale, so the run that follows
+        the edit scores the edited jobs with every rule a scheduled run applies (auto-skip,
+        un-skip, promotion, the reject-lists) and nothing else.
 
     Note on staleness vs. an explicit selection: unless ``force`` is set, the staleness gate
     still applies, so ``status``/``current_viability`` select only the *stale* subset of the
@@ -546,6 +551,13 @@ def build_selection(
         base = where[len("WHERE "):] if where else "1"
         where = f"WHERE ({base}) OR ({reject_clause})"
         params.extend(deny_params)
+    # Applied LAST and around everything, the reject-list OR included: an OR'd-in term must not
+    # reach past an explicit list of jobs and pull in every listed employer's postings.
+    if job_ids:
+        placeholders = ", ".join("?" * len(job_ids))
+        base = where[len("WHERE "):] if where else "1"
+        where = f"WHERE ({base}) AND jss.job_id IN ({placeholders})"
+        params.extend(job_ids)
     return where, params
 
 
@@ -564,6 +576,8 @@ def _passthrough_argv(args) -> list[str]:
     if args.previous_days is not None: out += ["--previous-days", str(args.previous_days)]
     if args.reconcile_autoskipped:     out.append("--reconcile-autoskipped")
     if args.verbose:           out.append("--verbose")
+    for job_id in getattr(args, "job_id", None) or ():
+        out += ["--job-id", job_id]
     return out
 
 
@@ -655,6 +669,12 @@ def main() -> None:
         "--previous-days", dest="previous_days",
         type=positive_int, metavar="N",
         help="Only jobs first ingested within the trailing N days.",
+    )
+    parser.add_argument(
+        "--job-id", dest="job_id", action="append", metavar="ID",
+        help="Only this job (repeat for several). The app passes these after an edit makes a "
+             "job's score stale, so it is re-scored at once instead of waiting for a scheduled "
+             "run. Combines with the other filters; on its own it scores only the stale ones.",
     )
     parser.add_argument(
         "--verbose", action="store_true",
@@ -863,6 +883,7 @@ def main() -> None:
         current_viability=args.current_viability,
         since=args.since,
         previous_days=args.previous_days,
+        job_ids=tuple(args.job_id) if args.job_id else None,
     )
 
     count = conn.execute(f"SELECT COUNT(*) FROM jobs {jss_join} {where}", params).fetchone()[0]
