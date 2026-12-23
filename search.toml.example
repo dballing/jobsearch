@@ -50,7 +50,7 @@ enabled = true
 # under-judges a real hiring decision — and it also sets the description-aware geo sub-call's
 # model, where Haiku false-POORs remote jobs. The candidate profile is prompt-cached, so the
 # cost delta is small. See docs/configuration.md for why.
-model   = "claude-sonnet-5"
+model   = "claude-sonnet-5-6"
 
 # effort = "medium"       # thinking effort for the scorer (overrides [ai].effort); applies only
 #                         # on a reasoning model. Changing it re-scores every job in this lens.

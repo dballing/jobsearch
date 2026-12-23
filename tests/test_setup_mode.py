@@ -586,10 +586,10 @@ r = client.post('/initial-setup/search', json={
 out['create'] = r.status_code
 """)
     assert out["create"] == 200, out
-    assert out["offer"] == "claude-sonnet-5-5"
+    assert out["offer"] == "claude-sonnet-5-6"
     cfg = config.load_config(config_path)
     search = cfg.searches[0]
-    assert search.own["viability"]["model"] == "claude-sonnet-5-5"
+    assert search.own["viability"]["model"] == "claude-sonnet-5-6"
     assert "model" not in (cfg.raw_canonical.get("ai") or {}), "the step-up leaked into [ai]"
 
 

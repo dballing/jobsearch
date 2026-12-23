@@ -68,6 +68,12 @@
       "output": 50.00,
       "note": "Project Glasswing only; same specs/price as Fable 5."
     },
+    "claude-opus-5-6": {
+      "input": 4.00,
+      "output": 20.00,
+      "cache_read_mult": 0.05,
+      "note": "Same rates as Opus 5.5, including its 0.05x cache hits (the page footnote names both). Its own entry anyway: a point release never inherits another model's rates, and a later reprice of one must not silently move the other."
+    },
     "claude-opus-5-5": {
       "input": 4.00,
       "output": 20.00,
@@ -81,6 +87,12 @@
     "claude-opus-4-8": {
       "input": 5.00,
       "output": 25.00
+    },
+    "claude-sonnet-5-6": {
+      "input": 2.00,
+      "output": 10.00,
+      "cache_read_mult": 0.05,
+      "note": "Same rates as Sonnet 5.5, including its 0.05x cache hits (the page footnote names both). Its own entry for the same reason as Opus 5.6."
     },
     "claude-sonnet-5-5": {
       "input": 2.00,

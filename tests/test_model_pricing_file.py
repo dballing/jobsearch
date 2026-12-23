@@ -45,6 +45,17 @@ def test_shipped_table_honors_a_non_standard_cache_multiplier():
     assert ai_config.model_pricing()["claude-fable-5-1"]["cache_read"] == 10.00 * 0.025 / 1_000_000
 
 
+
+def test_the_5_6_point_releases_carry_the_discounted_cache_rate():
+    """Opus 5.6 and Sonnet 5.6 share the 0.05x cache-hit footnote with their 5.5s. Derived at
+    the standard 0.1x, every cached scoring call would be billed at twice its real cost."""
+    table = ai_config.model_pricing()
+    assert table["claude-opus-5-6"]["cache_read"] == 4.00 * 0.05 / 1_000_000
+    assert table["claude-sonnet-5-6"]["cache_read"] == 2.00 * 0.05 / 1_000_000
+    # And both are reasoning models, so a configured effort reaches them.
+    assert ai_config.is_reasoning_model("claude-opus-5-6")
+    assert ai_config.is_reasoning_model("claude-sonnet-5-6")
+
 def test_no_overrides_by_default():
     assert ai_config.pricing_overrides() == {}
     assert ai_config.describe_pricing_overrides() == []

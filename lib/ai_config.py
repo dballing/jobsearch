@@ -495,7 +495,12 @@ def warn_effort_ignored(label: str, model: str, effort: str, explicit: bool) -> 
 # `test_the_scoring_floor_actually_separates_the_tiers` pins the separation it is supposed to
 # express — if Sonnet's price ever drops below the Haiku tier, the suite says so rather than
 # the advice silently inverting.
-RECOMMENDED_SCORING_FLOOR = "claude-sonnet-5-5"
+#
+# Named as the CURRENT Sonnet because the first-run wizard writes this exact id into a new
+# search's file when its box is ticked: naming the previous release would start every new
+# install one model behind. Moving it is safe for existing searches — the comparison is by
+# price, and Sonnet 5.5 and 5.6 cost the same, so neither is ever advised against.
+RECOMMENDED_SCORING_FLOOR = "claude-sonnet-5-6"
 
 
 def scoring_model_advice(config: dict) -> "str | None":
