@@ -323,6 +323,10 @@ def open_db(path: str) -> sqlite3.Connection:
     if "canonical_id" not in cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN canonical_id TEXT")
         conn.commit()
+    # After the ALTER, not in SCHEMA (which runs before it on an old database). app._migrate
+    # creates the same index; see _new_rows_between there for why it exists.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_canonical ON jobs(canonical_id)")
+    conn.commit()
     # Migrate: add viability scoring columns if not present.
     cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
     if "viability" not in cols:

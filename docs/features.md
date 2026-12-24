@@ -29,7 +29,7 @@ See **[First run](configuration.md#first-run)** for the detail.
 
 With more than one search configured, the navbar carries a lens picker. Up to **five** searches it's a row of buttons — the active one filled with that lens's own colour, the same one its rows carry in the "All searches" Search column — and above five it falls back to a dropdown, since a longer row wraps the navbar.
 
-Either way each entry is badged with how many postings are still `new` in that lens, e.g. `Europe TPM (143)`, so unreviewed work is visible from whichever lens you're in rather than only after switching to go looking for it. The **All** entry sums the others and opens the combined all-searches view: every lens at once, flat, each posting labelled with the search it belongs to (a job tracked under two searches appears once per search). Per-row edits there carry their own lens, but the page-wide actions — manual add, bulk-skip, [Catch up](#catch-up) — are hidden, since a selection there can span lenses. Switching lens drops the current filters and sort, and the choice sticks in a cookie.
+Either way each entry is badged with how many jobs are still `new` in that lens, e.g. `Europe TPM (143)`. A group of reposts counts as one job, as it is one row of the list, and it counts while any of its postings is still `new`. The badge is there so unreviewed work is visible from whichever lens you're in rather than only after switching to go looking for it. The **All** entry sums the others and opens the combined all-searches view: every lens at once, flat, each posting labelled with the search it belongs to (a job tracked under two searches appears once per search). Per-row edits there carry their own lens, but the page-wide actions — manual add, bulk-skip, [Catch up](#catch-up) — are hidden, since a selection there can span lenses. Switching lens drops the current filters and sort, and the choice sticks in a cookie.
 
 A single search needs no picker, so none is shown.
 
@@ -682,8 +682,11 @@ restarted app picks the run up, shows it as still going, and records how it real
 
 **The bar.** While a fetch or scoring is running, a bar under the navbar says so on every
 page: "Fetching new jobs", "Scoring jobs", or "Fetching new jobs, then scoring them". It shows
-how long the run has been going and has a link to its output. When the run ends, the bar shows the result once (for a
-fetch, how many new jobs arrived). It updates on its own, without reloading the page. While
+how long the run has been going and has a link to its output. When the run ends, the bar shows the result once. For a
+fetch, that's how many new jobs it added to your jobs list, counted the way the list shows
+them: a group of reposts is one job, a repost that joined a job already on the list is none,
+and a job the scorer autoskipped isn't counted. With more than one search it also says which
+searches they're in ("3 new jobs (2 in Mid-Atlantic TPM, 1 in Europe TPM)"). It updates on its own, without reloading the page. While
 scheduled runs are paused, a quieter bar says so.
 
 **The Runs page** (the clock button in the navbar) has:

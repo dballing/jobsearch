@@ -2062,9 +2062,16 @@
     function outcome(last) {
       const what = {ingest: 'Fetch', chain: 'Fetch and scoring'}[last.kind] || 'Scoring';
       if (last.outcome === 'ok') {
+        // What the jobs list now shows, not what was stored: groups count once, and autoskipped
+        // ones not at all (app._new_rows_between). With several searches, where they are.
         const n = last.new_jobs;
-        return [`${what} finished` + (n != null ? `: ${n} new job${n === 1 ? '' : 's'}` : '') + '.',
-                'alert-success'];
+        let said = '';
+        if (n != null) {
+          said = n === 0 ? ': no new jobs' : `: ${n} new job${n === 1 ? '' : 's'}`;
+          const per = last.new_by_search || [];
+          if (per.length) said += ' (' + per.map(([name, k]) => `${k} in ${esc(name)}`).join(', ') + ')';
+        }
+        return [`${what} finished${said}.`, 'alert-success'];
       }
       if (last.outcome === 'aborted') return [`${what} stopped.`, 'alert-secondary'];
       return [`${what} didn't finish (${esc(last.outcome)}) — see its output.`, 'alert-danger'];

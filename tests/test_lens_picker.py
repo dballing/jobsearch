@@ -2,8 +2,8 @@
 dropdown above it, and the per-lens `new` counts both shapes carry.
 
 The counts are the testable part (the markup is covered by the whole-page snapshot golden), and
-the thing worth pinning is what they're counted over: only `new`, only configured lenses, and
-zero-filled so a quiet lens still renders a badge instead of vanishing from the row.
+the thing worth pinning is what they're counted over: only `new`, in jobs (a group of reposts
+is one), only configured lenses, and zero-filled so a quiet lens still renders a badge instead of vanishing from the row.
 """
 import types
 
@@ -18,9 +18,9 @@ def _lenses(monkeypatch, *ids):
     monkeypatch.setattr(app, "current_config", lambda: cfg)
 
 
-def _state(conn, job_id, search_id, status):
-    conn.execute("INSERT OR IGNORE INTO jobs (job_id, title, company, job_description, raw) "
-                 "VALUES (?, 't', 'c', 'd', '{}')", (job_id,))
+def _state(conn, job_id, search_id, status, root=None):
+    conn.execute("INSERT OR IGNORE INTO jobs (job_id, title, company, job_description, raw, "
+                 "canonical_id) VALUES (?, 't', 'c', 'd', '{}', ?)", (job_id, root))
     conn.execute("INSERT INTO job_search_state (job_id, search_id, status) VALUES (?, ?, ?)",
                  (job_id, search_id, status))
 
@@ -38,6 +38,34 @@ def test_counts_are_per_lens(jobs_db, monkeypatch):
     _state(jobs_db, "b", "tpm", "new")
     _state(jobs_db, "c", "sysadmin", "new")
     assert app.new_counts_by_lens(jobs_db) == {"tpm": 2, "sysadmin": 1}
+
+
+def test_a_group_of_reposts_is_one_job(jobs_db, monkeypatch):
+    """The list shows a fuzzy-match group as one row, so the badge does too."""
+    _lenses(monkeypatch, "tpm")
+    _state(jobs_db, "root", "tpm", "new")
+    for i in range(4):
+        _state(jobs_db, f"m{i}", "tpm", "new", root="root")
+    _state(jobs_db, "solo", "tpm", "new")
+    assert app.new_counts_by_lens(jobs_db) == {"tpm": 2}
+
+
+def test_a_group_counts_while_any_member_is_new(jobs_db, monkeypatch):
+    """An autoskipped root with a new member is still a row under New: the list filters the
+    members first and groups what's left."""
+    _lenses(monkeypatch, "tpm")
+    _state(jobs_db, "root", "tpm", "autoskipped")
+    _state(jobs_db, "m1", "tpm", "new", root="root")
+    _state(jobs_db, "done", "tpm", "skipped")
+    _state(jobs_db, "m2", "tpm", "skipped", root="done")
+    assert app.new_counts_by_lens(jobs_db) == {"tpm": 1}
+
+
+def test_a_group_is_counted_in_each_lens_it_is_new_in(jobs_db, monkeypatch):
+    _lenses(monkeypatch, "tpm", "sysadmin")
+    _state(jobs_db, "root", "tpm", "new")
+    _state(jobs_db, "m1", "sysadmin", "new", root="root")
+    assert app.new_counts_by_lens(jobs_db) == {"tpm": 1, "sysadmin": 1}
 
 
 def test_a_lens_with_nothing_new_is_zero_filled_not_missing(jobs_db, monkeypatch):

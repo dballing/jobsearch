@@ -730,10 +730,18 @@ def new_counts_by_lens(db: sqlite3.Connection) -> "dict[str, int]":
     for it. One grouped query rather than one per lens, since this runs on every listing render.
     Restricted to configured searches on purpose: a renamed or removed lens can leave orphan
     job_search_state rows behind, and a count for a lens with no button to click is just noise.
+
+    Counted in JOBS, not postings: a fuzzy-match group is one row of the list however many
+    postings it holds, so five reposts of one role badge as 1 — the number of rows the New
+    filter shows, which is the run bar's rule too (_new_rows_between). A group counts while
+    any of its members is `new` in that lens, as the list shows it. Members are grouped by
+    COALESCE(canonical_id, job_id), the list's own key, so the two can't disagree about what
+    a group is.
     """
     counted = {r["search_id"]: r["n"] for r in db.execute(
-        "SELECT search_id, COUNT(*) AS n FROM job_search_state WHERE status = 'new' "
-        "GROUP BY search_id").fetchall()}
+        "SELECT jss.search_id, COUNT(DISTINCT COALESCE(j.canonical_id, j.job_id)) AS n "
+        "FROM job_search_state jss JOIN jobs j ON j.job_id = jss.job_id "
+        "WHERE jss.status = 'new' GROUP BY jss.search_id").fetchall()}
     return {s.id: counted.get(s.id, 0) for s in current_config().searches}
 
 
@@ -880,6 +888,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE jobs ADD COLUMN refreshed_at TIMESTAMP")
     if "canonical_id" not in cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN canonical_id TEXT")
+    # Finding a group's members is `canonical_id = ?`, and the run bar asks it on every poll
+    # (_new_rows_between). Here, after the ALTER, rather than in ingest.SCHEMA: on an old
+    # database SCHEMA runs before the column exists. ingest.open_db does the same.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_canonical ON jobs(canonical_id)")
     cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
     if "viability" not in cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN viability TEXT")
@@ -1328,11 +1340,58 @@ def _run_label(kind: str, chain: bool, chain_id, trigger: "str | None" = None) -
     return "Scoring the jobs just fetched" if chain_id else "Scoring jobs"
 
 
-def _new_jobs_between(db, start: str, end: str) -> int:
-    """Postings first stored during a run. A count from the database, not from parsing the
-    log: the log's wording is the scripts' to change, the table's columns are not."""
-    return db.execute("SELECT COUNT(*) FROM jobs WHERE datetime(first_seen) "
-                      "BETWEEN datetime(?) AND datetime(?)", (start, end)).fetchone()[0]
+# The rows a run added to the jobs LIST, per search — not the postings it stored. A posting
+# is one row of the list only as part of its fuzzy-match group, so five reposts of one role
+# are one new job, and a repost joining a group already on the list is none. And a row is new
+# only while some member of it is still `new` in that search: one the scorer autoskipped was
+# never something to look at. Membership is per search, so "first appeared" is the group's
+# earliest `job_search_state.first_seen` in THAT search — a job already stored for one search
+# and newly matched by another is new to the second. Only groups touched during the run are
+# examined (`fresh`), which with idx_jobs_canonical keeps this cheap enough for the bar's
+# 30-second poll. The CROSS JOINs are SQLite's way of fixing the join order, and they are
+# what keeps it cheap: left to itself the planner prefers walking idx_jss_search, i.e. every
+# row of the search once per fresh group. The root (job_id = g) and its members
+# (canonical_id = g) are looked up separately so each gets its own index.
+_NEW_ROWS_SQL = """
+    WITH fresh AS (
+        SELECT DISTINCT jss.search_id AS sid, COALESCE(j.canonical_id, j.job_id) AS g
+        FROM job_search_state jss JOIN jobs j ON j.job_id = jss.job_id
+        WHERE datetime(jss.first_seen) BETWEEN datetime(:start) AND datetime(:end)),
+    members AS (
+        SELECT f.sid, f.g, f.g AS job_id FROM fresh f
+        UNION
+        SELECT f.sid, f.g, m.job_id FROM fresh f CROSS JOIN jobs m ON m.canonical_id = f.g)
+    SELECT sid, COUNT(*) AS n FROM (
+        SELECT mb.sid
+        FROM members mb
+        CROSS JOIN job_search_state ms ON ms.job_id = mb.job_id AND ms.search_id = mb.sid
+        GROUP BY mb.sid, mb.g
+        HAVING MIN(datetime(ms.first_seen)) >= datetime(:start)
+           AND MAX(ms.status = 'new' AND datetime(ms.first_seen) <= datetime(:end)))
+    GROUP BY sid"""
+
+
+def _new_rows_between(db, start: str, end: str) -> "dict[str, int]":
+    """{search_id: new rows on its jobs list} for a run that ran from `start` to `end` (see
+    _NEW_ROWS_SQL). Counted from the database at the moment of asking, so a fetch whose
+    scoring is still to come reports what the list shows NOW, and the scoring that follows
+    reports what it left. Not from parsing the log either: the log's wording is the scripts'
+    to change, the table's columns are not."""
+    return {r["sid"]: r["n"] for r in db.execute(_NEW_ROWS_SQL, {"start": start, "end": end})}
+
+
+def _new_rows_report(db, start: str, end: str) -> "tuple[int, list]":
+    """(total, [[search name, count], …]) for the bar. The breakdown is given only when more
+    than one search is configured — each search is its own list, so "3 new" means nothing
+    until it says WHERE — in manifest order, searches with nothing new left out. The total is
+    the sum: a job two searches both match is a row to review on each."""
+    counts = _new_rows_between(db, start, end)
+    searches = current_config().searches
+    per = [[s.name or s.id, counts[s.id]] for s in searches if counts.get(s.id)]
+    # Restricted to configured searches, as the lens badges are: a removed search's rows are
+    # on no list anyone can open.
+    total = sum(n for _, n in per)
+    return total, (per if len(searches) > 1 else [])
 
 
 def run_status() -> dict:
@@ -1381,9 +1440,11 @@ def run_status() -> dict:
             out["last"] = {"id": last["id"], "kind": kind, "outcome": last["outcome"],
                            "trigger": last["trigger"],
                            "ended_at": last["ended_at"],
-                           "new_jobs": (_new_jobs_between(db, counted["started_at"],
-                                                          counted["ended_at"])
-                                        if kind in ("ingest", "chain") else None)}
+                           "new_jobs": None, "new_by_search": []}
+            if kind in ("ingest", "chain"):
+                (out["last"]["new_jobs"],
+                 out["last"]["new_by_search"]) = _new_rows_report(db, counted["started_at"],
+                                                                  counted["ended_at"])
     except sqlite3.OperationalError:
         pass            # a database from before the scheduler tables: nothing to report
     return out

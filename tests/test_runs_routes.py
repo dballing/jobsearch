@@ -131,11 +131,14 @@ def test_status_paused(client, db_rows):
 def test_the_outcome_counts_the_new_jobs_and_reports_a_chain_as_one(client, db_rows):
     c = sqlite3.connect(app.DB_PATH)
     c.execute("DELETE FROM jobs")
-    for i in range(3):
+    c.execute("DELETE FROM job_search_state")
+    for jid, ts in [("n0", "2026-12-19 10:00:30"), ("n1", "2026-12-19 10:00:30"),
+                    ("n2", "2026-12-19 10:00:30"), ("old", "2026-12-18 10:00:30")]:
         c.execute("INSERT INTO jobs (job_id, title, company, raw, labels, first_seen) "
-                  "VALUES (?, 't', 'c', '{}', '[]', '2026-12-19 10:00:30')", (f"n{i}",))
-    c.execute("INSERT INTO jobs (job_id, title, company, raw, labels, first_seen) "
-              "VALUES ('old', 't', 'c', '{}', '[]', '2026-12-18 10:00:30')")
+                  "VALUES (?, 't', 'c', '{}', '[]', ?)", (jid, ts))
+        # The count is of rows on a search's LIST, so a posting no search holds is none.
+        c.execute("INSERT INTO job_search_state (job_id, search_id, first_seen) "
+                  "VALUES (?, ?, ?)", (jid, app.current_config().searches[0].id, ts))
     c.commit()
     c.close()
     try:
@@ -149,6 +152,7 @@ def test_the_outcome_counts_the_new_jobs_and_reports_a_chain_as_one(client, db_r
     finally:
         c = sqlite3.connect(app.DB_PATH)
         c.execute("DELETE FROM jobs")
+        c.execute("DELETE FROM job_search_state")
         c.commit()
         c.close()
 
