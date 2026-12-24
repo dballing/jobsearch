@@ -119,6 +119,26 @@ name = "Workog"           # arrives in the feed as "workog"; matching ignores ca
     '"@type"\s*:\s*"JobPosting"\s*,\s*"title"\s*:\s*"(?P<value>[^"]+)"',
   ]
 
+[[aggregators]]
+name = "Swooped"          # arrives in the feed as "Swooped", via LinkedIn's apply link.
+
+  # Server-rendered (Next.js) and names the employer outright. Read twice like Dice: the
+  # visible company card and the JSON-LD. The card has no label to anchor on, so the
+  # pattern takes the heading that directly follows the company LOGO; the page's other
+  # <h2>s ("Apply For This Role", the description's own section headings) never sit
+  # there. The built-in <title> reader can't stand in: the site puts its own name FIRST
+  # ("Swooped - <title> at <employer>"), so it finds no " at " in the first segment.
+  [[aggregators.extract]]
+  host = "swooped.co"
+  company_actual = [
+    '<img[^>]*\balt="[^"]*"[^>]*/?>\s*</div>\s*<div[^>]*>\s*<h2[^>]*>\s*(?P<value>[^<]+?)\s*</h2>',
+    '"hiringOrganization"\s*:\s*\{[^}]*?"name"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+  title_actual = [
+    '<h1[^>]*>(?P<value>[^<]+)</h1>',
+    '"@type"\s*:\s*"JobPosting"\s*,\s*"title"\s*:\s*"(?P<value>[^"]+)"',
+  ]
+
 # Known aggregators with no extraction (yet). Still worth listing: the badge, the
 # filter and the scorer fix all work from the name alone.
 #

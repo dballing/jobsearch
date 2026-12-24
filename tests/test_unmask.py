@@ -1292,3 +1292,75 @@ def test_the_workog_jsonld_title_is_the_job_postings_own():
     _, rule = _shipped_rule("workog.com")
     fr = unmask.extract_fields(planted, rule)["title_actual"]
     assert fr.agreed and fr.value == "Sr. Technical Program Manager"
+
+
+# ── Swooped ───────────────────────────────────────────────────────────────────────────
+# tests/fixtures/swooped_job.html is a real saved Swooped page (a Skydio opening), fetched
+# logged out through unmask.fetch_page itself. It carries no personal details: no email
+# addresses, and its per-user fields are all empty.
+
+SWOOPED_HTML = (pathlib.Path(__file__).parent / "fixtures" / "swooped_job.html").read_text(
+    encoding="utf-8")
+SWOOPED_URL = ("https://swooped.co/job-postings/6bda0e45-bf39-449f-8e09-a864cce701b8"
+               "?utm_source=linkedin&utm_medium=job_posting&sl=linkedin-job-posting")
+SWOOPED_TITLE = "Manager, Program Management - Department of Corrections"
+
+
+def test_shipped_swooped_patterns_read_the_real_page():
+    """The URL as LinkedIn hands it over, tracking parameters and all."""
+    aggs = _shipped()
+    agg, rule = unmask.rule_for_host(SWOOPED_URL, aggs)
+    assert agg.name == "Swooped"
+    got = unmask.extract_fields(SWOOPED_HTML, rule, [a.name for a in aggs])
+    assert got["company_actual"].value == "Skydio"
+    assert got["title_actual"].value == SWOOPED_TITLE
+
+
+def test_shipped_swooped_patterns_cross_check_each_other():
+    """Rendered page and JSON-LD, read once each, agreeing — the Dice arrangement."""
+    _, rule = _shipped_rule("swooped.co")
+    for field in ("company_actual", "title_actual"):
+        fr = unmask.extract_fields(SWOOPED_HTML, rule)[field]
+        assert len(fr.candidates) == 2, f"{field} should be cross-checked, not read once"
+        assert fr.agreed
+
+
+def test_the_swooped_company_pattern_reads_the_logo_heading_not_any_heading():
+    """The card has no "Company" label, so the pattern keys on the heading right after the
+    logo. Any other <h2> earlier in the page must not be read in its place; plant one just
+    ahead of the card."""
+    i = SWOOPED_HTML.index('<div class="flex items-center gap-3.5">')
+    planted = SWOOPED_HTML[:i] + "<h2>About the Role</h2>" + SWOOPED_HTML[i:]
+    _, rule = _shipped_rule("swooped.co")
+    fr = unmask.extract_fields(planted, rule)["company_actual"]
+    assert fr.candidates[0].value == "Skydio"
+    assert fr.agreed
+
+
+def test_the_swooped_company_pattern_is_the_rendered_reading():
+    """Make the rendered card lie: the two readings must then DISAGREE, which is what proves
+    pattern 1 reads the page and not the JSON-LD a second time."""
+    decoy = SWOOPED_HTML.replace('<h2 class="text-xl font-semibold text-gray-900">Skydio</h2>',
+                                 '<h2 class="text-xl font-semibold text-gray-900">Acme</h2>')
+    assert decoy != SWOOPED_HTML, "the company card markup changed: refresh this test"
+    _, rule = _shipped_rule("swooped.co")
+    fr = unmask.extract_fields(decoy, rule)["company_actual"]
+    assert [c.value for c in fr.candidates] == ["Acme", "Skydio"]
+    assert not fr.agreed
+
+
+def test_swooped_needs_its_patterns_for_the_cross_check():
+    """Why the entry ships patterns at all: the built-in <title> reader finds nothing here,
+    because the site puts its own name first. A name-only entry would read the employer
+    ONCE, from the JSON-LD, with nothing to catch it going wrong."""
+    bare = next(e for a in _aggs({"name": "Swooped",
+                                  "extract": [{"host": "swooped.co"}]}) for e in a.extracts)
+    fr = unmask.extract_fields(SWOOPED_HTML, bare)["company_actual"]
+    assert [c.source for c in fr.candidates] == ["built-in: JSON-LD"]
+    assert fr.value == "Skydio"
+
+
+def test_the_feeds_swooped_is_the_shipped_board():
+    names = [a.name for a in _shipped()]
+    assert unmask.is_aggregator_name("Swooped", names)
+    assert viability.is_job_board("Swooped", names)
