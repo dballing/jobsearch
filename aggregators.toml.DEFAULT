@@ -139,6 +139,33 @@ name = "Swooped"          # arrives in the feed as "Swooped", via LinkedIn's app
     '"@type"\s*:\s*"JobPosting"\s*,\s*"title"\s*:\s*"(?P<value>[^"]+)"',
   ]
 
+[[aggregators]]
+name = "Archer"           # hackajob's job board, under its newer name; arrives in the feed as
+                          # "Archer" (Oct 2026 on), mostly on European searches. Note that the
+                          # name matches EXACTLY after normalizing: "Archer Recruitment" and
+                          # "The Archer Tech Company" are different employers and stay
+                          # unmasked, but a real employer that is itself called just "Archer"
+                          # would now read as masked. Seen twice, in Jul 2026; acceptable.
+
+  # Server-rendered (Astro), but with NO JSON-LD, so there is no structured reading to
+  # cross-check against. Instead the page names the employer in two separate places, and
+  # each field is read from both: the header ("Apply for <title> at <employer>", the
+  # employer in its own span) and the company card beside it (employer in a <strong>,
+  # title in the card's <h2>). Each pattern is anchored on its element's class, because
+  # the logo <img> in the header has an EMPTY alt and the employer also appears in loose
+  # prose ("<employer> is hiring for this role through Archer"). The built-in <title>
+  # reader can't stand in: the page title is "Apply for <title> | Archer", with no " at ".
+  [[aggregators.extract]]
+  host = "hackajob.com"
+  company_actual = [
+    'class="apply-li__title-org"[^>]*>\s*at\s+(?P<value>[^<]+?)\s*</span>',
+    'class="job-apply-card__org-meta"[^>]*>\s*<strong[^>]*>\s*(?P<value>[^<]+?)\s*</strong>',
+  ]
+  title_actual = [
+    '<h1[^>]*>\s*Apply for\s+(?P<value>[^<]+?)\s*<span',
+    'class="job-apply-card__title"[^>]*>\s*(?P<value>[^<]+?)\s*</h2>',
+  ]
+
 # Known aggregators with no extraction (yet). Still worth listing: the badge, the
 # filter and the scorer fix all work from the name alone.
 #
@@ -177,6 +204,11 @@ name = "Remote Hunter"    # ditto. (Spelled "RemoteHunter" before Nov 2026 — o
 # respelling), but `reject_companies` is matched EXACTLY, whole-field. So a reject list needs
 # BOTH spellings — ["Remote Hunter", "RemoteHunter"] — or the entry silently misses every row
 # that arrived under the other one.
+
+[[aggregators]]
+name = "hackajob"         # the same board under its OLD name (May-Aug 2026 in the feed),
+                          # before it became Archer. Its pages are on hackajob.com, so the
+                          # Archer entry's extraction already covers them.
 
 [[aggregators]]
 name = "TalentHop"        # Name-only ON PURPOSE: its page needs a JavaScript renderer, which

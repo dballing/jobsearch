@@ -1364,3 +1364,72 @@ def test_the_feeds_swooped_is_the_shipped_board():
     names = [a.name for a in _shipped()]
     assert unmask.is_aggregator_name("Swooped", names)
     assert viability.is_job_board("Swooped", names)
+
+
+# ── Archer (hackajob) ─────────────────────────────────────────────────────────────────
+# tests/fixtures/archer_job.html is a real saved Archer page (a JPMorganChase opening),
+# fetched logged out through unmask.fetch_page itself, with every <script> and <style>
+# body emptied: the page embeds the site's own browser keys (error reporting, analytics,
+# reCAPTCHA). They are public, but a fixture has no use for them and a scanner would not
+# know that. No email addresses, no per-user fields.
+
+ARCHER_HTML = (pathlib.Path(__file__).parent / "fixtures" / "archer_job.html").read_text(
+    encoding="utf-8")
+ARCHER_URL = ("https://hackajob.com/job/235c686c-ef23-11f1-b4a8-0a05e249917d-market-risk-"
+              "technology-data-technical-program-manager?utm_source=LinkedIn&utm_medium=JobAds"
+              "&company=jp-morgan&city=london&country=united-kingdom")
+ARCHER_TITLE = "Market Risk Technology - Data Technical Program Manager"
+
+
+def test_shipped_archer_patterns_read_the_real_page():
+    """The URL as LinkedIn hands it over. Note its `company=jp-morgan` parameter is NOT
+    what is read: that is a slug, and the page's own spelling is the employer's."""
+    aggs = _shipped()
+    agg, rule = unmask.rule_for_host(ARCHER_URL, aggs)
+    assert agg.name == "Archer"
+    got = unmask.extract_fields(ARCHER_HTML, rule, [a.name for a in aggs])
+    assert got["company_actual"].value == "JPMorganChase"
+    assert got["title_actual"].value == ARCHER_TITLE
+
+
+def test_shipped_archer_patterns_cross_check_each_other():
+    """No JSON-LD here, so the two readings are the header and the company card."""
+    _, rule = _shipped_rule("hackajob.com")
+    for field in ("company_actual", "title_actual"):
+        fr = unmask.extract_fields(ARCHER_HTML, rule)[field]
+        assert len(fr.candidates) == 2, f"{field} should be cross-checked, not read once"
+        assert fr.agreed
+
+
+def test_the_archer_patterns_read_two_different_places():
+    """Make the company card lie: the readings must then DISAGREE, proving the second
+    pattern reads the card and not the header a second time. Same for the title."""
+    decoy = (ARCHER_HTML
+             .replace("<strong data-astro-cid-7gbtgj5v>JPMorganChase</strong>",
+                      "<strong data-astro-cid-7gbtgj5v>Acme</strong>")
+             .replace(f'class="job-apply-card__title" data-astro-cid-7gbtgj5v>{ARCHER_TITLE}',
+                      'class="job-apply-card__title" data-astro-cid-7gbtgj5v>Something Else'))
+    assert decoy.count("Acme") == 1 and decoy.count("Something Else") == 1, \
+        "the company card markup changed: refresh this test"
+    _, rule = _shipped_rule("hackajob.com")
+    got = unmask.extract_fields(decoy, rule)
+    assert [c.value for c in got["company_actual"].candidates] == ["JPMorganChase", "Acme"]
+    assert [c.value for c in got["title_actual"].candidates] == [ARCHER_TITLE, "Something Else"]
+    assert not got["company_actual"].agreed and not got["title_actual"].agreed
+
+
+def test_archer_needs_its_patterns_at_all():
+    """Why the entry ships patterns: with no JSON-LD and a page title of the form
+    "Apply for <title> | Archer", the built-ins find nothing on this page."""
+    bare = next(e for a in _aggs({"name": "Archer",
+                                  "extract": [{"host": "hackajob.com"}]}) for e in a.extracts)
+    assert unmask.extract_fields(ARCHER_HTML, bare) == {}
+
+
+def test_the_feeds_archer_and_its_old_name_are_shipped_boards():
+    names = [a.name for a in _shipped()]
+    for spelled in ("Archer", "ARCHER", "hackajob"):
+        assert unmask.is_aggregator_name(spelled, names)
+        assert viability.is_job_board(spelled, names)
+    # Exact after normalizing, not a prefix: a recruiter with "Archer" in its name is not it.
+    assert not unmask.is_aggregator_name("Archer Recruitment", names)
