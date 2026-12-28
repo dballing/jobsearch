@@ -78,6 +78,13 @@ name = "Haystack"
     '<h1[^>]*>(?P<value>[^<]+)</h1>',
     '<title[^>]*>[^<]*?Auto Apply:\s*(?P<value>.+)\s+at\s+[^<|]+\|\s*Haystack</title>',
   ]
+  # No application_url pattern, and there can't be one. The page's "Or apply on
+  # <employer>'s site" link is Haystack's own /redirect/<job>?t=<expiry>.<signature>,
+  # issued per page view and expiring within hours (verified Dec 2026, about six hours
+  # out), and the redirect page works out the destination in JavaScript: the employer's
+  # address appears nowhere in what the server sends. Reaching it would mean imitating
+  # that call with a token issued for a browser, which is getting around a control they
+  # deliberately put there. Click through and paste where it lands instead.
 
 [[aggregators]]
 name = "Dice"
@@ -118,6 +125,12 @@ name = "Workog"           # arrives in the feed as "workog"; matching ignores ca
     '<h1[^>]*>(?P<value>[^<]+)</h1>',
     '"@type"\s*:\s*"JobPosting"\s*,\s*"title"\s*:\s*"(?P<value>[^"]+)"',
   ]
+  # The employer's own posting, from the "Apply on <employer>'s site" button. ONE pattern,
+  # because there is nothing independent to check it against: the page repeats the same
+  # button under the description, and the JSON-LD's "url" is Workog's own page. Anchored on
+  # the button's class, since the description itself is full of the employer's other links
+  # (careers pages, accommodation forms).
+  application_url = '<a class="apply" href="(?P<value>[^"]+)"'
 
 [[aggregators]]
 name = "Swooped"          # arrives in the feed as "Swooped", via LinkedIn's apply link.
@@ -252,8 +265,11 @@ name = "TalentHop"        # Name-only ON PURPOSE: its page needs a JavaScript re
 
 # Fields `extract` may target: company_actual, title_actual, description_actual,
 # work_arrangement_actual, salary_min_actual, salary_max_actual,
-# salary_currency_actual, geo_fit_actual. company_actual and title_actual can be
-# applied from the preview panel today; the rest are reported there as "found,
+# salary_currency_actual, geo_fit_actual, application_url. company_actual,
+# title_actual and application_url (the link to the application form itself; a
+# relative link is read against the page, and one that stays on an aggregator's own
+# site is refused) can be applied from the preview panel today; the rest are reported
+# there as "found,
 # nowhere to put it yet" (the salary/geo ones are per-LENS overrides, so applying
 # them needs an answer to "which lens?" first). An unrecognized field name is a
 # startup error, so a typo can't become a rule that never fires.

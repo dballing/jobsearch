@@ -566,7 +566,7 @@ COLLECTION_MEMBER_KEYS: frozenset[str] = frozenset({
     # [[aggregators]] / [[aggregators.extract]] — `host` plus any EXTRACTABLE_FIELDS name
     "host", "company_actual", "title_actual", "description_actual",
     "work_arrangement_actual", "salary_min_actual", "salary_max_actual",
-    "salary_currency_actual", "geo_fit_actual",
+    "salary_currency_actual", "geo_fit_actual", "application_url",
 })
 
 
@@ -587,6 +587,7 @@ EXTRACT_FIELD_LABELS: dict[str, str] = {
     "salary_max_actual": "Salary, top of range",
     "salary_currency_actual": "Salary currency",
     "geo_fit_actual": "Location fit",
+    "application_url": "Application link",
 }
 
 

@@ -158,6 +158,20 @@ def _table_exists(conn, name: str) -> bool:
     ).fetchone() is not None
 
 
+# The links behind a listing, set on the applied-to Acme root: the employer's own posting
+# that LinkedIn's Apply button opened, and the application form one click further in. These
+# columns come from app._migrate, not ingest.SCHEMA, so they are set after the insert and only
+# where the columns exist (the hotlist's reason), keeping this builder usable on a bare DB.
+_LINKS = {
+    "ln_root": {"posting_url": "https://acme.example/careers/rocket-science",
+                "application_url": "https://acme.example/careers/rocket-science/apply"},
+}
+
+
+def _column_exists(conn, table: str, column: str) -> bool:
+    return any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
 # Rows that exist for behavior tests but are kept OUT of the README screenshot. The sample
 # employers are a running joke (Aperture Science, Tyrell, Wonka, Cyberdyne, Soylent…), and the
 # screenshot is the one place that dataset faces outward — a real aggregator's name sitting in
@@ -229,6 +243,11 @@ def build_sample_db(conn, omit: "frozenset[str]" = frozenset()) -> None:
             ("2026-06-15 23:59:00", None,      0.0008),
         ],
     )
+    if _column_exists(conn, "jobs", "posting_url"):
+        for job_id, links in _LINKS.items():
+            conn.execute("UPDATE jobs SET posting_url = :posting_url, "
+                         "application_url = :application_url WHERE job_id = :job_id",
+                         {**links, "job_id": job_id})
     # Hotlist Pacific Trident Global → its 'new' job (ln_new_hot) renders tinted. name_key is
     # the lower-cased effective company name (see app._company_key).
     if _table_exists(conn, "company_hotlist"):

@@ -215,6 +215,19 @@
    title="Open company website — {{ url }}"><i class="bi bi-box-arrow-up-right"></i></a>{% endif %}
 {% endmacro %}
 
+{# The links behind the LinkedIn listing, one icon each and only when we have it: the posting
+   its Apply button opens, then the application itself. Beside the title rather than replacing
+   its link, so the title always opens the listing (where the job's own state lives) and the
+   icons say at a glance which jobs you have already looked behind. #}
+{#- Whitespace-controlled so a row with neither link renders exactly as before: the table
+    snapshots are byte-compared, and a blank line per row would be churn with no reader. The
+    trailing `-` on endmacro is the same care for the page: it keeps this definition from adding
+    blank lines to the top of every render. -#}
+{% macro deeper_links(row) -%}
+{%- if row.posting_url %}<a href="{{ row.posting_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-link p-0 ms-1 text-muted" title="Posting at {{ row.posting_host }} — {{ row.posting_url }}"><i class="bi bi-arrow-return-right"></i></a>{% endif -%}
+{%- if row.application_url %}<a href="{{ row.application_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-link p-0 ms-1 text-muted" title="Application at {{ row.application_host }} — {{ row.application_url }}"><i class="bi bi-send"></i></a>{% endif -%}
+{%- endmacro -%}
+
 {# Status dropdown for a single job. data-prev/data-viability let the JS animate the
    left-border color and confirm risky transitions; onchange POSTs to /job/<id>/status. #}
 {# search_id is set only in the combined all-searches view: it's the row's own lens, carried on the
@@ -257,7 +270,7 @@
           {# ── Multi-location grouped header row ── #}
           <tr class="table-group-header{{ ' row-hot' if job.is_hot }}">
             <td class="job-title fw-medium">
-              {{ job.title or '(no title)' }}{% if job.has_title_override %}<sup title="One or more postings have a title override" style="cursor:help">*</sup>{% endif %}{% if job.title_varies %} <span class="text-muted small fst-italic" title="Postings in this group have slightly different titles; showing one. Expand to see them all.">(varies)</span>{% endif %}
+              {{ job.title or '(no title)' }}{% if job.has_title_override %}<sup title="One or more postings have a title override" style="cursor:help">*</sup>{% endif %}{% if job.title_varies %} <span class="text-muted small fst-italic" title="Postings in this group have slightly different titles; showing one. Expand to see them all.">(varies)</span>{% endif %}{{ deeper_links(job) }}
               {% if job.sub_rows | selectattr('refreshed_at') | list %}<span class="text-warning ms-1" title="One or more postings had their description changed and were reset to new"><i class="bi bi-arrow-repeat"></i></span>{% endif %}
               {% if job.preview_job_id %}
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('{{ job.preview_job_id }}')" title="Preview description"><i class="bi bi-card-text"></i></button>
@@ -323,7 +336,7 @@
             <td class="small">
               {% if job.is_fuzzy_group %}
                 {% if sub.job_url %}<a href="{{ sub.job_url }}" target="_blank" rel="noopener">{{ sub.title or '(no title)' }}</a>
-                {% else %}{{ sub.title or '(no title)' }}{% endif %}{% if sub.has_title_override %}<sup title="Manually overridden — originally: {{ sub.title_original }}" style="cursor:help">*</sup>{% endif %}
+                {% else %}{{ sub.title or '(no title)' }}{% endif %}{% if sub.has_title_override %}<sup title="Manually overridden — originally: {{ sub.title_original }}" style="cursor:help">*</sup>{% endif %}{{ deeper_links(sub) }}
                 {% if sub.refreshed_at %}<span class="text-warning ms-1" title="Description changed — previously skipped, reset to new on {{ sub.refreshed_at[:10] }}"><i class="bi bi-arrow-repeat"></i></span>{% endif %}
                 {% if sub.title %}<button class="btn btn-sm btn-link p-0 ms-1 text-muted title-search-btn" title="Find all jobs with this title (possible missed match)" onclick='searchByTitle({{ sub.title | tojson }}, this)'><i class="bi bi-search"></i></button>{% endif %}
               {% endif %}
@@ -373,7 +386,7 @@
             <td class="job-title">
               {% set url = job.get('job_url') %}
               {% if url %}<a href="{{ url }}" target="_blank" rel="noopener">{{ job.title or '(no title)' }}</a>
-              {% else %}{{ job.title or '(no title)' }}{% endif %}{% if job.has_title_override %}<sup title="Manually overridden — originally: {{ job.title_original }}" style="cursor:help">*</sup>{% endif %}
+              {% else %}{{ job.title or '(no title)' }}{% endif %}{% if job.has_title_override %}<sup title="Manually overridden — originally: {{ job.title_original }}" style="cursor:help">*</sup>{% endif %}{{ deeper_links(job) }}
               {% if job.refreshed_at %}<span class="text-warning ms-1" title="Description changed — previously skipped, reset to new on {{ job.refreshed_at[:10] }}"><i class="bi bi-arrow-repeat"></i></span>{% endif %}
               {% if job.job_id %}
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('{{ job.job_id }}'{% if is_all_view %}, '{{ job.search_id }}'{% endif %})" title="Preview description"><i class="bi bi-card-text"></i></button>

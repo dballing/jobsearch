@@ -1089,6 +1089,22 @@ One app + one DB can run several distinct job searches, each with its own `[viab
     established, not something a client claimed. Don't drop the note when adding a field.
   * A no-op apply (everything ticked already matched) returns early and does **not** promote —
     re-reading a page that merely confirms what we have must not reshuffle a group.
+- **`posting_url` / `application_url` are NOT overrides, and are deliberately not named
+  `*_actual`.** They are the two links a LinkedIn listing hides (the page its Apply button
+  opens; the application form itself), stored on `jobs` as shared facts and written only by
+  `apply_job_link` (`POST /job/<id>/links`, and the posting by a successful
+  `extract/apply`). `_actual` means "replaces the feed's value, read as COALESCE everywhere";
+  these replace nothing, and the title link stays the LinkedIn listing on purpose (row icons +
+  the panel's Apply link via `deepest_link` instead). They're not `apply_url` either: the
+  feed rewrites that on every refresh, and on career-site jobs it already means "posting and
+  application in one". Not in the scorer's input, not in `reject_domains`, so writing one
+  marks nothing stale. `clean_job_link` strips `utm_*` ONLY and otherwise returns the paste
+  byte-for-byte. `application_url` is also an extractable field (Workog ships a pattern):
+  `resolve_application_url` makes a captured link absolute against the PASTED page, then
+  cleans it like a paste, and refuses one on an aggregator's own host (`ThroughAggregator`,
+  409, checked before any write). Read by machine that is never the employer's form, where
+  a hand-pasted one only warns. Haystack's can't be read at all (signed, expiring redirect,
+  resolved client-side; see its entry). An apply that only stores links doesn't promote.
 - **Aggregator names are matched by `normalize_org`, in Python AND in SQL — never by
   `lower()`.** A board renames itself in the feed and nothing announces it: RemoteHunter
   started arriving as "Remote Hunter" on 2026-11-24 and kept coming. `viability.is_job_board`

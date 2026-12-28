@@ -199,6 +199,9 @@ class Search:
 EXTRACTABLE_FIELDS = frozenset({
     "company_actual", "title_actual", "description_actual", "work_arrangement_actual",
     "salary_min_actual", "salary_max_actual", "salary_currency_actual", "geo_fit_actual",
+    # Not an override (no _actual): the link to the application form itself, stored beside
+    # the listing rather than replacing anything. See app.apply_job_link.
+    "application_url",
 })
 
 # Every extraction pattern must capture the value in a group with this name, so the engine

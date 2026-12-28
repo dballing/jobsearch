@@ -2013,7 +2013,7 @@ Solid fit; re-score pending.">medium</span>
             <td class="job-title">
               
               <a href="https://example/job" target="_blank" rel="noopener">Rocket Science (Personal Rocket Division)</a>
-              
+              <a href="https://acme.example/careers/rocket-science" target="_blank" rel="noopener" class="btn btn-sm btn-link p-0 ms-1 text-muted" title="Posting at acme.example — https://acme.example/careers/rocket-science"><i class="bi bi-arrow-return-right"></i></a><a href="https://acme.example/careers/rocket-science/apply" target="_blank" rel="noopener" class="btn btn-sm btn-link p-0 ms-1 text-muted" title="Application at acme.example — https://acme.example/careers/rocket-science/apply"><i class="bi bi-send"></i></a>
               
               
               <button class="btn btn-sm btn-link p-0 ms-1 text-muted" onclick="showPreview('ln_root')" title="Preview description"><i class="bi bi-card-text"></i></button>
@@ -2518,6 +2518,8 @@ Solid fit; re-score pending.">medium</span>
     if (_prevTitleEditor) _prevTitleEditor.remove();
     const _prevHotEditor = document.getElementById('hotlistEditor');
     if (_prevHotEditor) _prevHotEditor.remove();
+    const _prevLinks = document.getElementById('jobLinksEditor');
+    if (_prevLinks) _prevLinks.remove();
     const _prevGeoEditor = document.getElementById('geoFitEditor');
     if (_prevGeoEditor) _prevGeoEditor.remove();
     bootstrap.Offcanvas.getOrCreateInstance(panel).show();
@@ -2586,6 +2588,8 @@ Solid fit; re-score pending.">medium</span>
             // said that day. The server notes the machine-read path; no note means typed.
             else if (e.event === 'company_actual')  desc = (e.to ? `Company override set: <strong>${escHtml(e.to)}</strong>` : 'Company override cleared') + prov(e);
             else if (e.event === 'title_actual')    desc = (e.to ? `Title override set: <strong>${escHtml(e.to)}</strong>` : 'Title override cleared') + prov(e);
+            else if (e.event === 'posting_url')     desc = (e.to ? `Posting link set: <strong>${escHtml(e.to)}</strong>` : 'Posting link cleared') + prov(e);
+            else if (e.event === 'application_url') desc = (e.to ? `Application link set: <strong>${escHtml(e.to)}</strong>` : 'Application link cleared') + prov(e);
             else if (e.event === 'geo_fit_actual')  desc = e.to ? `Location viability override: <strong>${escHtml(e.to)}</strong>` : 'Location viability override cleared';
             else if (e.event === 'work_arrangement') desc = e.to ? `Work arrangement override: <strong>${escHtml(e.to)}</strong>` : 'Work arrangement override cleared';
             else if (e.event === 'description_actual') desc = e.action === 'set'
@@ -2729,6 +2733,7 @@ Solid fit; re-score pending.">medium</span>
           const APPLY = {
             company_actual: {label: 'Employer',  now: () => job.company_actual || job.company},
             title_actual:   {label: 'Job title', now: () => job.title_actual || job.title},
+            application_url: {label: 'Application link', now: () => job.application_url},
           };
 
           const unmaskDiv = document.createElement('div');
@@ -2791,7 +2796,18 @@ Solid fit; re-score pending.">medium</span>
               box.disabled = same;
             };
 
-            if (fr.chained) {
+            if (fr.through) {
+              // The page's apply link stays on the aggregator's own site (Haystack's signed
+              // redirect): never the employer's application, and expired by tomorrow. Said,
+              // so it doesn't read as a pattern that stopped working. The server refuses it too.
+              box.checked = false; box.disabled = true;
+              const hop = document.createElement('span');
+              hop.className = 'text-warning';
+              hop.textContent = `the page's link goes through ${fr.through}, so it isn't kept. `
+                + `Click through and paste where it lands as the Application URL below.`;
+              body.append(hop);
+              chosen = null;
+            } else if (fr.chained) {
               // The page named another aggregator, not the employer (Haystack → Dice →
               // DivIHN). Storing it would re-mask the job under a different name, so it is
               // shown as the next step to take rather than offered as an answer. The server
@@ -2914,6 +2930,98 @@ Solid fit; re-score pending.">medium</span>
           uRow.append(uLabel, uInput, uBtn, uOpen, uMsg);
           unmaskDiv.append(uRow, uResults);
           editorDiv.insertAdjacentElement('afterend', unmaskDiv);
+        }
+
+        // ── Links row: the listing, the posting behind it, the application ─────────────
+        // Every link we know, each named by its host, plus an Apply link to the deepest one
+        // (app.deepest_link decides, so this and the weekly report can't disagree). Below
+        // them, a box for each of the two links LinkedIn hides — for ANY job, not just an
+        // aggregator's: the page its Apply button opens is worth keeping whatever it is.
+        const existingLinks = document.getElementById('jobLinksEditor');
+        if (existingLinks) existingLinks.remove();
+        {
+          const linksDiv = document.createElement('div');
+          linksDiv.id = 'jobLinksEditor';
+          linksDiv.className = 'px-3 py-2 border-bottom small';
+          const known = document.createElement('div');
+          known.className = 'd-flex align-items-center gap-2 flex-wrap';
+          const knownLabel = document.createElement('span');
+          knownLabel.className = 'text-muted'; knownLabel.textContent = 'Links:';
+          known.append(knownLabel);
+          const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+          const linkTo = (url, text, cls) => {
+            const a = document.createElement('a');
+            a.href = url; a.target = '_blank'; a.rel = 'noopener';
+            a.className = cls || ''; a.textContent = text; a.title = url;
+            return a;
+          };
+          if (job.deepest_link) {
+            known.append(linkTo(job.deepest_link[0], job.deepest_link[1] + ' \u2197',
+                                'btn btn-sm btn-primary py-0'));
+          }
+          if (job.job_url) known.append(linkTo(job.job_url, `Listing at ${hostOf(job.job_url)}`));
+          if (job.posting_url) known.append(linkTo(job.posting_url, `Posting at ${job.posting_host || hostOf(job.posting_url)}`));
+          if (job.application_url) known.append(linkTo(job.application_url, `Application at ${job.application_host || hostOf(job.application_url)}`));
+          linksDiv.append(known);
+
+          const linkFb = document.createElement('div');
+          linkFb.className = 'small';
+          // One box per link. Save sends ONLY that field, so saving one can't clear the
+          // other; Clear sends it empty, which the server reads as "remove".
+          const LINKS = {
+            posting_url: {label: 'Posting URL',
+              hint: job.easy_apply ? 'Easy Apply job: LinkedIn is the application, so there is usually nothing behind it.'
+                                   : 'The page LinkedIn\u2019s Apply button opens\u2026'},
+            application_url: {label: 'Application URL', hint: 'Where the application form itself is\u2026'},
+          };
+          Object.entries(LINKS).forEach(([field, spec]) => {
+            const row = document.createElement('div');
+            row.className = 'd-flex align-items-center gap-2 flex-wrap mt-1';
+            const label = document.createElement('span');
+            label.className = 'text-muted'; label.textContent = spec.label + ':';
+            label.style.minWidth = '7.5em';
+            const input = document.createElement('input');
+            input.type = 'url'; input.className = 'form-control form-control-sm';
+            input.placeholder = spec.hint; input.value = job[field] || '';
+            input.style.flex = '1 1 240px';
+            const save = document.createElement('button');
+            save.type = 'button'; save.className = 'btn btn-sm btn-outline-primary'; save.textContent = 'Save';
+            const clear = document.createElement('button');
+            clear.type = 'button'; clear.textContent = 'Clear';
+            clear.className = 'btn btn-sm btn-outline-secondary' + (job[field] ? '' : ' d-none');
+            const send = async value => {
+              save.disabled = clear.disabled = true;
+              try {
+                const resp = await fetch(previewUrl(`/job/${encodeURIComponent(job.job_id)}/links`),
+                  {method: 'POST', body: new URLSearchParams({[field]: value})});
+                const out = await resp.json().catch(() => ({}));
+                if (!resp.ok) {
+                  linkFb.className = 'text-danger small mt-1';
+                  linkFb.textContent = out.error || 'Saving failed.';
+                  return;
+                }
+                const warn = (out.warnings || []).join(' ');
+                linkFb.className = (warn ? 'text-warning' : 'text-success') + ' small mt-1';
+                linkFb.textContent = (value ? 'Saved' : 'Cleared')
+                  + (out.touched > 1 ? ` (${out.touched} postings)` : '') + '.' + (warn ? ' ' + warn : '');
+                // The row icons and the Apply link are rendered server-side; reload once
+                // committed, but leave a warning on screen long enough to be read.
+                setTimeout(() => location.reload(), warn ? 6000 : 700);
+              } catch (e) {
+                linkFb.className = 'text-danger small mt-1'; linkFb.textContent = 'Saving failed.';
+              } finally {
+                save.disabled = clear.disabled = false;
+              }
+            };
+            save.addEventListener('click', () => send(input.value.trim()));
+            clear.addEventListener('click', () => { input.value = ''; send(''); });
+            input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } });
+            row.append(label, input, save, clear);
+            linksDiv.append(row);
+          });
+          linksDiv.append(linkFb);
+          const after = document.getElementById('unmaskEditor') || editorDiv;
+          after.insertAdjacentElement('afterend', linksDiv);
         }
 
         // Hotlist toggle for this employer (workspace-wide) — its own row directly below the

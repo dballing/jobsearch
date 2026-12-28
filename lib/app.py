@@ -73,7 +73,7 @@ from viability import (
     MANUAL_GEO_FIT_CHOICES,
     assess_location_fit, clamp_viability_for_geo, CURRENCY_SYMBOLS, currency_symbol,
     description_is_truncated, effective_description, geo_note, has_description_override,
-    manual_geo_verdict, normalize_org, parse_factors, PLAUSIBILITY_DIMENSION,
+    host_from_url, manual_geo_verdict, normalize_org, parse_factors, PLAUSIBILITY_DIMENSION,
     RESUME_COMPETITIVENESS_DIMENSION, score_job,
     scoring_hash_for_config,
 )
@@ -398,8 +398,14 @@ def _masked_company_keys() -> frozenset:
     return frozenset(k for a in _aggregators() if (k := normalize_org(a.name)))
 
 
+# The columns aggregator_siblings may compare `holding` against. Named, not interpolated
+# from a caller's string, because it goes into the SQL text.
+_SIBLING_COLUMNS = ("company_actual", "posting_url", "application_url")
+
+
 def aggregator_siblings(db: sqlite3.Connection, job_id: str, holding: "str | None" = None,
-                        masked_names: "frozenset | None" = None) -> list[str]:
+                        masked_names: "frozenset | None" = None,
+                        column: str = "company_actual") -> list[str]:
     """Group members that are the SAME aggregator's listing of this job and still masked.
 
     One job routinely arrives several times through one aggregator (a re-list, a second feed
@@ -421,7 +427,13 @@ def aggregator_siblings(db: sqlite3.Connection, job_id: str, holding: "str | Non
       somebody's deliberate answer and is never clobbered. Passing a value instead selects
       the siblings currently carrying exactly it — which is how clearing an override takes it
       back off the rows that got it from this fan-out, and only those.
+
+    ``column`` is the override being fanned out. The employer is the original case; the two
+    stored links (posting_url, application_url) use the same rule for the same reason — two
+    copies of one aggregator's listing are one listing, so they lead to the same pages.
     """
+    if column not in _SIBLING_COLUMNS:
+        raise ValueError(f"not a fan-out column: {column}")
     keys = _masked_company_keys() if masked_names is None else masked_names
     row = db.execute("SELECT company FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
     if not row:
@@ -438,7 +450,7 @@ def aggregator_siblings(db: sqlite3.Connection, job_id: str, holding: "str | Non
     # `IS` rather than `=` so the NULL case compares the way SQL's NULL semantics don't.
     return [r["job_id"] for r in db.execute(
         f"SELECT job_id FROM jobs WHERE job_id IN ({holes}) "
-        f"AND company_actual IS ? AND lower(trim(company)) = ?",
+        f"AND {column} IS ? AND lower(trim(company)) = ?",
         (*others, holding, name.lower()),
     ).fetchall()]
 
@@ -934,6 +946,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # Employer's own site (from the feed's linkedin_org_url/domain_derived/
         # organization_url); populated at ingest by ingest.extract_company_url.
         conn.execute("ALTER TABLE jobs ADD COLUMN company_url TEXT")
+    for col in ("posting_url", "application_url"):
+        if col not in cols:
+            # The two links a LinkedIn listing hides: the page its Apply button opens, and the
+            # application itself. Entered by the user (or read off an aggregator page), never
+            # by the feed, so ingest's refresh can't overwrite them the way it rewrites
+            # apply_url. Deliberately NOT named *_actual: that suffix means "an override that
+            # replaces the feed's value", read everywhere as COALESCE(x_actual, x), and these
+            # replace nothing. The LinkedIn listing stays the listing.
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
     if "work_arrangement_actual" not in cols:
         # Manual override of the feed's ai_work_arrangement (e.g. recruiter says a role
         # is hybrid though the posting reads on-site); wins in viability scoring.
@@ -2442,6 +2463,11 @@ def process_job_row(row: sqlite3.Row | dict, hotlist: "set[str] | frozenset" = f
     # effective name rather than just "has no override": aggregators chain (a Haystack posting
     # can apply through Dice), and an override naming another aggregator is still masked.
     j["is_masked_employer"] = normalize_org(j["company_display"]) in masked_names
+    # The links behind the listing, with their hosts for the row icons' tooltips.
+    j["posting_url"]      = j.get("posting_url")
+    j["application_url"]  = j.get("application_url")
+    j["posting_host"]     = host_from_url(j["posting_url"])
+    j["application_host"] = host_from_url(j["application_url"])
     j["status_color"]     = STATUS_COLORS.get(j.get("status", "new"), "secondary")
     # Hot = actionable (new/reviewing) job at a hotlisted employer → row tint.
     j["is_hot"] = (j.get("status") in HOT_STATUSES
@@ -2628,6 +2654,37 @@ def build_grouped_jobs(db: sqlite3.Connection, headers: list, where: str, params
     return jobs
 
 
+_LINK_KEYS = ("posting_url", "posting_host", "application_url", "application_host")
+
+
+def _first_links(rows: list[dict]) -> dict:
+    """Each link (with its host) from the first row that has it."""
+    out = {}
+    for col in ("posting", "application"):
+        hit = next((r for r in rows if r.get(f"{col}_url")), {})
+        out[f"{col}_url"], out[f"{col}_host"] = hit.get(f"{col}_url"), hit.get(f"{col}_host")
+    return out
+
+
+def deepest_link(job_url: "str | None", posting_url: "str | None",
+                 application_url: "str | None") -> "tuple[str, str] | None":
+    """``(url, label)`` for the furthest step toward applying that we know, or None.
+
+    The application, else the posting behind LinkedIn's Apply button, else the listing
+    itself. Each fallback still gets there, just with more clicks; that order is the whole
+    rule, and the preview panel's Apply link and the weekly report both use it so they can't
+    disagree about where "where you applied" is. The label names the host because that is
+    what we actually know: which site the link opens, not whose site it is."""
+    if application_url:
+        return application_url, f"Apply at {host_from_url(application_url) or 'the application'}"
+    if posting_url:
+        return posting_url, f"Apply from the posting at {host_from_url(posting_url) or 'its site'}"
+    if job_url:
+        return job_url, ("Apply on LinkedIn" if unmask.is_linkedin_url(job_url)
+                         else f"Apply at {host_from_url(job_url) or 'the listing'}")
+    return None
+
+
 def build_grouped_job(header: sqlite3.Row, sub_rows: list[dict]) -> dict:
     """Assemble the display dict for one grouped (matched-jobs) header row.
 
@@ -2702,6 +2759,10 @@ def build_grouped_job(header: sqlite3.Row, sub_rows: list[dict]) -> dict:
         # Group-level employer site: first sub-row that has one (members of a real
         # employer group share it; a mixed fuzzy group just links whichever resolves).
         "company_url":      next((s.get("company_url") for s in sub_rows if s.get("company_url")), None),
+        # The group's links: the first member that has each, like company_url. Reposts of one
+        # aggregator listing share them by fan-out, and an extraction promotes the posting it
+        # was applied to, so in practice this is usually the root's.
+        **_first_links(sub_rows),
         # Group is hot if any member is a new/reviewing job at a hotlisted employer.
         "is_hot":           any(s.get("is_hot") for s in sub_rows),
         "location_count":   h["location_count"],
@@ -2781,6 +2842,8 @@ def build_grouped_job(header: sqlite3.Row, sub_rows: list[dict]) -> dict:
             "company_actual":   s.get("company_actual"),
             "company_display":  s.get("company_display", ""),
             "company_url":      s.get("company_url"),
+            # A single-posting group renders as a flat row, so it shows ITS OWN links.
+            **{k: s.get(k) for k in _LINK_KEYS},
             "salary_min_feed":  s.get("salary_min_feed"),
             "salary_max_feed":  s.get("salary_max_feed"),
             "salary_feed_display": s.get("salary_feed_display", ""),
@@ -3314,7 +3377,8 @@ def report_weekly():
     rows = db.execute(
         """SELECT jobs.job_id AS job_id, COALESCE(canonical_id, jobs.job_id) AS group_key,
                   canonical_id, title, title_actual, company, company_actual, company_url,
-                  job_url, apply_url, jss.applied_at AS applied_at, jss.history AS history
+                  job_url, apply_url, posting_url, application_url,
+                  jss.applied_at AS applied_at, jss.history AS history
            FROM jobs JOIN job_search_state jss ON jss.job_id = jobs.job_id
            WHERE jss.applied_at IS NOT NULL OR jss.history LIKE '%"event":"status"%'"""
     ).fetchall()
@@ -3381,9 +3445,15 @@ def report_weekly():
         n_apps += 1 if applied_in_week else 0
 
         company = (rep["company_actual"] or rep["company"] or REPORT_PLACEHOLDER).strip()
-        # Application URL: prefer a real apply link from any member, else the listing URL.
-        url = next((m["apply_url"] for m in members if (m["apply_url"] or "").strip()), None) \
-            or rep["job_url"]
+        # Where you applied, which is what this report is evidence of: an application link
+        # any member holds, else a posting link, else the feed's own apply link, else the
+        # listing. The first two follow deepest_link's order (the preview's Apply link); the
+        # feed's apply_url slots in before the listing because, where a feed has one, it is
+        # the employer's own posting.
+        def _member(col):
+            return next((m[col] for m in members if (m[col] or "").strip()), None)
+        url = (_member("application_url") or _member("posting_url") or _member("apply_url")
+               or rep["job_url"])
         company_url = next((m["company_url"] for m in members if (m["company_url"] or "").strip()), None)
         employers.setdefault(company, []).append({
             "title": rep["title_actual"] or rep["title"] or REPORT_PLACEHOLDER,
@@ -5751,6 +5821,13 @@ def get_job(job_id: str):
         "location":         job["location"],
         "job_url":          job["job_url"],
         "apply_url":        job["apply_url"],
+        # The links behind the listing, and the one the Apply link should open.
+        "posting_url":      job.get("posting_url"),
+        "application_url":  job.get("application_url"),
+        "posting_host":     host_from_url(job.get("posting_url")),
+        "application_host": host_from_url(job.get("application_url")),
+        "deepest_link":     deepest_link(job["job_url"], job.get("posting_url"),
+                                         job.get("application_url")),
         "easy_apply":       job["easy_apply"],
         "salary_display":   format_salary(job),
         # Approximate USD equivalent for the preview's salary hover (None ⇒ USD/absent currency or
@@ -6038,14 +6115,108 @@ def apply_title_actual(db: sqlite3.Connection, job_id: str, value: "str | None",
     return [job_id]
 
 
+# The two stored links, and how the panel and history name each.
+JOB_LINK_COLUMNS = {"posting_url": "Posting", "application_url": "Application"}
+
+
+def apply_job_link(db: sqlite3.Connection, job_id: str, column: str, value: "str | None",
+                   ts: str, search_id: str, note: "str | None" = None) -> list[str]:
+    """Store (or clear) one of the two links, fanning out to aggregator siblings. No commit.
+
+    The value must already be clean (unmask.clean_job_link). Fans out exactly like the
+    employer (see aggregator_siblings): setting reaches same-aggregator siblings with no link
+    of their own; clearing takes it back only off siblings still holding this very value.
+
+    Unlike the employer and title, nothing is marked for re-scoring: neither link is in what
+    the scorer sees, and neither is matched by `reject_domains`, which reads the feed's own
+    job_url/apply_url. A link the user typed deciding a rejection would be a surprise.
+    """
+    if column not in JOB_LINK_COLUMNS:
+        raise ValueError(f"not a link column: {column}")
+    row = db.execute(f"SELECT {column} FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    current = row[column] if row else None
+    siblings = aggregator_siblings(db, job_id, holding=None if value else current,
+                                   column=column)
+    touched = []
+    for jid in (job_id, *siblings):
+        prior = db.execute(f"SELECT {column} FROM jobs WHERE job_id = ?", (jid,)).fetchone()
+        old = prior[column] if prior else None
+        if old == value:
+            continue
+        db.execute(f"UPDATE jobs SET {column} = ? WHERE job_id = ?", (value, jid))
+        event = {"ts": ts, "event": column, "from": old, "to": value}
+        if jid != job_id:
+            whence = f"copied from {job_id} (same aggregator in this group"
+            event["note"] = f"{whence}; {note})" if note else f"{whence})"
+        elif note:
+            event["note"] = note        # no note means pasted by hand
+        append_history(db, jid, event, search_id)
+        touched.append(jid)
+    return touched
+
+
+@app.route("/job/<job_id>/links", methods=["POST"])
+def set_job_links(job_id: str):
+    """Store or clear the posting and/or application link. Only the fields posted change.
+
+    Works on ANY job, not only an aggregator's: the page behind LinkedIn's Apply button is
+    worth keeping whatever it turns out to be, and an employer page no feed of ours knows is
+    exactly the case nothing else records. An empty value clears that link.
+
+    Refuses a LinkedIn address and anything that isn't a web address (unmask.clean_job_link),
+    and everything is checked before anything is written, so a refusal leaves both links as
+    they were. An application link on an aggregator's own site is stored WITH a warning
+    rather than refused: typed by hand it is the user's call, but it is very likely a
+    redirect that will have expired by the time anyone clicks it.
+    """
+    db = get_db()
+    if not db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone():
+        return jsonify(error="Job not found."), 404
+    wanted = {}
+    for column, label in JOB_LINK_COLUMNS.items():
+        if column not in request.form:
+            continue
+        try:
+            wanted[column] = unmask.clean_job_link(request.form[column])
+        except unmask.UnmaskError as exc:
+            return jsonify(error=f"{label} link: {exc}", field=column), 400
+    if not wanted:
+        return jsonify(error="Nothing to save."), 400
+
+    warnings = []
+    app_url = wanted.get("application_url")
+    if app_url and (host := unmask.aggregator_host(app_url, _aggregators())):
+        warnings.append(f"That application link is on {host}, an aggregator's own site, so "
+                        f"it is probably a redirect that expires. Saved anyway; if it stops "
+                        f"working, open it, and paste the address it lands on instead.")
+    ts, sid = _ts(), _current_search_id()
+    changed, touched = [], set()
+    for column, value in wanted.items():
+        hit = apply_job_link(db, job_id, column, value, ts, sid)
+        if hit:
+            changed.append(column)
+            touched.update(hit)
+    db.commit()
+    return jsonify(changed=changed, touched=len(touched), warnings=warnings,
+                   links={c: v for c, v in wanted.items()}), 200
+
+
 # Extracted fields we can write, and the helper that owns each. A field the config extracts
 # but that isn't here is REPORTED to the user, never silently dropped — that is what tells us
 # a new extraction is worth wiring up. The known gap is deliberate: salary_*_actual and
 # geo_fit_actual are PER-LENS (job_search_state), so applying them needs an answer to "which
 # lens?" that this shared, objective-facts flow doesn't have.
+def apply_application_url(db: sqlite3.Connection, job_id: str, value: "str | None",
+                          ts: str, search_id: str, note: "str | None" = None) -> list[str]:
+    """The application link, in APPLICABLE_FIELDS' shape. The value arrives resolved and
+    checked (see apply_extracted), so this is only the write."""
+    return apply_job_link(db, job_id, "application_url", value, ts, search_id, note=note)
+
+
 APPLICABLE_FIELDS = {
-    "company_actual": apply_company_actual,
-    "title_actual":   apply_title_actual,
+    "company_actual":  apply_company_actual,
+    "title_actual":    apply_title_actual,
+    "application_url": apply_application_url,
 }
 
 
@@ -6105,6 +6276,11 @@ def unmask_job(job_id: str):
         }
         for name, fr in found["fields"].items()
     }
+    # A link is shown as it would be STORED (absolute, tracking stripped), or reported as
+    # going through an aggregator — so the panel never offers a value Apply would refuse.
+    if "application_url" in found["fields"]:
+        fields["application_url"] = unmask.settle_application_url(
+            found["fields"]["application_url"], request.form.get("url", ""), _aggregators())
     if not fields:
         return jsonify(error=f"Nothing recognizable found on that {found['host']} page. The "
                              "page layout may have changed, or the employer may not be named."), 422
@@ -6126,7 +6302,8 @@ def apply_extracted(job_id: str):
        separate calls. The jobs list shows the ROOT's effective title and employer, so
        extracting a better title onto a grouped member would otherwise change nothing
        visible: the group would keep fronting the row with the worse data. Promotion is what
-       makes the extraction count, and it is reversible from the same panel.
+       makes the extraction count, and it is reversible from the same panel. (Only when the
+       employer or title changed: a link alone doesn't front the group, so it doesn't move it.)
 
     One transaction so a half-applied extraction can't leave the group promoted around data
     that didn't land (or vice versa). The host is re-derived from the pasted URL rather than
@@ -6166,10 +6343,23 @@ def apply_extracted(job_id: str):
            and not unmask.is_aggregator_name(own, [agg.name]))
     note = f"extracted from {rule.host} (via {own})" if hop else f"extracted from {rule.host}"
 
+    # An application link is resolved against the page it came from and checked BEFORE any
+    # write, so a link we won't keep can't leave the rest of the apply half done.
+    values = {f: request.form.get(f, "").strip() for f in APPLICABLE_FIELDS}
+    if values.get("application_url"):
+        try:
+            values["application_url"] = unmask.resolve_application_url(
+                values["application_url"], url, _aggregators())
+        except unmask.ThroughAggregator as exc:
+            # 409 like the chained employer: the request is fine, the link is the wrong hop.
+            return jsonify(error=str(exc)), 409
+        except unmask.UnmaskError as exc:
+            return jsonify(error=f"Application link: {exc}"), 400
+
     ts, sid = _ts(), _current_search_id()
     applied, touched = [], set()
     for field, write in APPLICABLE_FIELDS.items():
-        value = request.form.get(field, "").strip()
+        value = values[field]
         if not value:
             continue                   # absent or blank = the user didn't tick it
         changed = write(db, job_id, value, ts, sid, note=note)
@@ -6178,10 +6368,27 @@ def apply_extracted(job_id: str):
             touched.update(changed)
     if not applied:
         # Nothing to do (everything ticked already matched). Say so rather than promoting a
-        # group around a no-op.
+        # group around a no-op — and store no link either: a page whose answers were all
+        # declined is not established as this job's posting.
         return jsonify(applied=[], touched=0, promoted=False), 200
 
-    promoted, _ = promote_to_canonical(db, job_id, ts, sid)
+    # The page just applied IS the posting behind LinkedIn's Apply button — more precisely,
+    # the page that named the employer, which for a chain (Haystack → Dice) is the last hop,
+    # the one worth going back to. Written AFTER the fields so a lookup that changed nothing
+    # leaves the link alone (above). rule_for_host matched only the HOST, so the link can
+    # still be refused (a non-web scheme); then the fields stand and the link is just skipped.
+    try:
+        link = unmask.clean_job_link(url)
+    except unmask.UnmaskError:
+        link = None
+    if link and apply_job_link(db, job_id, "posting_url", link, ts, sid, note=note):
+        applied.append("posting_url")
+    # Promote only for what the group DISPLAYS from its root (employer, title). The links
+    # reach the group row from whichever member has them (_first_links), so an apply that
+    # only stored a link has no reason to reshuffle the group.
+    promoted = None
+    if set(applied) & {"company_actual", "title_actual"}:
+        promoted, _ = promote_to_canonical(db, job_id, ts, sid)
     db.commit()
     return jsonify(applied=applied, touched=len(touched), promoted=bool(promoted)), 200
 

@@ -1083,7 +1083,10 @@ click Apply — so you paste it, and the app does the parsing.
 
 Fields `extract` may target: `company_actual`, `title_actual`, `description_actual`,
 `work_arrangement_actual`, `salary_min_actual`, `salary_max_actual`, `salary_currency_actual`,
-`geo_fit_actual`. **`company_actual` and `title_actual` can be applied today**; anything else
+`geo_fit_actual`, `application_url`. **`company_actual`, `title_actual` and `application_url`
+can be applied today**. `application_url` is the link to the application form itself: a
+relative link is read against the page you pasted, and one that stays on an aggregator's own
+site is refused, since that is a redirect rather than the employer's form. Anything else
 is reported in the preview panel as "found, nowhere to put it yet". (The salary and geo
 overrides are per-*lens* — they live in `job_search_state` — so applying one needs an answer
 to "which lens?" that this shared, objective-facts flow doesn't have.) An unrecognized field

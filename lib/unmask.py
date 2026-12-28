@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from html import unescape
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from viability import host_from_url, normalize_org
 
@@ -333,3 +334,124 @@ def fetch_and_extract(url: str, aggregators, timeout: float = DEFAULT_TIMEOUT) -
     names = [a.name for a in (aggregators or ())]
     fields = extract_fields(fetch_page(text, timeout), rule, aggregator_names=names)
     return {"aggregator": agg.name, "host": rule.host, "fields": fields}
+
+
+# ── Stored links ──────────────────────────────────────────────────────────────────────────
+# Two URLs a LinkedIn listing hides and the user can tell us: the POSTING its Apply button
+# opens (an aggregator page, or an employer page no feed of ours recognizes), and the
+# APPLICATION itself, which is sometimes that same page and sometimes one click deeper. Both
+# are stored as typed (minus tracking parameters); nothing here fetches anything.
+
+# Hosts that can never be either link: the listing itself is already stored as job_url, so a
+# LinkedIn address here is always the page the user meant to look BEHIND. lnkd.in is
+# LinkedIn's link shortener, which lands on the same pages.
+_LINKEDIN_HOSTS = ("linkedin.com", "lnkd.in")
+
+
+def is_linkedin_url(url: object) -> bool:
+    """True for linkedin.com (any subdomain) and lnkd.in, at a label boundary."""
+    host = host_from_url(url) or ""
+    return any(host == h or host.endswith("." + h) for h in _LINKEDIN_HOSTS)
+
+
+def _strip_tracking(query: str) -> str:
+    """Drop ``utm_*`` parameters, and ONLY those, leaving every other byte as it was.
+
+    Only utm_* because it is the one family that is tracking by definition. Everything else
+    on these links is a guess: Archer's carries company=, job_name= and city=, which look like
+    tracking and may be, but a parameter a site actually needs, removed, stores a link that
+    no longer opens the job, and nobody would notice until months later. Split by hand rather
+    than through parse_qsl/urlencode, which would re-encode the parameters that stay."""
+    kept = [p for p in query.split("&")
+            if p and not p.split("=", 1)[0].strip().lower().startswith("utm_")]
+    return "&".join(kept)
+
+
+def clean_job_link(url: object) -> "str | None":
+    """A pasted posting or application URL, ready to store; None for an empty one.
+
+    Raises :class:`UnmaskError` (worded for the user) for the two things that are always
+    wrong: something that isn't an http(s) address, and a LinkedIn address. No scheme is
+    added to a bare host: a link copied from a browser always has one, so its absence means
+    something other than a link was pasted."""
+    text = str(url or "").strip()
+    if not text:
+        return None
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        parts = None
+    if parts is None or parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise UnmaskError("That doesn't look like a web address. Paste the full link, "
+                          "starting with https://.")
+    if is_linkedin_url(text):
+        raise UnmaskError("That's a LinkedIn address, and the LinkedIn listing is already "
+                          "stored. Paste the address of the page its Apply button opens.")
+    query = _strip_tracking(parts.query)
+    if query == parts.query:
+        return text                  # nothing removed: keep exactly what was pasted
+    return urlunsplit(parts._replace(query=query))
+
+
+def aggregator_host(url: object, aggregators) -> "str | None":
+    """The configured aggregator host ``url`` is on, or None.
+
+    For the application link: a link on the aggregator's own site is NOT the employer's
+    application. Haystack's "Or apply on <employer>'s site" is a signed
+    ``/redirect/<id>?t=<expiry>.<signature>`` that is issued per page view and expires within
+    hours, so a stored copy is broken by the next morning."""
+    _agg, rule = rule_for_host(url, aggregators)
+    return rule.host if rule else None
+
+
+class ThroughAggregator(UnmaskError):
+    """An application link that stays on an aggregator's own site (``host``)."""
+
+    def __init__(self, host: str):
+        self.host = host
+        super().__init__(
+            f"That application link goes through {host}, not to the employer, so it isn't "
+            f"stored: links like it are redirects that expire. Click through, and paste the "
+            f"address it lands on as the Application URL instead.")
+
+
+def resolve_application_url(value: object, page_url: object, aggregators) -> str:
+    """An application link read off ``page_url``, ready to store.
+
+    Made absolute against the page it was read from (a pattern may capture a relative
+    ``/redirect/…``), then cleaned exactly like a pasted link. Raises
+    :class:`ThroughAggregator` when the link is on an aggregator's own site: read off a page
+    by machine, that is never the employer's application, and unlike a hand-pasted one there
+    is no human judgement to defer to. Raises :class:`UnmaskError` for anything else
+    clean_job_link refuses, or for nothing at all."""
+    text = str(value or "").strip()
+    link = clean_job_link(urljoin(str(page_url or ""), text)) if text else None
+    if not link:
+        raise UnmaskError("No application link was found.")
+    host = aggregator_host(link, aggregators)
+    if host:
+        raise ThroughAggregator(host)
+    return link
+
+
+def settle_application_url(fr: "FieldResult", page_url: object, aggregators) -> dict:
+    """The panel's view of an extracted application link, each candidate resolved.
+
+    A candidate that can't be stored is dropped, except one that goes through an aggregator,
+    which is REPORTED (``through``): "the page has a link, but not one we can keep" is worth
+    saying, because silence would read as a pattern that stopped matching. The remaining
+    candidates agree or don't exactly as FieldResult's do, compared after resolving, so two
+    spellings of one address (relative and absolute) count as agreement."""
+    good, through = [], None
+    for c in fr.candidates:
+        try:
+            good.append({"value": resolve_application_url(c.value, page_url, aggregators),
+                         "source": c.source, "chained": False})
+        except ThroughAggregator as exc:
+            through = through or exc.host
+        except UnmaskError:
+            pass
+    values = {g["value"] for g in good}
+    return {"value": next(iter(values)) if len(values) == 1 else None,
+            "agreed": len(values) == 1, "chained": False,
+            "through": None if good else through, "candidates": good}

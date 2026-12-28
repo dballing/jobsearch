@@ -751,7 +751,9 @@ def _history(conn, job_id):
 def test_apply_writes_every_ticked_field(sample_app_db):
     resp = _apply(company_actual="Human Interest", title_actual="Senior TPM")
     assert resp.status_code == 200
-    assert sorted(resp.get_json()["applied"]) == ["company_actual", "title_actual"]
+    # posting_url too: the page that was applied is the posting behind the listing.
+    assert sorted(resp.get_json()["applied"]) == ["company_actual", "posting_url",
+                                                  "title_actual"]
     conn = _db()
     try:
         row = conn.execute("SELECT company_actual, title_actual FROM jobs "
@@ -784,7 +786,8 @@ def test_apply_records_where_the_value_came_from(sample_app_db):
         hist = _history(conn, "ln_masked")
     finally:
         conn.close()
-    assert hist.count("extracted from haystackapp.io") == 2   # once per field
+    # Once per field, and once for the posting link the lookup stored.
+    assert hist.count("extracted from haystackapp.io") == 3
 
 
 def test_a_hand_typed_override_carries_no_extraction_note(sample_app_db):
@@ -882,14 +885,14 @@ def test_apply_reports_how_far_the_write_reached(sample_app_db):
     """`touched` counts rows, not fields — the employer fan-out means one tick can land on
     several postings, and the UI says so."""
     body = _apply(company_actual="Human Interest").get_json()
-    assert body["applied"] == ["company_actual"]
+    assert body["applied"] == ["company_actual", "posting_url"]
     assert body["touched"] == 2          # ln_masked + its grouped Haystack duplicate
 
 
 def test_the_applied_fields_mirror_the_servers_own_list(sample_app_db):
     """app.APPLICABLE_FIELDS is what the panel's APPLY map mirrors; if a field is added to
     one it has to be added to the other, or the UI offers a tick that writes nothing."""
-    assert set(app.APPLICABLE_FIELDS) == {"company_actual", "title_actual"}
+    assert set(app.APPLICABLE_FIELDS) == {"company_actual", "title_actual", "application_url"}
     panel = (pathlib.Path(__file__).resolve().parent.parent
              / "lib" / "templates" / "base.html").read_text(encoding="utf-8")
     block = panel[panel.index("const APPLY = {"):]
@@ -1260,6 +1263,32 @@ def test_shipped_workog_patterns_cross_check_each_other():
         fr = unmask.extract_fields(WORKOG_HTML, rule)[field]
         assert len(fr.candidates) == 2, f"{field} should be cross-checked, not read once"
         assert fr.agreed
+
+
+WORKOG_URL = "https://workog.com/jobs/pinterest-sr-technical-program-manager-8474066"
+WORKOG_APPLICATION = "https://www.pinterestcareers.com/jobs/?gh_jid=8474066"
+
+
+def test_the_workog_page_names_the_employers_own_posting():
+    """Read off the "Apply on Pinterest's site" button, and shown in the panel exactly as
+    it would be stored."""
+    aggs = _shipped()
+    _, rule = _shipped_rule("workog.com")
+    fr = unmask.extract_fields(WORKOG_HTML, rule)["application_url"]
+    assert fr.value == WORKOG_APPLICATION
+    settled = unmask.settle_application_url(fr, WORKOG_URL, aggs)
+    assert settled["value"] == WORKOG_APPLICATION and settled["agreed"]
+    assert settled["through"] is None
+
+
+def test_the_workog_link_is_the_button_not_any_link_in_the_description():
+    """The description carries the employer's other links (an accommodation form); plant one
+    styled like a link right above the button and the button must still win."""
+    i = WORKOG_HTML.index('<p class="apply-row"')
+    planted = (WORKOG_HTML[:i] + '<a href="https://forms.example/accommodation">form</a>'
+               + WORKOG_HTML[i:])
+    _, rule = _shipped_rule("workog.com")
+    assert unmask.extract_fields(planted, rule)["application_url"].value == WORKOG_APPLICATION
 
 
 def test_the_workog_company_pattern_reads_the_label_not_any_company_link():
